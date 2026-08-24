@@ -12,11 +12,17 @@ evidence.
 ```bash
 odessus schema task                      # machine-readable request schema
 odessus run --repository <path> --task <task.json> --json
+odessus run --repository <path> --task <task.json> --exec -- <command...>
 ```
 
 Generate a task request with `odessus schema task`; validate it locally; submit
 it with `run`. Unknown fields, bad enum values, and non-numeric limits are
 rejected before any workspace is touched.
+
+With `--exec`, everything after `--` runs *inside* the isolated backend. The
+task must declare `shell` or `native_processes` for this to be accepted;
+otherwise the request is rejected as `invalid_task`. Captured output is stored
+as `stdout.txt` / `stderr.txt` in the session's evidence directory.
 
 ## Response contract (`--json`)
 
