@@ -20,6 +20,7 @@ def decide(
     approval_granted: bool = False,
     max_duration_ceiling: int = 300,
     max_memory_ceiling: int = 4096,
+    available_tier2_backends: tuple[BackendKind, ...] | None = None,
 ) -> PolicyDecision:
     requirements.validate()
     profile.validate()
@@ -82,10 +83,41 @@ def decide(
         tier2_reasons.append("agent CLI required")
 
     if tier2_reasons:
+        # Backend selection within Tier 2 (addendum 2026-08-24): prefer the
+        # cheaper wall (Docker) for ordinary work; high sensitivity demands
+        # Firecracker and is blocked rather than downgraded when absent.
+        backends = (
+            available_tier2_backends
+            if available_tier2_backends is not None
+            else (BackendKind.FIRECRACKER,)
+        )
+        extra_reasons: list[str] = []
+
+        if requirements.sensitivity == Sensitivity.HIGH:
+            if BackendKind.FIRECRACKER in backends:
+                selected_backend = BackendKind.FIRECRACKER
+                extra_reasons.append(
+                    "high sensitivity requires strong isolation"
+                )
+            else:
+                return PolicyDecision(
+                    selected_tier=ExecutionTier.BLOCKED,
+                    selected_backend=BackendKind.NONE,
+                    reasons=(
+                        "strong isolation unavailable for high-sensitivity task",
+                    ),
+                    denied_capabilities=("firecracker backend",),
+                )
+        elif BackendKind.DOCKER in backends:
+            selected_backend = BackendKind.DOCKER
+            extra_reasons.append("container isolation selected")
+        else:
+            selected_backend = BackendKind.FIRECRACKER
+
         return PolicyDecision(
             selected_tier=ExecutionTier.TIER2,
-            selected_backend=BackendKind.FIRECRACKER,
-            reasons=tuple(tier2_reasons),
+            selected_backend=selected_backend,
+            reasons=tuple(tier2_reasons) + tuple(extra_reasons),
         )
 
     if metadata_only:

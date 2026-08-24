@@ -36,6 +36,7 @@ class BackendKind(StrEnum):
     HOST = "host"
     WASMTIME = "wasmtime"
     FIRECRACKER = "firecracker"
+    DOCKER = "docker"
     NONE = "none"
  
  

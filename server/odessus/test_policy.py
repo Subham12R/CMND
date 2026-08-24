@@ -7,6 +7,7 @@ from odessus.models import (
     FileSystemAccess,
     NetworkAccess,
     RepositoryProfile,
+    Sensitivity,
     TaskRequirements,
 )
 from odessus.policy import decide
@@ -68,6 +69,49 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(decision.selected_tier, ExecutionTier.TIER0)
         self.assertEqual(decision.selected_backend, BackendKind.HOST)
 
-    
+
+class Tier2BackendSelectionTests(unittest.TestCase):
+    def test_tier2_prefers_docker_when_available(self):
+        decision = decide(
+            TaskRequirements(shell=True),
+            fixture_profile(),
+            available_tier2_backends=(BackendKind.FIRECRACKER, BackendKind.DOCKER),
+        )
+
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
+
+    def test_high_sensitivity_requires_firecracker(self):
+        decision = decide(
+            TaskRequirements(
+                shell=True,
+                sensitivity=Sensitivity.HIGH,
+            ),
+            fixture_profile(),
+            approval_granted=True,
+            available_tier2_backends=(BackendKind.FIRECRACKER, BackendKind.DOCKER),
+        )
+
+        self.assertEqual(decision.selected_backend, BackendKind.FIRECRACKER)
+
+    def test_high_sensitivity_blocked_when_only_docker_available(self):
+        decision = decide(
+            TaskRequirements(
+                shell=True,
+                sensitivity=Sensitivity.HIGH,
+            ),
+            fixture_profile(),
+            approval_granted=True,
+            available_tier2_backends=(BackendKind.DOCKER,),
+        )
+
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+        self.assertIn("strong isolation", " ".join(decision.reasons))
+
+    def test_legacy_default_is_firecracker_without_availability(self):
+        decision = decide(TaskRequirements(shell=True), fixture_profile())
+
+        self.assertEqual(decision.selected_backend, BackendKind.FIRECRACKER)
+
+
 if __name__ == "__main__":
     unittest.main()
