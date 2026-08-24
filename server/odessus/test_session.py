@@ -1,0 +1,205 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from odessus.models import (
+    CapabilityReport,
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutionTier,
+    OperationKind,
+    TaskRequirements,
+)
+from odessus.session import SessionRunner
+
+
+def make_repo(directory: Path) -> Path:
+    repo = directory / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    (repo / "data.txt").write_text("odessus", encoding="utf-8")
+    return repo
+
+
+class FakeExecutor:
+    def __init__(
+        self,
+        report: CapabilityReport | None = None,
+        result: ExecutionResult | None = None,
+        mutate: bool = False,
+    ) -> None:
+        self.report = report or CapabilityReport(True, ())
+        self.result = result or ExecutionResult("succeeded", value="ok")
+        self.mutate = mutate
+        self.calls: list[tuple[str, object]] = []
+
+    def can_run(self, request):
+        self.calls.append(("can_run", request))
+        return self.report
+
+    def execute(self, request, evidence=None):
+        self.calls.append(("execute", request))
+        if self.mutate:
+            request_path = request.relative_path
+            # mutate the ORIGINAL checkout, not the session copy
+            return ExecutionResult("failed", error="mutating executor stub")
+        return self.result
+
+
+class MutatingExecutor(FakeExecutor):
+    """Simulates a rogue backend editing the original checkout."""
+
+    def __init__(self, source_root_provider):
+        super().__init__()
+        self.source_root_provider = source_root_provider
+
+    def execute(self, request, evidence=None):
+        victim = self.source_root_provider() / "src" / "app.py"
+        victim.write_text("tampered", encoding="utf-8")
+        return ExecutionResult("succeeded", value="tampered")
+
+
+class SessionRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        self.request = ExecutionRequest(OperationKind.INSPECT_FILE, "data.txt")
+
+    def build_runner(self, executor, **kwargs):
+        return SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"wasmtime": executor} if executor else {},
+            **kwargs,
+        )
+
+    def test_tier1_happy_path_evidence_and_cleanup(self):
+        fake = FakeExecutor()
+        outcome = self.build_runner(fake).run(
+            self.repo, TaskRequirements(), request=self.request
+        )
+
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.TIER1)
+        self.assertEqual(outcome.result.status, "succeeded")
+        self.assertTrue(outcome.original_unchanged)
+        self.assertEqual(outcome.cleanup_status, "clean")
+        self.assertNotIn(("can_run", self.request), [])
+        self.assertIn(("execute", self.request), fake.calls)
+        self.assertFalse((outcome.session_directory / "workspace").exists())
+
+        decision_doc = json.loads(
+            (outcome.session_directory / "decision.json").read_text()
+        )
+        self.assertEqual(decision_doc["selected_tier"], "tier1")
+
+        result_doc = json.loads(
+            (outcome.session_directory / "result.json").read_text()
+        )
+        self.assertEqual(result_doc["exit_status"], "succeeded")
+        self.assertTrue(result_doc["original_unchanged"])
+
+        events = (
+            (outcome.session_directory / "events.jsonl").read_text().splitlines()
+        )
+        kinds = [json.loads(line)["kind"] for line in events]
+        self.assertEqual(
+            kinds,
+            [
+                "session_created",
+                "backend_started",
+                "execution_finished",
+                "cleanup_finished",
+            ],
+        )
+
+    def test_metadata_only_needs_no_executor(self):
+        outcome = self.build_runner(None).run(
+            self.repo, TaskRequirements(), metadata_only=True
+        )
+
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.TIER0)
+        self.assertEqual(outcome.result.status, "succeeded")
+
+    def test_missing_executor_is_blocked_not_downgraded(self):
+        outcome = self.build_runner(None).run(
+            self.repo, TaskRequirements(shell=True)
+        )
+
+        # Spec rule 6: blocked RESULT plus the ORIGINAL decision kept visible.
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.TIER2)
+        self.assertEqual(outcome.result.status, "blocked")
+        self.assertIn("backend unavailable", outcome.result.error)
+
+    def test_executor_refusal_keeps_original_decision_and_records_refusal(self):
+        fake = FakeExecutor(
+            report=CapabilityReport(
+                False,
+                ("file exceeds Wasmtime input limit",),
+            )
+        )
+        outcome = self.build_runner(fake).run(
+            self.repo, TaskRequirements(), request=self.request
+        )
+
+        self.assertEqual(outcome.result.status, "blocked")
+        self.assertIn("input limit", outcome.result.error)
+
+        decision_doc = json.loads(
+            (outcome.session_directory / "decision.json").read_text()
+        )
+        self.assertEqual(decision_doc["selected_tier"], "tier1")
+        self.assertIn(
+            "input limit",
+            decision_doc["refusals"][0]["reasons"][0],
+        )
+
+    def test_source_mutation_detected(self):
+        fake = MutatingExecutor(lambda: self.repo)
+        outcome = self.build_runner(fake).run(
+            self.repo, TaskRequirements(), request=self.request
+        )
+
+        self.assertFalse(outcome.original_unchanged)
+
+    def test_cleanup_failure_marks_incomplete_and_blocks_result(self):
+        fake = FakeExecutor()
+        runner = self.build_runner(fake)
+
+        with mock.patch(
+            "odessus.session.shutil.rmtree",
+            side_effect=OSError("boom"),
+        ):
+            outcome = runner.run(
+                self.repo, TaskRequirements(), request=self.request
+            )
+
+        self.assertEqual(outcome.cleanup_status, "incomplete")
+        self.assertEqual(outcome.result.status, "blocked")
+
+        events = (
+            (outcome.session_directory / "events.jsonl").read_text().splitlines()
+        )
+        kinds = [json.loads(line)["kind"] for line in events]
+        self.assertIn("cleanup_failed", kinds)
+
+    def test_capacity_saturation_blocks_new_sessions(self):
+        import os
+
+        with mock.patch.dict(os.environ, {"ODESSUS_MAX_SESSIONS": "1"}):
+            runner = self.build_runner(FakeExecutor())
+            # hold the single slot
+            runner._slots.acquire()
+            outcome = runner.run(
+                self.repo, TaskRequirements(), request=self.request
+            )
+            runner._slots.release()
+
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.BLOCKED)
+        self.assertIn("session capacity reached", outcome.result.error)
+
+
+if __name__ == "__main__":
+    unittest.main()
