@@ -64,6 +64,24 @@ were used, whether the runtime started, and whether cleanup succeeded.
 A malformed task yields `{"error": {"code": "invalid_task", "details": [ … ]}}`
 on stdout with exit code `3` — never a traceback.
 
+## Secrets
+
+Agent CLIs need provider credentials. Odessus never stores them in images or
+evidence:
+
+```bash
+# one-time setup — file must be chmod 600
+mkdir -p ~/.odessus && printf 'ANTHROPIC_API_KEY=sk-ant-…\n' > ~/.odessus/secrets.env
+chmod 600 ~/.odessus/secrets.env
+
+odessus run … --secret ANTHROPIC_API_KEY --exec -- claude -p "fix the test"
+```
+
+`--secret KEY` (repeatable) pulls named keys from `~/.odessus/secrets.env`
+(override: `ODESSUS_SECRETS_FILE`) and injects them as environment variables
+into that session's container only. Every evidence write is scrubbed: if a
+secret value ever shows up in output, it is stored as `[REDACTED]`.
+
 ## Hard boundaries
 
 - Agents receive **no shell and no direct backend access**. Capabilities such
