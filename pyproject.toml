@@ -13,7 +13,4 @@ dependencies = ["wasmtime"]
 odessus = "odessus.cli:main"
 
 [tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-odessus = ["wasm/*.wat"]
+where = ["server"]
