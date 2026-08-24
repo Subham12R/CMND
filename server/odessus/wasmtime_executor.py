@@ -1,32 +1,42 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from wasmtime import (
     Config,
     Engine,
-    FuncType,
-    Instance,
     Linker,
     Module,
     Store,
-    ValType,
+    Trap,
 )
 
 from odessus.evidence import EvidenceWriter
+from odessus.models import (
+    CapabilityReport,
+    ExecutionRequest,
+    ExecutionResult,
+    OperationKind,
+)
+from odessus.workspace import WorkspacePathError, resolve_workspace_path
 
-from odessus.workspace import resolve_workspace_path
 
-
-FILE_SIZE_MODULE = """
+SANDBOX_MODULE = """
 (module
-    (import "odessus" "file_size"
-        (func $file_size (result i64))
-    )
-
-    (func (export "run") (result i64)
-        call $file_size
-    )
+    (memory (export "memory") 16)
+    (func (export "sum_range") (param $start i32) (param $len i32) (result i64)
+        (local $end i32) (local $acc i64)
+        (local.set $end (i32.add (local.get $start) (local.get $len)))
+        (block $done
+            (loop $scan
+                (br_if $done (i32.ge_u (local.get $start) (local.get $end)))
+                (local.set $acc
+                    (i64.add (local.get $acc)
+                        (i64.extend_i32_u (i32.load8_u (local.get $start)))))
+                (local.set $start (i32.add (local.get $start) (i32.const 1)))
+                (br $scan)))
+        (local.get $acc))
 )
 """
 
@@ -57,72 +67,108 @@ class WasmtimeExecutor:
         config.consume_fuel = True
         self.engine = Engine(config)
 
-    def read_file_size(
+    def _event(
         self,
-        relative_path: str,
-        *,
-        evidence: EvidenceWriter | None = None,
-    ) -> int:
+        evidence: EvidenceWriter | None,
+        kind: str,
+        payload: dict[str, object],
+    ) -> None:
         if evidence is not None:
-            evidence.record_event(
-                "wasmtime_started",
-                {
-                    "operation": "read_file_size",
-                    "path": relative_path,
-                },
+            evidence.record_event(kind, payload)
+
+    def can_run(self, request: ExecutionRequest) -> CapabilityReport:
+        if request.operation != OperationKind.INSPECT_FILE:
+            return CapabilityReport(
+                False,
+                (f"unsupported operation: {request.operation}",),
             )
 
         try:
             path = resolve_workspace_path(
                 self.workspace_root,
-                relative_path,
+                request.relative_path,
+            )
+        except WorkspacePathError:
+            return CapabilityReport(False, ("path escapes workspace",))
+
+        if not path.is_file():
+            return CapabilityReport(
+                False,
+                (f"file not found: {request.relative_path}",),
             )
 
-            if not path.is_file():
-                raise FileNotFoundError(path)
-
-            file_size = path.stat().st_size
-
-            if file_size > self.max_file_bytes:
-                raise ValueError(
-                    "file exceeds Wasmtime input limit"
-                )
-
-            store = Store(self.engine)
-            store.set_fuel(self.fuel)
-
-            module = Module(self.engine, FILE_SIZE_MODULE)
-            linker = Linker(self.engine)
-
-            linker.define_func(
-                "odessus",
-                "file_size",
-                FuncType([], [ValType.i64()]),
-                lambda: file_size,
+        if path.stat().st_size > self.max_file_bytes:
+            return CapabilityReport(
+                False,
+                ("file exceeds Wasmtime input limit",),
             )
 
-            instance = linker.instantiate(store, module)
-            run = instance.exports(store)["run"]
-            result = int(run(store))
+        return CapabilityReport(True, ())
 
-        except Exception as error:
-            if evidence is not None:
-                evidence.record_event(
-                    "wasmtime_failed",
-                    {
-                        "error": type(error).__name__,
-                        "message": str(error),
-                    },
-                )
-            raise
+    def execute(
+        self,
+        request: ExecutionRequest,
+        evidence: EvidenceWriter | None = None,
+    ) -> ExecutionResult:
+        report = self.can_run(request)
 
-        if evidence is not None:
-            evidence.record_event(
-                "wasmtime_finished",
-                {
-                    "operation": "read_file_size",
-                    "result": result,
-                },
+        if not report.supported:
+            return ExecutionResult(
+                "blocked",
+                error="; ".join(report.reasons),
             )
 
-        return result
+        self._event(
+            evidence,
+            "wasmtime_started",
+            {
+                "operation": request.operation.value,
+                "path": request.relative_path,
+            },
+        )
+
+        path = resolve_workspace_path(self.workspace_root, request.relative_path)
+        content = path.read_bytes()
+
+        store = Store(self.engine)
+        store.set_fuel(self.fuel)
+
+        try:
+            instance = Linker(self.engine).instantiate(
+                store,
+                Module(self.engine, SANDBOX_MODULE),
+            )
+            exports = instance.exports(store)
+            exports["memory"].write(store, content, 0)
+            wasm_sum = int(exports["sum_range"](store, 0, len(content)))
+        except Trap as error:
+            self._event(
+                evidence,
+                "wasmtime_failed",
+                {"error": "trap", "message": str(error)},
+            )
+            return ExecutionResult("failed", error=f"wasm trap: {error}")
+        except Exception as error:  # bounded degraded state, never a crash
+            self._event(
+                evidence,
+                "wasmtime_failed",
+                {"error": type(error).__name__, "message": str(error)},
+            )
+            return ExecutionResult("failed", error=f"sandbox error: {error}")
+
+        host_sum = sum(content)
+        if wasm_sum != host_sum:
+            detail = f"sandbox mismatch: wasm={wasm_sum} host={host_sum}"
+            self._event(evidence, "wasmtime_failed", {"error": detail})
+            return ExecutionResult("failed", error=detail)
+
+        digest = hashlib.sha256(content).hexdigest()
+        self._event(
+            evidence,
+            "wasmtime_finished",
+            {
+                "operation": request.operation.value,
+                "sha256": digest,
+            },
+        )
+        return ExecutionResult("succeeded", value=f"sha256:{digest}")
