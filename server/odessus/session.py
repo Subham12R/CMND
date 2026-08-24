@@ -204,7 +204,7 @@ class SessionRunner:
                 result = ExecutionResult("succeeded")
             else:
                 result, refusal = self._execute_via_backend(
-                    decision, request, evidence
+                    decision, request, evidence, session_directory / "workspace"
                 )
                 if refusal is not None:
                     refusals.append(refusal)
@@ -278,9 +278,18 @@ class SessionRunner:
         decision: PolicyDecision,
         request: ExecutionRequest | None,
         evidence: EvidenceWriter,
+        workspace_root: Path,
     ) -> tuple[ExecutionResult, dict[str, object] | None]:
         backend_key = decision.selected_backend.value
-        executor = self.executors.get(backend_key)
+        entry = self.executors.get(backend_key)
+
+        # Entries may be concrete executors or factories that receive the
+        # session workspace root (backends that only exist per-session).
+        executor = (
+            entry(workspace_root)
+            if callable(entry)
+            else entry
+        )
 
         if executor is None or request is None:
             reason = (

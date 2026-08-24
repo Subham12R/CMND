@@ -1,0 +1,7 @@
+{
+  "filesystem": "scoped_write",
+  "network": "allowlisted",
+  "native_processes": true,
+  "shell": true,
+  "package_install": true
+}

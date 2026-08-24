@@ -1,0 +1,13 @@
+{
+  "name": "demo-repo",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "sharp": "^0.33.0"
+  },
+  "devDependencies": {
+    "vitest": "^2.0.0"
+  }
+}

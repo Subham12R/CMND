@@ -2,15 +2,49 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
+from odessus.evidence import _json_default
 from odessus.microvm import FirecrackerConfig, doctor
+from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
+from odessus.policy import decide
+from odessus.profile import profile_repository
+from odessus.session import SessionOutcome, SessionRunner
+from odessus.tasks import TaskValidationError, load_task
+from odessus.wasmtime_executor import WasmtimeExecutor
+
+
+EXIT_OK = 0
+EXIT_BLOCKED = 2
+EXIT_FAILED = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="odessus")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    profile_parser = commands.add_parser("profile")
+    profile_parser.add_argument("repository", type=Path)
+    profile_parser.add_argument("--json", action="store_true")
+
+    decide_parser = commands.add_parser("decide")
+    decide_parser.add_argument("--repository", type=Path, required=True)
+    decide_parser.add_argument("--task", type=Path, required=True)
+    decide_parser.add_argument("--metadata-only", action="store_true")
+    decide_parser.add_argument("--approve-high", action="store_true")
+    decide_parser.add_argument("--json", action="store_true")
+
+    wasm = commands.add_parser("wasm")
+    wasm_commands = wasm.add_subparsers(dest="wasm_command", required=True)
+
+    probe_parser = wasm_commands.add_parser("probe")
+    probe_parser.add_argument("--repository", type=Path, required=True)
+    probe_parser.add_argument("--task", type=Path, required=True)
+    probe_parser.add_argument("--path", default="package.json")
+    probe_parser.add_argument("--json", action="store_true")
 
     microvm = commands.add_parser("microvm")
     microvm_commands = microvm.add_subparsers(
@@ -32,35 +66,166 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dumps(value: object) -> str:
+    return json.dumps(value, default=_json_default, indent=2)
+
+
+def _print_json(value: object) -> None:
+    print(_dumps(value))
+
+
+def _decision_document(decision) -> dict[str, object]:
+    return {
+        "selected_tier": decision.selected_tier,
+        "selected_backend": decision.selected_backend,
+        "reasons": list(decision.reasons),
+        "denied_capabilities": list(decision.denied_capabilities),
+        "approval_required": decision.approval_required,
+    }
+
+
+def _outcome_document(outcome: SessionOutcome) -> dict[str, object]:
+    return {
+        "session_id": outcome.session_id,
+        "decision": _decision_document(outcome.decision),
+        "result": {
+            "status": outcome.result.status,
+            "value": outcome.result.value,
+            "error": outcome.result.error,
+        },
+        "original_unchanged": outcome.original_unchanged,
+        "cleanup_status": outcome.cleanup_status,
+        "evidence": {
+            "session_directory": str(outcome.session_directory),
+            "decision": str(outcome.session_directory / "decision.json"),
+            "events": str(outcome.session_directory / "events.jsonl"),
+            "result": str(outcome.session_directory / "result.json"),
+        },
+    }
+
+
+def _exit_code_for_status(status: str) -> int:
+    if status == "succeeded":
+        return EXIT_OK
+    if status == "blocked":
+        return EXIT_BLOCKED
+    return EXIT_FAILED
+
+
+def run_profile(args) -> int:
+    profile = profile_repository(args.repository)
+
+    if args.json:
+        _print_json(asdict(profile))
+        return EXIT_OK
+
+    print(f"languages: {', '.join(profile.languages) or 'none'}")
+    print(f"package_manager: {profile.package_manager or 'none'}")
+    print(f"test_runner: {profile.test_runner or 'none'}")
+    print(f"native_dependencies: {profile.native_dependencies}")
+    print(f"docker_files: {profile.docker_files}")
+    print(f"lockfiles: {', '.join(profile.lockfiles) or 'none'}")
+    print(f"repository_size_bytes: {profile.repository_size_bytes}")
+    return EXIT_OK
+
+
+def run_decide(args) -> int:
+    requirements = load_task(args.task)
+    decision = decide(
+        requirements,
+        profile_repository(args.repository),
+        metadata_only=args.metadata_only,
+        approval_granted=args.approve_high,
+    )
+
+    if args.json:
+        _print_json(_decision_document(decision))
+    else:
+        print(f"tier: {decision.selected_tier.value}")
+        print(f"backend: {decision.selected_backend.value}")
+        for reason in decision.reasons:
+            print(f"- {reason}")
+
+    if decision.selected_tier == ExecutionTier.BLOCKED:
+        return EXIT_BLOCKED
+    return EXIT_OK
+
+
+def run_wasm_probe(args) -> int:
+    requirements = load_task(args.task)
+    runner = SessionRunner(
+        executors={"wasmtime": WasmtimeExecutor}
+    )
+    outcome = runner.run(
+        args.repository,
+        requirements,
+        request=ExecutionRequest(OperationKind.INSPECT_FILE, args.path),
+    )
+
+    if args.json:
+        _print_json(_outcome_document(outcome))
+    else:
+        print(f"tier: {outcome.decision.selected_tier.value}")
+        print(f"status: {outcome.result.status}")
+        if outcome.result.value is not None:
+            print(f"value: {outcome.result.value}")
+        if outcome.result.error:
+            print(f"error: {outcome.result.error}")
+
+    return _exit_code_for_status(outcome.result.status)
+
+
+def run_microvm_doctor(args) -> int:
+    report = doctor(
+        FirecrackerConfig(
+            binary=args.binary,
+            kernel=args.kernel,
+            rootfs=args.rootfs,
+        ),
+        kvm_path=args.kvm_path,
+    )
+
+    if args.json:
+        _print_json({"available": report.available, "issues": list(report.issues)})
+    elif report.available:
+        print("microVM host is ready")
+    else:
+        print("microVM host is unavailable")
+        for issue in report.issues:
+            print(f"- {issue}")
+
+    return EXIT_OK if report.available else EXIT_BLOCKED
+
+
+HANDLERS = {
+    ("profile",): run_profile,
+    ("decide",): run_decide,
+    ("wasm", "probe"): run_wasm_probe,
+    ("microvm", "doctor"): run_microvm_doctor,
+}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    if args.command == "microvm" and args.microvm_command == "doctor":
-        report = doctor(
-            FirecrackerConfig(
-                binary=args.binary,
-                kernel=args.kernel,
-                rootfs=args.rootfs,
-            ),
-            kvm_path=args.kvm_path,
+    command_key = (args.command,) + (
+        (args.microvm_command,) if args.command == "microvm" else ()
+    ) + ((args.wasm_command,) if args.command == "wasm" else ())
+
+    handler = HANDLERS.get(command_key)
+    if handler is None:
+        raise AssertionError("unreachable command state")
+
+    try:
+        return handler(args)
+    except TaskValidationError as error:
+        _print_json(
+            {
+                "error": {
+                    "code": "invalid_task",
+                    "details": [str(error)],
+                }
+            }
         )
-
-        if args.json:
-            print(
-                json.dumps(
-                    {
-                        "available": report.available,
-                        "issues": report.issues,
-                    },
-                )
-            )
-        elif report.available:
-            print("microVM host is ready")
-        else:
-            print("microVM host is unavailable")
-            for issue in report.issues:
-                print(f"- {issue}")
-
-        return 0 if report.available else 2
-
-    raise AssertionError("unreachable command state")
+        print(f"invalid task request: {error}", file=sys.stderr)
+        return EXIT_FAILED
