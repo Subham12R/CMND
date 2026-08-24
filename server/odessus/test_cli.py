@@ -169,6 +169,14 @@ class SchemaCommandTests(unittest.TestCase):
             "read_only",
         )
 
+    def test_bare_doctor_diagnoses_host_without_assets(self):
+        code, out = run_cli(["microvm", "doctor", "--json"])
+
+        doc = json.loads(out)
+        self.assertEqual(code, 2)
+        # Host verdict comes first; absent asset paths are reported as such.
+        self.assertIn("asset not provided", " ".join(doc["issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ from pathlib import Path
 from odessus.microvm import (
     FirecrackerConfig,
     doctor,
+    doctor_host,
 )
 
 
@@ -53,6 +54,31 @@ class MicrovmDoctorTests(unittest.TestCase):
             report.issues,
         )
         self.assertIn("/dev/kvm is unavailable", report.issues)
+
+class MicrovmDoctorHostTests(unittest.TestCase):
+    def test_host_only_doctor_answers_without_any_assets(self):
+        root = Path("/missing")
+
+        report = doctor_host(
+            system_name="Darwin",
+            kvm_path=root / "kvm",
+        )
+
+        self.assertFalse(report.available)
+        self.assertIn("Firecracker requires a Linux host", report.issues)
+
+    def test_host_only_doctor_passes_on_capable_linux(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kvm = Path(directory) / "kvm"
+            kvm.write_text("fixture")
+
+            report = doctor_host(
+                system_name="Linux",
+                kvm_path=kvm,
+            )
+
+            self.assertTrue(report.available)
+            self.assertEqual(report.issues, ())
 
 
 if __name__ == "__main__":

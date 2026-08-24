@@ -13,7 +13,7 @@ from typing import Sequence
 from odessus.agent_schema import TASK_SCHEMA
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
-from odessus.microvm import FirecrackerConfig, doctor
+from odessus.microvm import FirecrackerConfig, doctor, doctor_host
 from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
 from odessus.policy import decide
 from odessus.profile import profile_repository
@@ -77,9 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     doctor_parser = microvm_commands.add_parser("doctor")
-    doctor_parser.add_argument("--binary", type=Path, required=True)
-    doctor_parser.add_argument("--kernel", type=Path, required=True)
-    doctor_parser.add_argument("--rootfs", type=Path, required=True)
+    doctor_parser.add_argument("--binary", type=Path)
+    doctor_parser.add_argument("--kernel", type=Path)
+    doctor_parser.add_argument("--rootfs", type=Path)
     doctor_parser.add_argument(
         "--kvm-path",
         type=Path,
@@ -208,25 +208,45 @@ def run_wasm_probe(args) -> int:
 
 
 def run_microvm_doctor(args) -> int:
-    report = doctor(
-        FirecrackerConfig(
-            binary=args.binary,
-            kernel=args.kernel,
-            rootfs=args.rootfs,
-        ),
-        kvm_path=args.kvm_path,
+    provided = (
+        args.binary is not None,
+        args.kernel is not None,
+        args.rootfs is not None,
     )
 
+    if all(provided):
+        report = doctor(
+            FirecrackerConfig(
+                binary=args.binary,
+                kernel=args.kernel,
+                rootfs=args.rootfs,
+            ),
+            kvm_path=args.kvm_path,
+        )
+        issues = list(report.issues)
+        available = report.available
+    else:
+        # Host-first diagnosis: the Linux/KVM verdict needs no asset paths.
+        host_report = doctor_host(kvm_path=args.kvm_path)
+        asset_names = ("binary", "kernel", "rootfs")
+        missing = [
+            f"asset not provided: --{name}"
+            for name, given in zip(asset_names, provided)
+            if not given
+        ]
+        issues = list(host_report.issues) + missing
+        available = False
+
     if args.json:
-        _print_json({"available": report.available, "issues": list(report.issues)})
-    elif report.available:
+        _print_json({"available": available, "issues": issues})
+    elif available:
         print("microVM host is ready")
     else:
         print("microVM host is unavailable")
-        for issue in report.issues:
+        for issue in issues:
             print(f"- {issue}")
 
-    return EXIT_OK if report.available else EXIT_BLOCKED
+    return EXIT_OK if available else EXIT_BLOCKED
 
 
 REQUIRED_FIRECRACKER_ENV = (
