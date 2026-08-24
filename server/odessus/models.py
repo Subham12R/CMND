@@ -89,12 +89,15 @@ class RepositoryProfile:
 
 class OperationKind(StrEnum):
     INSPECT_FILE = "inspect_file"
+    RUN_COMMAND = "run_command"
 
 
 @dataclass(frozen=True, slots=True)
 class ExecutionRequest:
     operation: OperationKind
     relative_path: str
+    argv: tuple[str, ...] = ()
+    artifact_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

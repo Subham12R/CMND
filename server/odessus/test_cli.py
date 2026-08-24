@@ -7,7 +7,11 @@ from unittest import mock
 
 from odessus.cli import main
 from odessus.microvm import MicrovmDoctorReport
-from odessus.models import CapabilityReport, ExecutionResult
+from odessus.models import (
+    CapabilityReport,
+    ExecutionResult,
+    OperationKind,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -204,6 +208,84 @@ class RunCommandTests(unittest.TestCase):
         doc = json.loads(out)
         self.assertEqual(doc["error"]["code"], "invalid_task")
         self.assertTrue(doc["error"]["details"])
+
+class ExecCommandTests(unittest.TestCase):
+    def test_run_exec_passes_argv_to_backend(self):
+        captured = {}
+
+        class _FakeFactory:
+            def __call__(self, workspace_root, requirements):
+                return self
+
+            def can_run(self, request):
+                return CapabilityReport(True, ())
+
+            def execute(self, request, evidence=None):
+                captured["argv"] = request.argv
+                captured["operation"] = request.operation
+                return ExecutionResult("succeeded")
+
+        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "native_test.json"),
+                    "--exec",
+                    "--",
+                    "bash",
+                    "-c",
+                    "echo hi",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["operation"], OperationKind.RUN_COMMAND)
+        self.assertEqual(captured["argv"], ("bash", "-c", "echo hi"))
+
+    def test_run_exec_without_declared_capability_is_invalid(self):
+        code, out = run_cli(
+            [
+                "run",
+                "--repository",
+                str(DEMO_REPO),
+                "--task",
+                str(TASKS / "read_only.json"),
+                "--exec",
+                "--",
+                "bash",
+                "-c",
+                "echo hi",
+            ]
+        )
+
+        self.assertEqual(code, 3)
+        doc = json.loads(out)
+        self.assertEqual(doc["error"]["code"], "invalid_task")
+        self.assertIn("shell", doc["error"]["details"][0])
+
+    def test_run_exec_flag_without_command_is_invalid(self):
+        code, out = run_cli(
+            [
+                "run",
+                "--repository",
+                str(DEMO_REPO),
+                "--task",
+                str(TASKS / "agent_cli.json"),
+                "--exec",
+                "--json",
+            ]
+        )
+
+        self.assertEqual(code, 3)
+        doc = json.loads(out)
+        self.assertEqual(doc["error"]["code"], "invalid_task")
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 class SchemaCommandTests(unittest.TestCase):

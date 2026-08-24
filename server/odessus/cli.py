@@ -67,6 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(".odessus/sessions"),
     )
     run_parser.add_argument("--json", action="store_true")
+    run_parser.add_argument(
+        "--exec",
+        dest="exec_command",
+        action="store_true",
+        help="execute a command inside the isolated backend",
+    )
+    run_parser.add_argument("guest_argv", nargs=argparse.REMAINDER)
 
     schema_parser = commands.add_parser("schema")
     schema_parser.add_argument("artifact", choices=["task"])
@@ -355,6 +362,22 @@ def run_task(args) -> int:
     answered with evidence or a structured refusal.
     """
     requirements = load_task(args.task)
+
+    argv = tuple(token for token in args.guest_argv if token != "--")
+    if args.exec_command and not argv:
+        raise TaskValidationError(
+            "no command given: add '-- <command...>' after --exec"
+        )
+    if argv:
+        if not (requirements.shell or requirements.native_processes):
+            raise TaskValidationError(
+                "command execution requires 'shell' or 'native_processes' "
+                "in the task request"
+            )
+        request = ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=argv)
+    else:
+        request = ExecutionRequest(OperationKind.INSPECT_FILE, args.path)
+
     runner = SessionRunner(
         sessions_root=args.sessions_root,
         executors={
@@ -363,11 +386,7 @@ def run_task(args) -> int:
         },
         approval_granted=args.approve_high,
     )
-    outcome = runner.run(
-        args.repository,
-        requirements,
-        request=ExecutionRequest(OperationKind.INSPECT_FILE, args.path),
-    )
+    outcome = runner.run(args.repository, requirements, request=request)
 
     if args.json:
         _print_json(_outcome_document(outcome))

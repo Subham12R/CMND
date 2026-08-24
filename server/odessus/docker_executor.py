@@ -91,10 +91,11 @@ class DockerExecutor:
         self.memory_mb = memory_mb
         self.pids_limit = pids_limit
         self.timeout_seconds = timeout_seconds
-        self._run_command: CommandRunner = runner or _default_runner
+        self._container_name: str | None = None
+        self._run_command_fn: CommandRunner = runner or _default_runner
 
     def _run(self, args, timeout=None):
-        return self._run_command(
+        return self._run_command_fn(
             [self.docker_bin, *args],
             self.timeout_seconds if timeout is None else timeout,
         )
@@ -104,13 +105,18 @@ class DockerExecutor:
             evidence.record_event(kind, payload)
 
     def can_run(self, request: ExecutionRequest) -> CapabilityReport:
-        if request.operation != OperationKind.INSPECT_FILE:
+        if request.operation not in (
+            OperationKind.INSPECT_FILE,
+            OperationKind.RUN_COMMAND,
+        ):
             return CapabilityReport(
                 False,
                 (f"unsupported operation: {request.operation}",),
             )
 
-        daemon = docker_doctor(docker_bin=self.docker_bin, runner=self._run_command)
+        daemon = docker_doctor(
+            docker_bin=self.docker_bin, runner=self._run_command_fn
+        )
         if not daemon.available:
             return CapabilityReport(False, tuple(daemon.issues))
 
@@ -123,6 +129,22 @@ class DockerExecutor:
                     "pull it explicitly before running",
                 ),
             )
+
+        if request.operation == OperationKind.RUN_COMMAND:
+            requirements = self.requirements
+            granted = bool(
+                requirements
+                and (requirements.shell or requirements.native_processes)
+            )
+            if not granted:
+                return CapabilityReport(
+                    False,
+                    (
+                        "command execution requires the task to declare "
+                        "'shell' or 'native_processes'"
+                    ),
+                )
+            return CapabilityReport(True, ())
 
         try:
             path = resolve_workspace_path(self.workspace_root, request.relative_path)
@@ -146,34 +168,43 @@ class DockerExecutor:
         if not report.supported:
             return ExecutionResult("blocked", error="; ".join(report.reasons))
 
-        path = resolve_workspace_path(self.workspace_root, request.relative_path)
-        expected_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        if request.operation == OperationKind.RUN_COMMAND:
+            return self._execute_guest_command(request, evidence)
 
-        container_name = f"odessus-{uuid.uuid4().hex[:12]}"
+        return self._execute_inspect_file(request, evidence)
+
+    def _mount_mode(self) -> str:
         readonly = (
             self.requirements is None
             or self.requirements.filesystem == FileSystemAccess.READ_ONLY
         )
-        mount_mode = "ro" if readonly else "rw"
+        return "ro" if readonly else "rw"
 
-        args = [
-            "run",
-            "--rm",
-            "--name",
-            container_name,
-            "--network",
-            "none",
-            "--memory",
-            f"{self.memory_mb}m",
-            "--pids-limit",
-            str(self.pids_limit),
-            "-v",
-            f"{self.workspace_root}:/workspace:{mount_mode}",
-            self.image,
-            "sha256sum",
-            f"/workspace/{request.relative_path}",
-        ]
+    def _ensure_container(self, evidence) -> str:
+        if self._container_name is not None:
+            return self._container_name
 
+        container_name = f"odessus-{uuid.uuid4().hex[:12]}"
+        self._run(
+            [
+                "create",
+                "--name",
+                container_name,
+                "--network",
+                "none",
+                "--memory",
+                f"{self.memory_mb}m",
+                "--pids-limit",
+                str(self.pids_limit),
+                "-v",
+                f"{self.workspace_root}:/workspace:{self._mount_mode()}",
+                self.image,
+                "sleep",
+                "infinity",
+            ]
+        )
+        self._run(["start", container_name])
+        self._container_name = container_name
         self._event(
             evidence,
             "docker_container_started",
@@ -181,7 +212,117 @@ class DockerExecutor:
                 "container": container_name,
                 "image": self.image,
                 "network": "none",
-                "mount_mode": mount_mode,
+                "mount_mode": self._mount_mode(),
+            },
+        )
+        return container_name
+
+    def close(self) -> None:
+        """Remove the long-lived container; idempotent."""
+        if self._container_name is None:
+            return
+        name = self._container_name
+        self._container_name = None
+        try:
+            self._run(["rm", "-f", name], 15.0)
+        except OSError:
+            pass
+
+    def _execute_guest_command(
+        self,
+        request: ExecutionRequest,
+        evidence,
+    ) -> ExecutionResult:
+        container_name = self._ensure_container(evidence)
+        argv = list(request.argv)
+        timeout = (
+            float(self.requirements.max_duration_seconds)
+            if self.requirements
+            else self.timeout_seconds
+        )
+
+        try:
+            result = self._run(["exec", container_name, *argv], timeout)
+        except subprocess.TimeoutExpired:
+            self._event(
+                evidence,
+                "docker_exec_failed",
+                {"error": f"timed out after {timeout:g}s"},
+            )
+            return ExecutionResult(
+                "failed",
+                error=f"command timed out after {timeout:g}s",
+                value=None,
+            )
+        except OSError as error:
+            return ExecutionResult("failed", error=f"docker error: {error}")
+
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        self._write_bounded_output(evidence, stdout, stderr)
+
+        exit_code = result.returncode
+        payload = {
+            "exit_code": exit_code,
+            "stdout_bytes": len(stdout.encode()),
+            "stderr_bytes": len(stderr.encode()),
+        }
+
+        if exit_code != 0:
+            tail = stderr.strip()[-200:]
+            self._event(evidence, "docker_exec_failed", {**payload, "tail": tail})
+            return ExecutionResult(
+                "failed",
+                value=str(exit_code),
+                error=f"command exited {exit_code}: {tail}",
+            )
+
+        self._event(evidence, "docker_exec_finished", payload)
+        return ExecutionResult("succeeded")
+
+    def _write_bounded_output(self, evidence, stdout: str, stderr: str) -> None:
+        bound = 100_000
+        if evidence is None:
+            return
+        base = evidence.session_directory
+        (base / "stdout.txt").write_text(stdout[:bound], encoding="utf-8")
+        (base / "stderr.txt").write_text(stderr[:bound], encoding="utf-8")
+
+    def _execute_inspect_file(
+        self,
+        request: ExecutionRequest,
+        evidence,
+    ) -> ExecutionResult:
+        path = resolve_workspace_path(self.workspace_root, request.relative_path)
+        expected_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+
+        args = [
+            "run",
+            "--rm",
+            "--name",
+            f"odessus-{uuid.uuid4().hex[:12]}",
+            "--network",
+            "none",
+            "--memory",
+            f"{self.memory_mb}m",
+            "--pids-limit",
+            str(self.pids_limit),
+            "-v",
+            f"{self.workspace_root}:/workspace:{self._mount_mode()}",
+            self.image,
+            "sha256sum",
+            f"/workspace/{request.relative_path}",
+        ]
+
+        container_name = args[args.index("--name") + 1]
+        self._event(
+            evidence,
+            "docker_container_started",
+            {
+                "container": container_name,
+                "image": self.image,
+                "network": "none",
+                "mount_mode": self._mount_mode(),
             },
         )
 

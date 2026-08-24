@@ -94,13 +94,28 @@ class TaskRequirementsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             requirements.validate()
 class ExecutorContractTests(unittest.TestCase):
-    def test_execution_request_defaults(self):
+    def test_run_command_operation_exists(self):
+        self.assertEqual(OperationKind.RUN_COMMAND.value, "run_command")
+
+    def test_execution_request_carries_argv_and_artifacts(self):
+        request = ExecutionRequest(
+            operation=OperationKind.RUN_COMMAND,
+            relative_path="",
+            argv=("bash", "-c", "make test"),
+            artifact_paths=("reports/",),
+        )
+
+        self.assertEqual(request.argv, ("bash", "-c", "make test"))
+        self.assertEqual(request.artifact_paths, ("reports/",))
+
+    def test_inspect_file_defaults_are_empty(self):
         request = ExecutionRequest(
             operation=OperationKind.INSPECT_FILE,
             relative_path="src/app.py",
         )
 
-        self.assertEqual(request.operation.value, "inspect_file")
+        self.assertEqual(request.argv, ())
+        self.assertEqual(request.artifact_paths, ())
 
     def test_capability_report_unsupported_reasons(self):
         report = CapabilityReport(

@@ -333,6 +333,19 @@ class SessionRunner:
             "execution_finished",
             {"status": result.status, "value": result.value},
         )
+
+        # Backends with long-lived state (e.g. containers) release it here.
+        close = getattr(executor, "close", None)
+        if callable(close):
+            try:
+                close()
+                evidence.record_event("backend_closed", {"backend": backend_key})
+            except Exception as error:  # observable degraded state
+                evidence.record_event(
+                    "backend_close_failed",
+                    {"backend": backend_key, "error": str(error)},
+                )
+
         return result, None
 
     def _cleanup(self, workspace_root: Path, evidence: EvidenceWriter) -> str:
