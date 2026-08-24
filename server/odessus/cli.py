@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
+from odessus.agent_schema import TASK_SCHEMA
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
 from odessus.microvm import FirecrackerConfig, doctor
@@ -49,6 +50,25 @@ def build_parser() -> argparse.ArgumentParser:
     probe_parser.add_argument("--task", type=Path, required=True)
     probe_parser.add_argument("--path", default="package.json")
     probe_parser.add_argument("--json", action="store_true")
+
+    run_parser = commands.add_parser("run")
+    run_parser.add_argument("--repository", type=Path, required=True)
+    run_parser.add_argument("--task", type=Path, required=True)
+    run_parser.add_argument(
+        "--path",
+        default="package.json",
+        help="file inspected when the policy selects the Wasmtime tier",
+    )
+    run_parser.add_argument("--approve-high", action="store_true")
+    run_parser.add_argument(
+        "--sessions-root",
+        type=Path,
+        default=Path(".odessus/sessions"),
+    )
+    run_parser.add_argument("--json", action="store_true")
+
+    schema_parser = commands.add_parser("schema")
+    schema_parser.add_argument("artifact", choices=["task"])
 
     microvm = commands.add_parser("microvm")
     microvm_commands = microvm.add_subparsers(
@@ -301,10 +321,49 @@ def run_microvm_boot(args) -> int:
     return EXIT_OK if launch.started else EXIT_BLOCKED
 
 
+def run_task(args) -> int:
+    """Agent entry point: one JSON object on stdout, fixed exit codes.
+
+    Odessus executes policy decisions, never agent intent: whatever an agent
+    requests is validated, routed through the deterministic engine, and
+    answered with evidence or a structured refusal.
+    """
+    requirements = load_task(args.task)
+    runner = SessionRunner(
+        sessions_root=args.sessions_root,
+        executors={"wasmtime": WasmtimeExecutor},
+        approval_granted=args.approve_high,
+    )
+    outcome = runner.run(
+        args.repository,
+        requirements,
+        request=ExecutionRequest(OperationKind.INSPECT_FILE, args.path),
+    )
+
+    if args.json:
+        _print_json(_outcome_document(outcome))
+    else:
+        print(f"tier: {outcome.decision.selected_tier.value}")
+        print(f"status: {outcome.result.status}")
+        if outcome.result.value is not None:
+            print(f"value: {outcome.result.value}")
+        if outcome.result.error:
+            print(f"error: {outcome.result.error}")
+
+    return _exit_code_for_status(outcome.result.status)
+
+
+def run_schema(args) -> int:
+    _print_json(TASK_SCHEMA)
+    return EXIT_OK
+
+
 HANDLERS = {
     ("profile",): run_profile,
     ("decide",): run_decide,
     ("wasm", "probe"): run_wasm_probe,
+    ("run",): run_task,
+    ("schema",): run_schema,
     ("microvm", "doctor"): run_microvm_doctor,
     ("microvm", "boot"): run_microvm_boot,
 }

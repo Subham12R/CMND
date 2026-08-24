@@ -1,0 +1,72 @@
+# Odessus Agent Integration Contract
+
+Odessus is the execution plane for coding agents. Agent CLIs (Codex, Claude
+Code, OpenCode, or any process that can run a binary and read JSON) drive it
+through two stable commands. Odessus performs **no model inference, holds no
+provider credentials, and never executes agent intent directly** — every
+request passes through the deterministic policy engine and returns replayable
+evidence.
+
+## Commands
+
+```bash
+odessus schema task                      # machine-readable request schema
+odessus run --repository <path> --task <task.json> --json
+```
+
+Generate a task request with `odessus schema task`; validate it locally; submit
+it with `run`. Unknown fields, bad enum values, and non-numeric limits are
+rejected before any workspace is touched.
+
+## Response contract (`--json`)
+
+Exactly **one JSON object on stdout**; diagnostics go to stderr.
+
+```json
+{
+  "session_id": "…",
+  "decision": {
+    "selected_tier": "tier1",
+    "selected_backend": "wasmtime",
+    "reasons": ["…"],
+    "denied_capabilities": [],
+    "approval_required": false
+  },
+  "result": { "status": "succeeded", "value": "sha256:…", "error": null },
+  "original_unchanged": true,
+  "cleanup_status": "clean",
+  "evidence": {
+    "session_directory": "…",
+    "decision": "…/decision.json",
+    "events": "…/events.jsonl",
+    "result": "…/result.json"
+  }
+}
+```
+
+Field names are stable; evidence files answer who decided what, which hashes
+were used, whether the runtime started, and whether cleanup succeeded.
+
+## Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| `0` | execution succeeded |
+| `2` | blocked or unavailable (policy denial, backend unavailable, host cannot run Firecracker) |
+| `3` | execution failed or invalid request (`error.code = "invalid_task"`) |
+
+A malformed task yields `{"error": {"code": "invalid_task", "details": [ … ]}}`
+on stdout with exit code `3` — never a traceback.
+
+## Hard boundaries
+
+- Agents receive **no shell and no direct backend access**. Capabilities such
+  as `shell`, `agent_cli`, or `full_workspace` route to Tier 2 (Firecracker);
+  if that backend is unavailable the result is `blocked` — the system never
+  silently downgrades to a weaker sandbox.
+- High-sensitivity requests stay blocked until an operator re-runs with
+  explicit approval (`--approve-high`).
+- Every session runs in a disposable copy of the repository; the original
+  checkout is hash-verified before and after (`original_unchanged`).
+- Concurrent sessions are bounded (`ODESSUS_MAX_SESSIONS`, default `4`);
+  saturated capacity returns a structured blocked result instead of queueing.

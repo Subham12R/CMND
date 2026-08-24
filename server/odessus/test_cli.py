@@ -98,6 +98,77 @@ class WasmProbeTests(unittest.TestCase):
         self.assertEqual(doc["result"]["status"], "succeeded")
         self.assertTrue(doc["result"]["value"].startswith("sha256:"))
 
+class RunCommandTests(unittest.TestCase):
+    def test_run_read_only_task_end_to_end(self):
+        code, out = run_cli(
+            [
+                "run",
+                "--repository",
+                str(DEMO_REPO),
+                "--task",
+                str(TASKS / "read_only.json"),
+                "--path",
+                "package.json",
+                "--json",
+            ]
+        )
+
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        self.assertEqual(doc["decision"]["selected_tier"], "tier1")
+        self.assertEqual(doc["result"]["status"], "succeeded")
+        self.assertTrue(doc["original_unchanged"])
+        self.assertEqual(doc["cleanup_status"], "clean")
+
+    def test_run_agent_cli_request_is_blocked_exit_two(self):
+        code, out = run_cli(
+            [
+                "run",
+                "--repository",
+                str(DEMO_REPO),
+                "--task",
+                str(TASKS / "agent_cli.json"),
+                "--json",
+            ]
+        )
+
+        self.assertEqual(code, 2)
+        doc = json.loads(out)
+        self.assertEqual(doc["decision"]["selected_tier"], "tier2")
+        self.assertEqual(doc["decision"]["selected_backend"], "firecracker")
+        # Rule 6 visible to agents: blocked, never silently downgraded.
+        self.assertEqual(doc["result"]["status"], "blocked")
+        self.assertIn("backend unavailable", doc["result"]["error"])
+
+    def test_run_invalid_task_structured_error_no_traceback(self):
+        code, out = run_cli(
+            [
+                "run",
+                "--repository",
+                str(DEMO_REPO),
+                "--task",
+                str(TASKS / "unknown_key.json"),
+                "--json",
+            ]
+        )
+
+        self.assertEqual(code, 3)
+        doc = json.loads(out)
+        self.assertEqual(doc["error"]["code"], "invalid_task")
+        self.assertTrue(doc["error"]["details"])
+
+
+class SchemaCommandTests(unittest.TestCase):
+    def test_schema_task_prints_parseable_schema(self):
+        code, out = run_cli(["schema", "task"])
+
+        self.assertEqual(code, 0)
+        schema = json.loads(out)
+        self.assertEqual(
+            schema["properties"]["filesystem"]["enum"][0],
+            "read_only",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
