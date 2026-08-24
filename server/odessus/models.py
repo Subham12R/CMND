@@ -1,5 +1,9 @@
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from odessus.evidence import EvidenceWriter
 
 class FileSystemAccess(StrEnum):
     READ_ONLY = "read_only"
@@ -80,3 +84,38 @@ class RepositoryProfile:
             raise ValueError(
                 "repository_size_bytes cannot be negative"
          )
+
+
+class OperationKind(StrEnum):
+    INSPECT_FILE = "inspect_file"
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionRequest:
+    operation: OperationKind
+    relative_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityReport:
+    """Advisory result of ``Executor.can_run``; never selects a backend."""
+
+    supported: bool
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    status: str  # "succeeded" | "failed" | "blocked"
+    value: int | str | None = None
+    error: str | None = None
+
+
+class Executor(Protocol):
+    def can_run(self, request: ExecutionRequest) -> CapabilityReport: ...
+
+    def execute(
+        self,
+        request: ExecutionRequest,
+        evidence: "EvidenceWriter | None" = None,
+    ) -> ExecutionResult: ...

@@ -10,6 +10,10 @@ from odessus.models import (
     BackendKind,
     ExecutionTier,
     PolicyDecision,
+    OperationKind,
+    ExecutionRequest,
+    CapabilityReport,
+    ExecutionResult,
 )
 
 
@@ -89,6 +93,29 @@ class TaskRequirementsTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             requirements.validate()
+class ExecutorContractTests(unittest.TestCase):
+    def test_execution_request_defaults(self):
+        request = ExecutionRequest(
+            operation=OperationKind.INSPECT_FILE,
+            relative_path="src/app.py",
+        )
+
+        self.assertEqual(request.operation.value, "inspect_file")
+
+    def test_capability_report_unsupported_reasons(self):
+        report = CapabilityReport(
+            supported=False,
+            reasons=("op not granted",),
+        )
+
+        self.assertFalse(report.supported)
+        self.assertEqual(report.reasons, ("op not granted",))
+
+    def test_execution_result_statuses(self):
+        ok = ExecutionResult(status="succeeded", value=7)
+
+        self.assertEqual(ok.status, "succeeded")
+        self.assertEqual(ok.value, 7)
 
 
 if __name__ == "__main__":
