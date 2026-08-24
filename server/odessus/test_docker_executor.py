@@ -328,6 +328,59 @@ class GuestCommandTests(unittest.TestCase):
             self.assertEqual(outcome.result.status, "succeeded")
         self.assertTrue(tracker.closed)
 
+class SecretInjectionTests(unittest.TestCase):
+    def test_create_receives_env_pairs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = FakeRunner(run_stdout="hi\n")
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir(parents=True, exist_ok=True)
+            executor = DockerExecutor(
+                workspace,
+                TaskRequirements(shell=True),
+                env={"ANTHROPIC_API_KEY": "sk-test"},
+                runner=fake,
+            )
+
+            executor.execute(
+                ExecutionRequest(
+                    OperationKind.RUN_COMMAND,
+                    "",
+                    argv=("printenv", "ANTHROPIC_API_KEY"),
+                )
+            )
+
+            create_call = next(c for c in fake.calls if c[1] == "create")
+            self.assertIn("--env", create_call)
+            self.assertIn("ANTHROPIC_API_KEY=sk-test", create_call)
+
+    def test_secret_echoed_by_guest_is_redacted_in_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = FakeRunner(run_stdout="token=supersecret-value\n")
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir(parents=True, exist_ok=True)
+            evidence = EvidenceWriter(
+                Path(directory) / "evidence", redact=("supersecret-value",)
+            )
+            executor = DockerExecutor(
+                workspace,
+                TaskRequirements(shell=True),
+                runner=fake,
+            )
+
+            result = executor.execute(
+                ExecutionRequest(
+                    OperationKind.RUN_COMMAND,
+                    "",
+                    argv=("bash", "-c", "echo token=$TOKEN"),
+                ),
+                evidence=evidence,
+            )
+
+            self.assertEqual(result.status, "succeeded")
+            raw = (evidence.session_directory / "stdout.txt").read_text()
+            self.assertNotIn("supersecret-value", raw)
+            self.assertIn("[REDACTED]", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -253,6 +253,38 @@ class Tier2BackendRoutingTests(unittest.TestCase):
         )
         self.assertEqual(outcome.result.status, "blocked")
 
+class SecretsWiringTests(unittest.TestCase):
+    def test_runner_passes_redact_values_to_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "data.txt").write_text("odessus", encoding="utf-8")
+
+            class LeakingExecutor(FakeExecutor):
+                def execute(self, request, evidence=None):
+                    evidence.record_event(
+                        "docker_exec_finished", {"note": "key=abc123secret"}
+                    )
+                    return ExecutionResult("succeeded")
+
+            runner = SessionRunner(
+                sessions_root=root / "sessions",
+                executors={"docker": LeakingExecutor()},
+                redact_secrets=("abc123secret",),
+            )
+
+            outcome = runner.run(
+                repo,
+                TaskRequirements(shell=True),
+                request=ExecutionRequest(
+                    OperationKind.RUN_COMMAND, "", argv=("true",)
+                ),
+            )
+
+            raw = (outcome.session_directory / "events.jsonl").read_text()
+            self.assertNotIn("abc123secret", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

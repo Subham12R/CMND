@@ -1,4 +1,5 @@
 import json
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -129,7 +130,7 @@ class RunCommandTests(unittest.TestCase):
 
     def test_run_agent_cli_task_executes_in_docker_when_available(self):
         class _FakeFactory:
-            def __call__(self, workspace_root, requirements):
+            def __call__(self, workspace_root, requirements, env=None):
                 return self
 
             def can_run(self, request):
@@ -158,7 +159,7 @@ class RunCommandTests(unittest.TestCase):
 
     def test_run_agent_cli_blocked_when_docker_refuses(self):
         class _RefusingFactory:
-            def __call__(self, workspace_root, requirements):
+            def __call__(self, workspace_root, requirements, env=None):
                 return self
 
             def can_run(self, request):
@@ -214,7 +215,7 @@ class ExecCommandTests(unittest.TestCase):
         captured = {}
 
         class _FakeFactory:
-            def __call__(self, workspace_root, requirements):
+            def __call__(self, workspace_root, requirements, env=None):
                 return self
 
             def can_run(self, request):
@@ -286,6 +287,36 @@ class ExecCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecretCliTests(unittest.TestCase):
+    def test_missing_secret_key_is_structured_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "secrets.env"
+            store.write_text("OTHER=1\n", encoding="utf-8")
+            store.chmod(0o600)
+
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "native_test.json"),
+                    "--secrets-file",
+                    str(store),
+                    "--secret",
+                    "ANTHROPIC_API_KEY",
+                    "--exec",
+                    "--",
+                    "true",
+                ]
+            )
+
+        self.assertEqual(code, 3)
+        doc = json.loads(out)
+        self.assertEqual(doc["error"]["code"], "secrets_error")
+        self.assertIn("ANTHROPIC_API_KEY", doc["error"]["details"][0])
 
 
 class SchemaCommandTests(unittest.TestCase):

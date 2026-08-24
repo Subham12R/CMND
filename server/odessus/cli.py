@@ -19,6 +19,7 @@ from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
 from odessus.policy import decide
 from odessus.profile import profile_repository
 from odessus.session import SessionOutcome, SessionRunner
+from odessus.secrets import SecretsError, load_secrets
 from odessus.tasks import TaskValidationError, load_task
 from odessus.wasmtime_executor import WasmtimeExecutor
 
@@ -72,6 +73,20 @@ def build_parser() -> argparse.ArgumentParser:
         dest="exec_command",
         action="store_true",
         help="execute a command inside the isolated backend",
+    )
+    run_parser.add_argument(
+        "--secret",
+        action="append",
+        dest="secret_keys",
+        metavar="KEY",
+        default=None,
+        help="inject KEY from the local secret store into the backend env",
+    )
+    run_parser.add_argument(
+        "--secrets-file",
+        type=Path,
+        default=None,
+        help=argparse.SUPPRESS,
     )
     run_parser.add_argument("guest_argv", nargs=argparse.REMAINDER)
 
@@ -363,6 +378,16 @@ def run_task(args) -> int:
     """
     requirements = load_task(args.task)
 
+    secret_env: dict[str, str] = {}
+    if args.secret_keys:
+        store = load_secrets(args.secrets_file)
+        missing = [key for key in args.secret_keys if key not in store]
+        if missing:
+            raise SecretsError(
+                f"missing keys in secret store: {', '.join(missing)}"
+            )
+        secret_env = {key: store[key] for key in args.secret_keys}
+
     argv = tuple(token for token in args.guest_argv if token != "--")
     if args.exec_command and not argv:
         raise TaskValidationError(
@@ -382,9 +407,12 @@ def run_task(args) -> int:
         sessions_root=args.sessions_root,
         executors={
             "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
-            "docker": DockerExecutor,
+            "docker": lambda ws, req, env=secret_env: DockerExecutor(
+                ws, req, env=env
+            ),
         },
         approval_granted=args.approve_high,
+        redact_secrets=tuple(secret_env.values()),
     )
     outcome = runner.run(args.repository, requirements, request=request)
 
@@ -458,4 +486,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         )
         print(f"invalid task request: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    except SecretsError as error:
+        _print_json(
+            {
+                "error": {
+                    "code": "secrets_error",
+                    "details": [str(error)],
+                }
+            }
+        )
+        print(f"secrets error: {error}", file=sys.stderr)
         return EXIT_FAILED

@@ -68,12 +68,14 @@ class SessionRunner:
         sessions_root: Path | None = None,
         executors: Mapping[str, Executor],
         approval_granted: bool = False,
+        redact_secrets: tuple[str, ...] = (),
     ) -> None:
         self.sessions_root = (
             sessions_root.expanduser().resolve() if sessions_root else None
         )
         self.executors = dict(executors)
         self.approval_granted = approval_granted
+        self._redact_secrets = tuple(v for v in redact_secrets if v)
 
         override = os.environ.get("ODESSUS_MAX_SESSIONS")
         try:
@@ -120,7 +122,9 @@ class SessionRunner:
         requirements: TaskRequirements,
     ) -> SessionOutcome:
         session_directory = self._session_base() / session_id
-        evidence = EvidenceWriter(session_directory)
+        evidence = EvidenceWriter(
+            session_directory, redact=self._redact_secrets
+        )
         decision = PolicyDecision(
             selected_tier=ExecutionTier.BLOCKED,
             selected_backend=BackendKind.NONE,
@@ -190,7 +194,9 @@ class SessionRunner:
                 self._session_base() / session_id
             )
 
-            evidence = EvidenceWriter(session_directory)
+            evidence = EvidenceWriter(
+                session_directory, redact=self._redact_secrets
+            )
             evidence.record_event(
                 "session_created",
                 {"input_hash": snapshot.source_hash},

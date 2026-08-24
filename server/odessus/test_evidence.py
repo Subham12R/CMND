@@ -45,6 +45,52 @@ class EvidenceWriterTests(unittest.TestCase):
             self.assertEqual(saved["selected_backend"], "wasmtime")
             self.assertEqual(saved["reasons"], ["safe task"])
 
+class RedactionTests(unittest.TestCase):
+    SECRET = "sk-ant-supersecret-value"
+
+    def test_record_event_redacts_secret_in_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = EvidenceWriter(Path(directory), redact=(self.SECRET,))
+
+            writer.record_event(
+                "docker_exec_finished",
+                {"note": f"used {self.SECRET} during run"},
+            )
+
+            raw = writer.events_path.read_text()
+            self.assertNotIn(self.SECRET, raw)
+            self.assertIn("[REDACTED]", raw)
+
+    def test_write_json_redacts_nested_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = EvidenceWriter(Path(directory), redact=(self.SECRET,))
+
+            path = writer.write_json(
+                "result.json",
+                {"stdout": f"key={self.SECRET}\n", "nested": {"v": [self.SECRET]}},
+            )
+
+            raw = path.read_text()
+            self.assertNotIn(self.SECRET, raw)
+
+    def test_writer_without_redact_values_leaves_text_intact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = EvidenceWriter(Path(directory))
+
+            writer.record_event("x", {"note": self.SECRET})
+
+            self.assertIn(self.SECRET, writer.events_path.read_text())
+
+    def test_write_text_file_scrubs_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = EvidenceWriter(Path(directory), redact=(self.SECRET,))
+
+            destination = writer.write_text_file(
+                "stdout.txt", f"token={self.SECRET}\n"
+            )
+
+            self.assertNotIn(self.SECRET, destination.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

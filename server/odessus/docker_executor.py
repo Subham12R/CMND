@@ -4,7 +4,7 @@ import hashlib
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 from odessus.microvm import MicrovmDoctorReport
 from odessus.models import (
@@ -82,6 +82,7 @@ class DockerExecutor:
         memory_mb: int = DEFAULT_MEMORY_MB,
         pids_limit: int = DEFAULT_PIDS_LIMIT,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        env: Mapping[str, str] | None = None,
         runner: CommandRunner | None = None,
     ) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
@@ -91,6 +92,7 @@ class DockerExecutor:
         self.memory_mb = memory_mb
         self.pids_limit = pids_limit
         self.timeout_seconds = timeout_seconds
+        self.env: dict[str, str] = dict(env or {})
         self._container_name: str | None = None
         self._run_command_fn: CommandRunner = runner or _default_runner
 
@@ -196,6 +198,11 @@ class DockerExecutor:
                 f"{self.memory_mb}m",
                 "--pids-limit",
                 str(self.pids_limit),
+                *[
+                    flag
+                    for key, value in self.env.items()
+                    for flag in ("--env", f"{key}={value}")
+                ],
                 "-v",
                 f"{self.workspace_root}:/workspace:{self._mount_mode()}",
                 self.image,
@@ -281,12 +288,10 @@ class DockerExecutor:
         return ExecutionResult("succeeded")
 
     def _write_bounded_output(self, evidence, stdout: str, stderr: str) -> None:
-        bound = 100_000
         if evidence is None:
             return
-        base = evidence.session_directory
-        (base / "stdout.txt").write_text(stdout[:bound], encoding="utf-8")
-        (base / "stderr.txt").write_text(stderr[:bound], encoding="utf-8")
+        evidence.write_text_file("stdout.txt", stdout)
+        evidence.write_text_file("stderr.txt", stderr)
 
     def _execute_inspect_file(
         self,
