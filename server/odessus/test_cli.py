@@ -7,6 +7,7 @@ from unittest import mock
 
 from odessus.cli import main
 from odessus.microvm import MicrovmDoctorReport
+from odessus.models import CapabilityReport, ExecutionResult
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -122,23 +123,67 @@ class RunCommandTests(unittest.TestCase):
         self.assertTrue(doc["original_unchanged"])
         self.assertEqual(doc["cleanup_status"], "clean")
 
-    def test_run_agent_cli_request_is_blocked_exit_two(self):
-        code, out = run_cli(
-            [
-                "run",
-                "--repository",
-                str(DEMO_REPO),
-                "--task",
-                str(TASKS / "agent_cli.json"),
-                "--json",
-            ]
-        )
+    def test_run_agent_cli_task_executes_in_docker_when_available(self):
+        class _FakeFactory:
+            def __call__(self, workspace_root, requirements):
+                return self
 
-        self.assertEqual(code, 2)
+            def can_run(self, request):
+                return CapabilityReport(True, ())
+
+            def execute(self, request, evidence=None):
+                return ExecutionResult("succeeded", value="sha256:abc")
+
+        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "agent_cli.json"),
+                    "--json",
+                ]
+            )
+
+        self.assertEqual(code, 0)
         doc = json.loads(out)
         self.assertEqual(doc["decision"]["selected_tier"], "tier2")
-        # Docker registered ⇒ policy selects it; if its daemon is down the
-        # capability refusal (rule 6) blocks the run honestly.
+        self.assertEqual(doc["decision"]["selected_backend"], "docker")
+        self.assertEqual(doc["result"]["status"], "succeeded")
+
+    def test_run_agent_cli_blocked_when_docker_refuses(self):
+        class _RefusingFactory:
+            def __call__(self, workspace_root, requirements):
+                return self
+
+            def can_run(self, request):
+                return CapabilityReport(
+                    False,
+                    ("docker daemon is not reachable",),
+                )
+
+            def execute(self, request, evidence=None):
+                return ExecutionResult(
+                    "blocked",
+                    error="docker daemon is not reachable",
+                )
+
+        with mock.patch("odessus.cli.DockerExecutor", _RefusingFactory()):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "agent_cli.json"),
+                    "--json",
+                ]
+            )
+
+        # Rule 6 visible to agents: blocked, never silently downgraded.
+        self.assertEqual(code, 2)
+        doc = json.loads(out)
         self.assertEqual(doc["decision"]["selected_backend"], "docker")
         self.assertEqual(doc["result"]["status"], "blocked")
         self.assertIn("docker", doc["result"]["error"].lower())
