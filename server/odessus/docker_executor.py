@@ -43,7 +43,13 @@ def docker_doctor(
 ) -> MicrovmDoctorReport:
     """Truthful daemon reachability check; no daemon is never hidden."""
     run = runner or _default_runner
-    result = run([docker_bin, "info", "--format", "{{.ServerVersion}}"], 5.0)
+    try:
+        result = run([docker_bin, "info", "--format", "{{.ServerVersion}}"], 5.0)
+    except OSError:
+        return MicrovmDoctorReport(
+            available=False,
+            issues=(f"Docker CLI {docker_bin!r} is not installed or not runnable",),
+        )
 
     if result.returncode == 0:
         return MicrovmDoctorReport(available=True, issues=())

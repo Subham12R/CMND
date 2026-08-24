@@ -3,8 +3,10 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from odessus.cli import main
+from odessus.microvm import MicrovmDoctorReport
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -135,10 +137,11 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(code, 2)
         doc = json.loads(out)
         self.assertEqual(doc["decision"]["selected_tier"], "tier2")
-        self.assertEqual(doc["decision"]["selected_backend"], "firecracker")
-        # Rule 6 visible to agents: blocked, never silently downgraded.
+        # Docker registered ⇒ policy selects it; if its daemon is down the
+        # capability refusal (rule 6) blocks the run honestly.
+        self.assertEqual(doc["decision"]["selected_backend"], "docker")
         self.assertEqual(doc["result"]["status"], "blocked")
-        self.assertIn("backend unavailable", doc["result"]["error"])
+        self.assertIn("docker", doc["result"]["error"].lower())
 
     def test_run_invalid_task_structured_error_no_traceback(self):
         code, out = run_cli(
@@ -176,6 +179,22 @@ class SchemaCommandTests(unittest.TestCase):
         self.assertEqual(code, 2)
         # Host verdict comes first; absent asset paths are reported as such.
         self.assertIn("asset not provided", " ".join(doc["issues"]))
+
+class DockerDoctorCliTests(unittest.TestCase):
+    def test_unreachable_daemon_is_truthful_exit_two(self):
+        with mock.patch(
+            "odessus.cli.docker_doctor",
+            return_value=MicrovmDoctorReport(
+                available=False,
+                issues=("Docker daemon is not reachable",),
+            ),
+        ):
+            code, out = run_cli(["docker", "doctor", "--json"])
+
+        self.assertEqual(code, 2)
+        doc = json.loads(out)
+        self.assertFalse(doc["available"])
+        self.assertIn("daemon", doc["issues"][0])
 
 
 if __name__ == "__main__":

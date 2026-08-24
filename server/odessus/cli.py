@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Sequence
 
 from odessus.agent_schema import TASK_SCHEMA
+from odessus.docker_executor import DockerExecutor, docker_doctor
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
 from odessus.microvm import FirecrackerConfig, doctor, doctor_host
@@ -94,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(".odessus/sessions"),
     )
     boot_parser.add_argument("--json", action="store_true")
+
+    docker_cmd = commands.add_parser("docker")
+    docker_sub = docker_cmd.add_subparsers(dest="docker_command", required=True)
+    docker_doctor_parser = docker_sub.add_parser("doctor")
+    docker_doctor_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -186,7 +192,7 @@ def run_decide(args) -> int:
 def run_wasm_probe(args) -> int:
     requirements = load_task(args.task)
     runner = SessionRunner(
-        executors={"wasmtime": WasmtimeExecutor}
+        executors={"wasmtime": lambda ws, req: WasmtimeExecutor(ws)}
     )
     outcome = runner.run(
         args.repository,
@@ -351,7 +357,10 @@ def run_task(args) -> int:
     requirements = load_task(args.task)
     runner = SessionRunner(
         sessions_root=args.sessions_root,
-        executors={"wasmtime": WasmtimeExecutor},
+        executors={
+            "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
+            "docker": DockerExecutor,
+        },
         approval_granted=args.approve_high,
     )
     outcome = runner.run(
@@ -378,6 +387,21 @@ def run_schema(args) -> int:
     return EXIT_OK
 
 
+def run_docker_doctor(args) -> int:
+    report = docker_doctor()
+
+    if args.json:
+        _print_json({"available": report.available, "issues": list(report.issues)})
+    elif report.available:
+        print("Docker is ready")
+    else:
+        print("Docker is unavailable")
+        for issue in report.issues:
+            print(f"- {issue}")
+
+    return EXIT_OK if report.available else EXIT_BLOCKED
+
+
 HANDLERS = {
     ("profile",): run_profile,
     ("decide",): run_decide,
@@ -386,6 +410,7 @@ HANDLERS = {
     ("schema",): run_schema,
     ("microvm", "doctor"): run_microvm_doctor,
     ("microvm", "boot"): run_microvm_boot,
+    ("docker", "doctor"): run_docker_doctor,
 }
 
 
@@ -394,7 +419,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     command_key = (args.command,) + (
         (args.microvm_command,) if args.command == "microvm" else ()
-    ) + ((args.wasm_command,) if args.command == "wasm" else ())
+    ) + ((args.wasm_command,) if args.command == "wasm" else ()) + (
+        (args.docker_command,) if args.command == "docker" else ()
+    )
 
     handler = HANDLERS.get(command_key)
     if handler is None:

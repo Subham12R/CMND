@@ -5,11 +5,13 @@ from pathlib import Path
 from unittest import mock
 
 from odessus.models import (
+    BackendKind,
     CapabilityReport,
     ExecutionRequest,
     ExecutionResult,
     ExecutionTier,
     OperationKind,
+    Sensitivity,
     TaskRequirements,
 )
 from odessus.session import SessionRunner
@@ -199,6 +201,57 @@ class SessionRunnerTests(unittest.TestCase):
 
         self.assertEqual(outcome.decision.selected_tier, ExecutionTier.BLOCKED)
         self.assertIn("session capacity reached", outcome.result.error)
+
+class Tier2BackendRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        self.request = ExecutionRequest(OperationKind.INSPECT_FILE, "data.txt")
+
+    def test_tier2_selects_docker_backend_end_to_end(self):
+        fake = FakeExecutor()
+        runner = SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"docker": fake},
+        )
+
+        outcome = runner.run(
+            self.repo, TaskRequirements(shell=True), request=self.request
+        )
+
+        self.assertEqual(outcome.decision.selected_backend, BackendKind.DOCKER)
+        self.assertEqual(outcome.result.status, "succeeded")
+        events = (
+            (outcome.session_directory / "events.jsonl").read_text().splitlines()
+        )
+        started = next(
+            json.loads(line)
+            for line in events
+            if json.loads(line)["kind"] == "backend_started"
+        )
+        self.assertEqual(started["payload"]["backend"], "docker")
+
+    def test_high_sensitivity_blocked_when_only_docker_registered(self):
+        runner = SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"docker": FakeExecutor()},
+            approval_granted=True,
+        )
+
+        outcome = runner.run(
+            self.repo,
+            TaskRequirements(shell=True, sensitivity=Sensitivity.HIGH),
+            request=self.request,
+        )
+
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.BLOCKED)
+        self.assertIn(
+            "strong isolation",
+            " ".join(outcome.decision.reasons),
+        )
+        self.assertEqual(outcome.result.status, "blocked")
 
 
 if __name__ == "__main__":

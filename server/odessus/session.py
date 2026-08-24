@@ -170,11 +170,17 @@ class SessionRunner:
 
         try:
             profile = profile_repository(repository)
+            available_tier2 = tuple(
+                bk
+                for bk in (BackendKind.FIRECRACKER, BackendKind.DOCKER)
+                if bk.value in self.executors
+            )
             decision = decide(
                 requirements,
                 profile,
                 metadata_only=metadata_only,
                 approval_granted=self.approval_granted,
+                available_tier2_backends=available_tier2 or None,
             )
 
             base = self._session_base()
@@ -204,7 +210,11 @@ class SessionRunner:
                 result = ExecutionResult("succeeded")
             else:
                 result, refusal = self._execute_via_backend(
-                    decision, request, evidence, session_directory / "workspace"
+                    decision,
+                    request,
+                    evidence,
+                    session_directory / "workspace",
+                    requirements,
                 )
                 if refusal is not None:
                     refusals.append(refusal)
@@ -279,14 +289,15 @@ class SessionRunner:
         request: ExecutionRequest | None,
         evidence: EvidenceWriter,
         workspace_root: Path,
+        requirements: TaskRequirements,
     ) -> tuple[ExecutionResult, dict[str, object] | None]:
         backend_key = decision.selected_backend.value
         entry = self.executors.get(backend_key)
 
-        # Entries may be concrete executors or factories that receive the
-        # session workspace root (backends that only exist per-session).
+        # Entries may be concrete executors or factories called with the
+        # session workspace root and the task requirements.
         executor = (
-            entry(workspace_root)
+            entry(workspace_root, requirements)
             if callable(entry)
             else entry
         )
