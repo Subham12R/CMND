@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import time
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
-from odessus.evidence import _json_default
+from odessus.evidence import EvidenceWriter, _json_default
+from odessus.firecracker_executor import FirecrackerExecutor
 from odessus.microvm import FirecrackerConfig, doctor
 from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
 from odessus.policy import decide
@@ -62,6 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("/dev/kvm"),
     )
     doctor_parser.add_argument("--json", action="store_true")
+
+    boot_parser = microvm_commands.add_parser("boot")
+    boot_parser.add_argument(
+        "--sessions-root",
+        type=Path,
+        default=Path(".odessus/sessions"),
+    )
+    boot_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -197,11 +209,104 @@ def run_microvm_doctor(args) -> int:
     return EXIT_OK if report.available else EXIT_BLOCKED
 
 
+REQUIRED_FIRECRACKER_ENV = (
+    "ODESSUS_FIRECRACKER_BIN",
+    "ODESSUS_FIRECRACKER_KERNEL",
+    "ODESSUS_FIRECRACKER_ROOTFS",
+)
+
+
+def run_microvm_boot(args) -> int:
+    """Boot probe: start a configured Firecracker microVM and shut it down.
+
+    Never presents anything other than a real configured Firecracker process
+    as a microVM: missing environment assets or failed doctor checks yield a
+    structured unavailable result instead of a host-subprocess fallback.
+    """
+    values = {name: os.environ.get(name) for name in REQUIRED_FIRECRACKER_ENV}
+    missing = [name for name, value in values.items() if not value]
+
+    issues: list[str] = []
+    config: FirecrackerConfig | None = None
+
+    if missing:
+        issues = [f"missing environment asset: {name}" for name in missing]
+    else:
+        config = FirecrackerConfig(
+            binary=Path(values["ODESSUS_FIRECRACKER_BIN"]),
+            kernel=Path(values["ODESSUS_FIRECRACKER_KERNEL"]),
+            rootfs=Path(values["ODESSUS_FIRECRACKER_ROOTFS"]),
+        )
+        report = doctor(config)
+        if not report.available:
+            issues = list(report.issues)
+
+    if issues or config is None:
+        document = {"isolation_mode": "unavailable", "issues": issues}
+        if args.json:
+            _print_json(document)
+        else:
+            print("microVM host is unavailable")
+            for issue in issues:
+                print(f"- {issue}")
+        return EXIT_BLOCKED
+
+    session_directory = args.sessions_root / uuid.uuid4().hex
+    evidence = EvidenceWriter(session_directory)
+    executor = FirecrackerExecutor(config, session_directory)
+
+    started_at = time.monotonic()
+    try:
+        launch = executor.start(evidence=evidence)
+        elapsed = time.monotonic() - started_at
+    except Exception as error:
+        executor.stop()
+        document = {
+            "isolation_mode": "firecracker",
+            "booted": False,
+            "error": f"{type(error).__name__}: {error}",
+            "evidence": str(session_directory),
+        }
+        evidence.write_json("result.json", document)
+        if args.json:
+            _print_json(document)
+        else:
+            print(f"microVM boot failed: {document['error']}")
+        return EXIT_FAILED
+    finally:
+        executor.stop()
+
+    document = {
+        "isolation_mode": "firecracker",
+        "booted": launch.started,
+        "readiness_seconds": round(elapsed, 3),
+        "socket_path": (
+            str(launch.socket_path) if launch.socket_path else None
+        ),
+        "issues": list(launch.issues),
+        "evidence": {
+            "session_directory": str(session_directory),
+            "events": str(evidence.events_path),
+            "result": str(session_directory / "result.json"),
+        },
+    }
+    evidence.write_json("result.json", document)
+
+    if args.json:
+        _print_json(document)
+    else:
+        print(f"microVM booted in {document['readiness_seconds']}s")
+        print(f"socket: {document['socket_path']}")
+
+    return EXIT_OK if launch.started else EXIT_BLOCKED
+
+
 HANDLERS = {
     ("profile",): run_profile,
     ("decide",): run_decide,
     ("wasm", "probe"): run_wasm_probe,
     ("microvm", "doctor"): run_microvm_doctor,
+    ("microvm", "boot"): run_microvm_boot,
 }
 
 
