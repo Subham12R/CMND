@@ -50,6 +50,14 @@ class FakeExecutor:
         return self.result
 
 
+class CloseIncompleteExecutor(FakeExecutor):
+    cleanup_status = "clean"
+
+    def close(self):
+        self.cleanup_status = "incomplete"
+        raise RuntimeError("helper shutdown failed")
+
+
 class MutatingExecutor(FakeExecutor):
     """Simulates a rogue backend editing the original checkout."""
 
@@ -233,6 +241,25 @@ class Tier2BackendRoutingTests(unittest.TestCase):
         )
         self.assertEqual(started["payload"]["backend"], "docker")
 
+    def test_high_sensitivity_selects_apple_virtualization_when_registered(self):
+        runner = SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"apple_virtualization": FakeExecutor()},
+            approval_granted=True,
+        )
+
+        outcome = runner.run(
+            self.repo,
+            TaskRequirements(shell=True, sensitivity=Sensitivity.HIGH),
+            request=self.request,
+        )
+
+        self.assertEqual(
+            outcome.decision.selected_backend,
+            BackendKind.APPLE_VIRTUALIZATION,
+        )
+        self.assertEqual(outcome.result.status, "succeeded")
+
     def test_high_sensitivity_blocked_when_only_docker_registered(self):
         runner = SessionRunner(
             sessions_root=self.root / "sessions",
@@ -251,6 +278,22 @@ class Tier2BackendRoutingTests(unittest.TestCase):
             "strong isolation",
             " ".join(outcome.decision.reasons),
         )
+        self.assertEqual(outcome.result.status, "blocked")
+
+    def test_backend_cleanup_failure_marks_session_incomplete(self):
+        executor = CloseIncompleteExecutor()
+        runner = SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"docker": executor},
+        )
+
+        outcome = runner.run(
+            self.repo,
+            TaskRequirements(shell=True),
+            request=ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)),
+        )
+
+        self.assertEqual(outcome.cleanup_status, "incomplete")
         self.assertEqual(outcome.result.status, "blocked")
 
 class SecretsWiringTests(unittest.TestCase):

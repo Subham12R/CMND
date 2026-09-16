@@ -6,11 +6,19 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
+from odessus.apple_virtualization import (
+    AppleVirtualizationConfig,
+    AppleVirtualizationReport,
+)
 from odessus.cli import main
+from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
+from odessus.host_capabilities import HostBackendReport
+from odessus.local_backends import LocalBackendStartupReport
 from odessus.microvm import MicrovmDoctorReport
 from odessus.models import (
     CapabilityReport,
     ExecutionResult,
+    IsolationMode,
     OperationKind,
 )
 
@@ -82,6 +90,8 @@ class DecideCommandTests(unittest.TestCase):
         doc = json.loads(out)
         self.assertEqual(doc["selected_tier"], "tier2")
         self.assertEqual(doc["selected_backend"], "firecracker")
+        self.assertEqual(doc["execution_mode"], "isolated")
+        self.assertEqual(doc["isolation_mode"], "firecracker")
 
 
 class WasmProbeTests(unittest.TestCase):
@@ -337,6 +347,237 @@ class SchemaCommandTests(unittest.TestCase):
         self.assertEqual(code, 2)
         # Host verdict comes first; absent asset paths are reported as such.
         self.assertIn("asset not provided", " ".join(doc["issues"]))
+
+    def test_microvm_doctor_exposes_the_shared_host_backend_report(self):
+        host_report = HostBackendReport(
+            mode=IsolationMode.FIRECRACKER,
+            host_system="Linux",
+            architecture="x86_64",
+            ready=False,
+            issues=("/dev/kvm is unavailable",),
+        )
+        with mock.patch("odessus.cli.host_backend", return_value=host_report):
+            code, out = run_cli(["microvm", "doctor", "--json"])
+
+        doc = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(doc["host_backend"]["mode"], "firecracker")
+        self.assertEqual(doc["host_backend"]["issues"], list(host_report.issues))
+
+class AppleVirtualizationCliTests(unittest.TestCase):
+    def test_doctor_distinguishes_host_capability_from_executor_readiness(self):
+        code, out = run_cli(["virtualization", "doctor", "--json"])
+
+        self.assertEqual(code, 2)
+        doc = json.loads(out)
+        self.assertTrue(doc["host_capable"])
+        self.assertFalse(doc["executor_available"])
+        self.assertEqual(doc["architecture"], "arm64")
+
+    def test_virtualization_doctor_accepts_explicit_asset_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helper = root / "helper"
+            kernel = root / "Image"
+            rootfs = root / "rootfs.ext4"
+            for path in (helper, kernel, rootfs):
+                path.write_text("fixture", encoding="utf-8")
+            helper.chmod(0o755)
+            with mock.patch(
+                "odessus.cli.apple_virtualization_doctor",
+                return_value=AppleVirtualizationReport(
+                    host_capable=True,
+                    executor_available=True,
+                    architecture="arm64",
+                ),
+            ) as doctor:
+                code, out = run_cli(
+                    [
+                        "virtualization",
+                        "doctor",
+                        "--executor",
+                        str(helper),
+                        "--kernel",
+                        str(kernel),
+                        "--rootfs",
+                        str(rootfs),
+                        "--json",
+                    ]
+                )
+
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["executor_available"])
+        doctor.assert_called_once()
+
+    def test_run_high_sensitivity_uses_ready_apple_executor(self):
+        class FakeAppleExecutor:
+            def __init__(self, workspace, requirements, config):
+                self.workspace = workspace
+                self.requirements = requirements
+                self.config = config
+
+            def can_run(self, request):
+                return CapabilityReport(True, ())
+
+            def execute(self, request, evidence=None):
+                return ExecutionResult("succeeded")
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = root / "high.json"
+            task.write_text(
+                json.dumps(
+                    {
+                        "filesystem": "read_only",
+                        "network": "none",
+                        "shell": True,
+                        "sensitivity": "high",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            config = AppleVirtualizationConfig(
+                root / "helper",
+                root / "Image",
+                root / "rootfs.ext4",
+            )
+            report = AppleVirtualizationReport(
+                host_capable=True,
+                executor_available=True,
+                architecture="arm64",
+            )
+            with (
+                mock.patch(
+                    "odessus.cli.load_apple_virtualization_config",
+                    return_value=(config, ()),
+                    create=True,
+                ),
+                mock.patch(
+                    "odessus.cli.apple_virtualization_doctor",
+                    return_value=report,
+                ),
+                mock.patch(
+                    "odessus.cli.AppleVirtualizationExecutor",
+                    FakeAppleExecutor,
+                    create=True,
+                ),
+            ):
+                code, out = run_cli(
+                    [
+                        "run",
+                        "--repository",
+                        str(DEMO_REPO),
+                        "--task",
+                        str(task),
+                        "--approve-high",
+                        "--exec",
+                        "--json",
+                        "--",
+                        "true",
+                    ]
+                )
+
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual(
+            document["decision"]["selected_backend"],
+            "apple_virtualization",
+        )
+        self.assertEqual(document["result"]["status"], "succeeded")
+
+
+class TuiCommandTests(unittest.TestCase):
+    def _startup_report(self):
+        return LocalBackendStartupReport(
+            container_runtime=ContainerRuntimeReport(
+                available=True,
+                kind=ContainerRuntimeKind.ORBSTACK,
+                docker_prefix=("docker", "--context", "orbstack"),
+            ),
+            host_backend=HostBackendReport(
+                mode=IsolationMode.APPLE_VIRTUALIZATION,
+                host_system="Darwin",
+                architecture="arm64",
+                ready=False,
+                issues=("executor unavailable",),
+            ),
+        )
+
+    def test_tui_is_blocked_when_bun_is_missing(self):
+        with mock.patch("odessus.cli.shutil.which", return_value=None):
+            code = main(["tui"])
+
+        self.assertEqual(code, 2)
+
+    def test_tui_reports_a_start_failure_without_traceback(self):
+        with (
+            mock.patch("odessus.cli.shutil.which", return_value="/opt/bin/bun"),
+            mock.patch(
+                "odessus.cli.prepare_local_backends",
+                return_value=self._startup_report(),
+            ),
+            mock.patch("odessus.cli.subprocess.run", side_effect=OSError),
+        ):
+            code = main(["tui"])
+
+        self.assertEqual(code, 2)
+
+    def test_tui_launches_bun_with_fixed_argv(self):
+        completed = mock.Mock(returncode=0)
+        which = lambda name: "/opt/bin/bun" if name == "bun" else "/opt/bin/odessus"
+        with (
+            mock.patch("odessus.cli.shutil.which", side_effect=which),
+            mock.patch(
+                "odessus.cli.prepare_local_backends",
+                return_value=self._startup_report(),
+            ),
+            mock.patch("odessus.cli.subprocess.run", return_value=completed) as run,
+        ):
+            code = main(["tui"])
+
+        self.assertEqual(code, 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["/opt/bin/bun", "run", "start"])
+        self.assertEqual(run.call_args.kwargs["check"], False)
+        self.assertTrue(run.call_args.kwargs["env"]["ODESSUS_REPOSITORY"])
+        self.assertEqual(
+            run.call_args.kwargs["env"]["ODESSUS_TUI_ADAPTER"],
+            "/opt/bin/odessus",
+        )
+
+    def test_tui_auto_start_requests_local_backend_startup(self):
+        completed = mock.Mock(returncode=0)
+        with (
+            mock.patch("odessus.cli.shutil.which", side_effect=lambda name: "/opt/bin/" + name),
+            mock.patch(
+                "odessus.cli.prepare_local_backends",
+                return_value=self._startup_report(),
+            ) as prepare,
+            mock.patch("odessus.cli.subprocess.run", return_value=completed),
+        ):
+            code = main(["tui", "--auto-start-backends"])
+
+        self.assertEqual(code, 0)
+        prepare.assert_called_once_with(auto_start=True)
+
+    def test_backend_doctor_reports_local_readiness(self):
+        report = self._startup_report()
+        with mock.patch(
+            "odessus.cli.prepare_local_backends",
+            return_value=report,
+        ) as prepare:
+            code, out = run_cli(["backends", "doctor", "--json"])
+
+        self.assertEqual(code, 0)
+        prepare.assert_called_once_with(auto_start=False)
+        document = json.loads(out)
+        self.assertTrue(document["ready"])
+        self.assertEqual(document["container_runtime"]["runtime"], "orbstack")
+        self.assertEqual(document["host_backend"]["mode"], "apple_virtualization")
+
 
 class DockerDoctorCliTests(unittest.TestCase):
     def test_unreachable_daemon_is_truthful_exit_two(self):

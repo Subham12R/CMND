@@ -17,6 +17,9 @@ from odessus.models import (
 )
 
 
+PINNED_IMAGE = "ubuntu@sha256:" + "a" * 64
+
+
 class _CloseTrackingExecutor:
     """Minimal executor recording whether the session closed it."""
 
@@ -36,10 +39,11 @@ class _CloseTrackingExecutor:
 class FakeRunner:
     """Canned `docker` CLI: maps the verb (args[1]) to an outcome."""
 
-    def __init__(self, *, info_ok=True, image_ok=True, run_stdout="", run_rc=0,
-                 run_stderr="", raise_on_run=None):
+    def __init__(self, *, info_ok=True, image_ok=True, image_stdout=None,
+                 run_stdout="", run_rc=0, run_stderr="", raise_on_run=None):
         self.info_ok = info_ok
         self.image_ok = image_ok
+        self.image_stdout = image_stdout or f'["{PINNED_IMAGE}"]\n'
         self.run_stdout = run_stdout
         self.run_rc = run_rc
         self.run_stderr = run_stderr
@@ -57,7 +61,9 @@ class FakeRunner:
             )
         if verb == "inspect":
             if self.image_ok:
-                return subprocess.CompletedProcess(args, 0, "{}\n", "")
+                return subprocess.CompletedProcess(
+                    args, 0, self.image_stdout, ""
+                )
             return subprocess.CompletedProcess(args, 1, "", "No such object")
         if verb in {"run", "exec"}:
             if self.raise_on_run is not None:
@@ -74,6 +80,8 @@ def make_executor(directory, **kwargs):
     workspace = Path(directory) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+    kwargs.setdefault("image", PINNED_IMAGE)
+    kwargs.setdefault("runner", FakeRunner())
     return DockerExecutor(workspace, **kwargs)
 
 
@@ -122,6 +130,30 @@ class CanRunTests(unittest.TestCase):
 
             self.assertFalse(report.supported)
             self.assertIn("not present", report.reasons[0])
+
+    def test_blocks_tag_only_image_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor = make_executor(directory, image="ubuntu:24.04")
+
+            report = executor.can_run(REQUEST)
+
+            self.assertFalse(report.supported)
+            self.assertIn("digest", report.reasons[0].lower())
+
+    def test_blocks_when_local_digest_does_not_match_requested(self):
+        requested = "ubuntu@sha256:" + "a" * 64
+        local = "ubuntu@sha256:" + "b" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            executor = make_executor(
+                directory,
+                image=requested,
+                runner=FakeRunner(image_stdout=f'["{local}"]\n'),
+            )
+
+            report = executor.can_run(REQUEST)
+
+            self.assertFalse(report.supported)
+            self.assertIn("digest", report.reasons[0].lower())
 
     def test_blocks_on_workspace_escape(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,6 +204,25 @@ class ExecuteTests(unittest.TestCase):
 
             self.assertEqual(result.status, "failed")
             self.assertIn("mismatch", result.error.lower())
+
+    def test_evidence_records_pinned_image_and_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = EvidenceWriter(Path(directory) / "evidence")
+            executor = make_executor(
+                directory,
+                runner=FakeRunner(
+                    run_stdout=f"{EXPECTED_SHA}  /workspace/data.txt\n"
+                ),
+            )
+
+            executor.execute(REQUEST, evidence=evidence)
+
+            event = json.loads(
+                evidence.events_path.read_text(encoding="utf-8").splitlines()[0]
+            )
+            self.assertEqual(event["payload"]["image"], PINNED_IMAGE)
+            self.assertEqual(event["payload"]["image_digest"], "sha256:" + "a" * 64)
+            self.assertEqual(event["payload"]["runtime"], "docker_compatible")
 
     def test_timeout_fails_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -226,6 +277,7 @@ class GuestCommandTests(unittest.TestCase):
         return DockerExecutor(
             workspace,
             TaskRequirements(shell=True, max_duration_seconds=30),
+            image=PINNED_IMAGE,
             runner=runner,
         )
 
@@ -337,6 +389,7 @@ class SecretInjectionTests(unittest.TestCase):
             executor = DockerExecutor(
                 workspace,
                 TaskRequirements(shell=True),
+                image=PINNED_IMAGE,
                 env={"ANTHROPIC_API_KEY": "sk-test"},
                 runner=fake,
             )
@@ -364,6 +417,7 @@ class SecretInjectionTests(unittest.TestCase):
             executor = DockerExecutor(
                 workspace,
                 TaskRequirements(shell=True),
+                image=PINNED_IMAGE,
                 runner=fake,
             )
 

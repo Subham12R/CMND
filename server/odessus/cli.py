@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -11,15 +13,24 @@ from pathlib import Path
 from typing import Sequence
 
 from odessus.agent_schema import TASK_SCHEMA
+from odessus.apple_virtualization import (
+    APPLE_VIRTUALIZATION_ENV,
+    apple_virtualization_doctor,
+    load_apple_virtualization_config,
+)
+from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
 from odessus.docker_executor import DockerExecutor, docker_doctor
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
+from odessus.host_capabilities import HostBackendReport, host_backend
+from odessus.local_backends import prepare_local_backends
 from odessus.microvm import FirecrackerConfig, doctor, doctor_host
 from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
 from odessus.policy import decide
 from odessus.profile import profile_repository
 from odessus.session import SessionOutcome, SessionRunner
 from odessus.secrets import SecretsError, load_secrets
+from odessus.stdio import serve_stdio
 from odessus.tasks import TaskValidationError, load_task
 from odessus.wasmtime_executor import WasmtimeExecutor
 
@@ -123,6 +134,42 @@ def build_parser() -> argparse.ArgumentParser:
     docker_doctor_parser = docker_sub.add_parser("doctor")
     docker_doctor_parser.add_argument("--json", action="store_true")
 
+    virtualization = commands.add_parser("virtualization")
+    virtualization_sub = virtualization.add_subparsers(
+        dest="virtualization_command", required=True
+    )
+    virtualization_doctor = virtualization_sub.add_parser("doctor")
+    virtualization_doctor.add_argument("--executor", type=Path)
+    virtualization_doctor.add_argument("--kernel", type=Path)
+    virtualization_doctor.add_argument("--rootfs", type=Path)
+    virtualization_doctor.add_argument("--json", action="store_true")
+
+    tui_parser = commands.add_parser(
+        "tui",
+        help="launch the local OpenTUI operator interface",
+    )
+    tui_parser.add_argument(
+        "--auto-start-backends",
+        action="store_true",
+        help="start an installed, stopped OrbStack before opening the TUI",
+    )
+
+    backends = commands.add_parser(
+        "backends",
+        help="inspect local execution backend readiness",
+    )
+    backends_sub = backends.add_subparsers(
+        dest="backends_command",
+        required=True,
+    )
+    backend_doctor = backends_sub.add_parser("doctor")
+    backend_doctor.add_argument("--auto-start", action="store_true")
+    backend_doctor.add_argument("--json", action="store_true")
+    commands.add_parser(
+        "tui-adapter",
+        help=argparse.SUPPRESS,
+    )
+
     return parser
 
 
@@ -138,6 +185,8 @@ def _decision_document(decision) -> dict[str, object]:
     return {
         "selected_tier": decision.selected_tier,
         "selected_backend": decision.selected_backend,
+        "execution_mode": decision.execution_mode,
+        "isolation_mode": decision.isolation_mode,
         "reasons": list(decision.reasons),
         "denied_capabilities": list(decision.denied_capabilities),
         "approval_required": decision.approval_required,
@@ -235,6 +284,16 @@ def run_wasm_probe(args) -> int:
     return _exit_code_for_status(outcome.result.status)
 
 
+def _host_backend_document(report: HostBackendReport) -> dict[str, object]:
+    return {
+        "mode": report.mode.value if report.mode is not None else None,
+        "host_system": report.host_system,
+        "architecture": report.architecture,
+        "ready": report.ready,
+        "issues": list(report.issues),
+    }
+
+
 def run_microvm_doctor(args) -> int:
     provided = (
         args.binary is not None,
@@ -243,30 +302,39 @@ def run_microvm_doctor(args) -> int:
     )
 
     if all(provided):
-        report = doctor(
-            FirecrackerConfig(
-                binary=args.binary,
-                kernel=args.kernel,
-                rootfs=args.rootfs,
-            ),
-            kvm_path=args.kvm_path,
+        config = FirecrackerConfig(
+            binary=args.binary,
+            kernel=args.kernel,
+            rootfs=args.rootfs,
         )
+        host_report = host_backend(
+            kvm_path=args.kvm_path,
+            firecracker_config=config,
+        )
+        report = doctor(config, kvm_path=args.kvm_path)
         issues = list(report.issues)
         available = report.available
     else:
         # Host-first diagnosis: the Linux/KVM verdict needs no asset paths.
-        host_report = doctor_host(kvm_path=args.kvm_path)
+        host_report = host_backend()
+        firecracker_host_report = doctor_host(kvm_path=args.kvm_path)
         asset_names = ("binary", "kernel", "rootfs")
         missing = [
             f"asset not provided: --{name}"
             for name, given in zip(asset_names, provided)
             if not given
         ]
-        issues = list(host_report.issues) + missing
+        issues = list(firecracker_host_report.issues) + missing
         available = False
 
     if args.json:
-        _print_json({"available": available, "issues": issues})
+        _print_json(
+            {
+                "available": available,
+                "issues": issues,
+                "host_backend": _host_backend_document(host_report),
+            }
+        )
     elif available:
         print("microVM host is ready")
     else:
@@ -403,14 +471,27 @@ def run_task(args) -> int:
     else:
         request = ExecutionRequest(OperationKind.INSPECT_FILE, args.path)
 
+    apple_config, apple_config_issues = load_apple_virtualization_config()
+    apple_report = apple_virtualization_doctor(
+        config=apple_config,
+        config_issues=apple_config_issues,
+    )
+    executors = {
+        "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
+        "docker": lambda ws, req, env=secret_env: DockerExecutor(
+            ws, req, env=env
+        ),
+    }
+    if apple_report.executor_available and apple_config is not None:
+        executors["apple_virtualization"] = lambda ws, req: AppleVirtualizationExecutor(
+            ws,
+            req,
+            apple_config,
+        )
+
     runner = SessionRunner(
         sessions_root=args.sessions_root,
-        executors={
-            "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
-            "docker": lambda ws, req, env=secret_env: DockerExecutor(
-                ws, req, env=env
-            ),
-        },
+        executors=executors,
         approval_granted=args.approve_high,
         redact_secrets=tuple(secret_env.values()),
     )
@@ -434,11 +515,105 @@ def run_schema(args) -> int:
     return EXIT_OK
 
 
+def run_apple_virtualization_doctor(args) -> int:
+    environment = os.environ.copy()
+    for name, argument in (
+        ("executor", args.executor),
+        ("kernel", args.kernel),
+        ("rootfs", args.rootfs),
+    ):
+        if argument is not None:
+            environment[APPLE_VIRTUALIZATION_ENV[name]] = str(argument)
+    config, config_issues = load_apple_virtualization_config(environment)
+    report = apple_virtualization_doctor(
+        config=config,
+        config_issues=config_issues,
+    )
+    host_report = host_backend(apple_report=report)
+    document = {
+        "host_capable": report.host_capable,
+        "executor_available": report.executor_available,
+        "architecture": report.architecture,
+        "issues": list(report.issues),
+        "host_backend": _host_backend_document(host_report),
+    }
+    if args.json:
+        _print_json(document)
+    else:
+        state = "ready" if report.executor_available else "unavailable"
+        print(f"Apple Virtualization executor is {state}")
+        for issue in report.issues:
+            print(f"- {issue}")
+    return EXIT_OK if report.executor_available else EXIT_BLOCKED
+
+
+def run_tui(args) -> int:
+    bun = shutil.which("bun")
+    tui_directory = Path(__file__).resolve().parents[2] / "tui"
+    if bun is None:
+        print("Bun is required to launch the OpenTUI interface", file=sys.stderr)
+        return EXIT_BLOCKED
+    if not tui_directory.is_dir():
+        print("OpenTUI package is unavailable", file=sys.stderr)
+        return EXIT_BLOCKED
+
+    startup = prepare_local_backends(
+        auto_start=args.auto_start_backends,
+    )
+    for issue in startup.issues:
+        print(f"local backend: {issue}", file=sys.stderr)
+    if startup.orbstack_started:
+        print("local backend: OrbStack started", file=sys.stderr)
+
+    environment = os.environ.copy()
+    environment.setdefault("ODESSUS_REPOSITORY", str(Path.cwd().resolve()))
+    adapter = shutil.which("odessus")
+    if adapter is not None:
+        environment.setdefault("ODESSUS_TUI_ADAPTER", adapter)
+    try:
+        completed = subprocess.run(
+            [bun, "run", "start"],
+            cwd=tui_directory,
+            env=environment,
+            check=False,
+        )
+    except OSError:
+        print("OpenTUI could not be started", file=sys.stderr)
+        return EXIT_BLOCKED
+    return completed.returncode
+
+
+def run_tui_adapter(args) -> int:
+    return serve_stdio()
+
+
+def run_backends_doctor(args) -> int:
+    report = prepare_local_backends(auto_start=args.auto_start)
+    document = report.document()
+    if args.json:
+        _print_json(document)
+    else:
+        state = "ready" if report.ready else "unavailable"
+        print(f"Local backends are {state}")
+        for issue in report.issues:
+            print(f"- {issue}")
+        for issue in report.host_backend.issues:
+            print(f"- {issue}")
+    return EXIT_OK if report.ready else EXIT_BLOCKED
+
+
 def run_docker_doctor(args) -> int:
     report = docker_doctor()
 
     if args.json:
-        _print_json({"available": report.available, "issues": list(report.issues)})
+        runtime = getattr(report, "kind", None)
+        _print_json(
+            {
+                "available": report.available,
+                "runtime": runtime.value if runtime is not None else None,
+                "issues": list(report.issues),
+            }
+        )
     elif report.available:
         print("Docker is ready")
     else:
@@ -458,6 +633,10 @@ HANDLERS = {
     ("microvm", "doctor"): run_microvm_doctor,
     ("microvm", "boot"): run_microvm_boot,
     ("docker", "doctor"): run_docker_doctor,
+    ("backends", "doctor"): run_backends_doctor,
+    ("virtualization", "doctor"): run_apple_virtualization_doctor,
+    ("tui",): run_tui,
+    ("tui-adapter",): run_tui_adapter,
 }
 
 
@@ -468,6 +647,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         (args.microvm_command,) if args.command == "microvm" else ()
     ) + ((args.wasm_command,) if args.command == "wasm" else ()) + (
         (args.docker_command,) if args.command == "docker" else ()
+    ) + (
+        (args.virtualization_command,)
+        if args.command == "virtualization"
+        else ()
+    ) + (
+        (args.backends_command,)
+        if args.command == "backends"
+        else ()
     )
 
     handler = HANDLERS.get(command_key)

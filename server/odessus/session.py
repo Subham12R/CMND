@@ -46,6 +46,8 @@ def _decision_document(
     return {
         "selected_tier": decision.selected_tier,
         "selected_backend": decision.selected_backend,
+        "execution_mode": decision.execution_mode,
+        "isolation_mode": decision.isolation_mode,
         "reasons": list(decision.reasons),
         "denied_capabilities": list(decision.denied_capabilities),
         "approval_required": decision.approval_required,
@@ -169,6 +171,7 @@ class SessionRunner:
         refusals: list[dict[str, object]] = []
         original_unchanged = False
         cleanup_status = "incomplete"
+        backend_cleanup_status = "clean"
         decision: PolicyDecision | None = None
         profile = None
 
@@ -176,7 +179,13 @@ class SessionRunner:
             profile = profile_repository(repository)
             available_tier2 = tuple(
                 bk
-                for bk in (BackendKind.FIRECRACKER, BackendKind.DOCKER)
+                for bk in (
+                    BackendKind.APPLE_VIRTUALIZATION,
+                    BackendKind.FIRECRACKER,
+                    BackendKind.HYPERV,
+                    BackendKind.WSL2,
+                    BackendKind.DOCKER,
+                )
                 if bk.value in self.executors
             )
             decision = decide(
@@ -215,7 +224,7 @@ class SessionRunner:
             elif decision.selected_tier == ExecutionTier.TIER0:
                 result = ExecutionResult("succeeded")
             else:
-                result, refusal = self._execute_via_backend(
+                result, refusal, backend_cleanup_status = self._execute_via_backend(
                     decision,
                     request,
                     evidence,
@@ -228,8 +237,13 @@ class SessionRunner:
             original_unchanged = (
                 hash_tree(snapshot.source_root) == snapshot.source_hash
             )
-            cleanup_status = self._cleanup(
+            workspace_cleanup_status = self._cleanup(
                 session_directory / "workspace", evidence
+            )
+            cleanup_status = (
+                "clean"
+                if backend_cleanup_status == workspace_cleanup_status == "clean"
+                else "incomplete"
             )
         except Exception as error:  # observable degraded state, never a crash
             result = ExecutionResult(
@@ -296,7 +310,7 @@ class SessionRunner:
         evidence: EvidenceWriter,
         workspace_root: Path,
         requirements: TaskRequirements,
-    ) -> tuple[ExecutionResult, dict[str, object] | None]:
+    ) -> tuple[ExecutionResult, dict[str, object] | None, str]:
         backend_key = decision.selected_backend.value
         entry = self.executors.get(backend_key)
 
@@ -320,6 +334,7 @@ class SessionRunner:
             return (
                 ExecutionResult("blocked", error=reason),
                 {"reasons": [reason]},
+                "clean",
             )
 
         report = executor.can_run(request)
@@ -331,14 +346,22 @@ class SessionRunner:
             return (
                 ExecutionResult("blocked", error="; ".join(report.reasons)),
                 {"reasons": list(report.reasons)},
+                "clean",
             )
 
         evidence.record_event("backend_started", {"backend": backend_key})
-        result = executor.execute(request, evidence=evidence)
-        evidence.record_event(
-            "execution_finished",
-            {"status": result.status, "value": result.value},
-        )
+        backend_cleanup_status = "clean"
+        try:
+            result = executor.execute(request, evidence=evidence)
+        except Exception as error:  # observable degraded state
+            evidence.record_event(
+                "execution_failed",
+                {"backend": backend_key, "error": str(error)},
+            )
+            result = ExecutionResult(
+                "failed",
+                error=f"{type(error).__name__}: {error}",
+            )
 
         # Backends with long-lived state (e.g. containers) release it here.
         close = getattr(executor, "close", None)
@@ -347,12 +370,23 @@ class SessionRunner:
                 close()
                 evidence.record_event("backend_closed", {"backend": backend_key})
             except Exception as error:  # observable degraded state
+                backend_cleanup_status = "incomplete"
                 evidence.record_event(
                     "backend_close_failed",
                     {"backend": backend_key, "error": str(error)},
                 )
+            if getattr(executor, "cleanup_status", "clean") != "clean":
+                backend_cleanup_status = "incomplete"
+                evidence.record_event(
+                    "backend_close_failed",
+                    {"backend": backend_key, "error": "cleanup incomplete"},
+                )
 
-        return result, None
+        evidence.record_event(
+            "execution_finished",
+            {"status": result.status, "value": result.value},
+        )
+        return result, None, backend_cleanup_status
 
     def _cleanup(self, workspace_root: Path, evidence: EvidenceWriter) -> str:
         try:

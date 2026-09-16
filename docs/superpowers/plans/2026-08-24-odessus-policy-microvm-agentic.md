@@ -1,6 +1,6 @@
 # Odessus Policy Completion, microVM Architecture, and Agentic Integration Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Complete the Odessus MVP so a repository + task request flows end-to-end through the deterministic policy engine into a real Wasmtime or Firecracker backend with replayable evidence, and expose that pipeline as a stable JSON surface for coding-agent CLIs.
 
@@ -10,18 +10,25 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-14-odessus-runtime-routing-design.md`
 
-## Current state (verified 2026-08-24)
+## Current state (verified 2026-08-25 — plan complete ✅)
 
-Done and tested (34 tests pass via `PYTHONPATH=server uv run --no-project --with pytest --with wasmtime python -m pytest server/odessus -q`):
+All seven tasks in this plan are implemented, committed, and tested (108 passed, 2 skipped via `PYTHONPATH=server uv run --no-project --with pytest --with wasmtime python -m pytest server/odessus -q`; skips are the env-gated Firecracker integration tests on macOS):
 
 - Models, deterministic policy engine (`tier0/tier1/tier2/blocked`, reasons, denials, approval gate).
 - No-execution repository profiler; symlink-aware tree hashing; disposable workspace with path-escape rejection.
 - Evidence writer (`events.jsonl` sequence + JSON artifacts).
-- Wasmtime embedding with fuel + input-size limits, one demo op (`read_file_size`, inline WAT).
-- Firecracker doctor (truthful on macOS), raw HTTP-over-unix-socket API client, boot/shutdown lifecycle with injectable process factory.
-- CLI: only `odessus microvm doctor`.
+- Installable packaging (`server/` layout, tracked `uv.lock`, `odessus` entry point).
+- `Executor` protocol contracts (`ExecutionRequest/CapabilityReport/ExecutionResult`).
+- Wasmtime embedding with fuel + input-size limits and bounded typed Tier-1 ops.
+- Session orchestrator (`decision.json`/`result.json`, original-checkout recheck, cleanup-as-evidence, bounded concurrency via `ODESSUS_MAX_SESSIONS`).
+- CLI: `profile`, `decide`, `wasm probe`, `microvm boot`, `microvm doctor`, plus agent-facing `run --json` / `--exec` and `schema task`.
+- Fixture repositories/tasks; env-gated Firecracker integration test; `docs/agents.md` contract.
 
-Not done: installable packaging; `ExecutionRequest/CapabilityReport/ExecutionResult` + `Executor` protocol; real Tier-1 typed ops beyond the toy; session orchestrator (`decision.json`/`result.json`, original-checkout recheck, cleanup-as-evidence); CLI `profile` / `decide` / `wasm probe` / `microvm boot`; fixture repositories/tasks; env-gated Firecracker integration test; agent-facing JSON surface.
+Delivered beyond this plan (see addendum spec `2026-08-24-container-tier-and-remote-firecracker-addendum.md`):
+
+- Tier-2 backend selection across Docker and Firecracker; container executor with offline network and honest evidence; docker doctor.
+- Guest command execution inside the Docker tier via the exec channel.
+- Secrets: private local key-value store (`~/.odessus/secrets.env`), per-session container env injection, evidence redaction.
 
 ## Global Constraints
 
@@ -51,7 +58,7 @@ Not done: installable packaging; `ExecutionRequest/CapabilityReport/ExecutionRes
 **Interfaces:**
 - Produces: importable package `odessus` and working console script `odessus`; all later tasks rely on `uv run …` working from the repo root.
 
-- [ ] **Step 1: Write the failing check**
+- [x] **Step 1: Write the failing check**
 
 ```bash
 cd /Users/subham/Dev/Odessus && uv sync && uv run odessus --help
@@ -59,7 +66,7 @@ cd /Users/subham/Dev/Odessus && uv sync && uv run odessus --help
 
 Expected: FAIL — setuptools finds no packages (`where = ["src"]` doesn't exist), entry point missing.
 
-- [ ] **Step 2: Fix packaging**
+- [x] **Step 2: Fix packaging**
 
 Create `server/odessus/__init__.py`:
 
@@ -81,7 +88,7 @@ Delete these two lines:
 odessus = ["wasm/*.wat"]
 ```
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 ```bash
 cd /Users/subham/Dev/Odessus && uv sync && uv run odessus --help && uv run python -m pytest server/odessus -q
@@ -89,7 +96,7 @@ cd /Users/subham/Dev/Odessus && uv sync && uv run odessus --help && uv run pytho
 
 Expected: help text printed; **34 passed** (installed package now satisfies `import odessus`; no `PYTHONPATH` needed).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add pyproject.toml uv.lock server/odessus/__init__.py
@@ -104,7 +111,7 @@ Add the spec's executor boundary types to `models.py` so executors and the orche
 
 **Files:**
 - Modify: `server/odessus/models.py`
-- Test: `server/odessus/test_models.py`
+- Test: `tests/unit/test_models.py`
 
 **Interfaces:**
 - Produces (consumed by Tasks 3–5, 7):
@@ -135,7 +142,7 @@ class Executor(Protocol):
                 evidence: EvidenceWriter | None = None) -> ExecutionResult: ...
 ```
 
-- [ ] **Step 1: Write the failing test** (append to `test_models.py`)
+- [x] **Step 1: Write the failing test** (append to `test_models.py`)
 
 ```python
 def test_execution_request_defaults():
@@ -158,13 +165,13 @@ def test_execution_result_statuses():
 
 Import additions at top: `OperationKind, ExecutionRequest, CapabilityReport, ExecutionResult` from `odessus.models`.
 
-- [ ] **Step 2: Run to verify failure** — `uv run python -m pytest server/odessus/test_models.py -q` → FAIL (`ImportError`).
+- [x] **Step 2: Run to verify failure** — `uv run python -m pytest tests/unit/test_models.py -q` → FAIL (`ImportError`).
 
-- [ ] **Step 3: Minimal implementation** — append the block from **Interfaces** to `models.py` (add `Protocol` to the `typing` import; `OperationKind` next to the other `StrEnum`s; frozen dataclasses use the existing style).
+- [x] **Step 3: Minimal implementation** — append the block from **Interfaces** to `models.py` (add `Protocol` to the `typing` import; `OperationKind` next to the other `StrEnum`s; frozen dataclasses use the existing style).
 
-- [ ] **Step 4: Verify** — `uv run python -m pytest server/odessus/test_models.py -q` → PASS.
+- [x] **Step 4: Verify** — `uv run python -m pytest tests/unit/test_models.py -q` → PASS.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat: executor boundary contracts per spec"`
+- [x] **Step 5: Commit** — `git commit -m "feat: executor boundary contracts per spec"`
 
 ---
 
@@ -174,13 +181,13 @@ Replace the demo-only surface with one spec-shaped typed operation: bounded file
 
 **Files:**
 - Modify: `server/odessus/wasmtime_executor.py`
-- Test: `server/odessus/test_wasmtime_executor.py`
+- Test: `tests/unit/test_wasmtime_executor.py`
 
 **Interfaces:**
 - Consumes: `ExecutionRequest/ExecutionResult/CapabilityReport` (Task 2), `resolve_workspace_path`, `EvidenceWriter`.
 - Produces: `WasmtimeExecutor.can_run(request) -> CapabilityReport`; `WasmtimeExecutor.execute(request, evidence=None) -> ExecutionResult`. `INSPECT_FILE` succeeds with `value = <sha256-of-content-prefix>` when wasm-computed byte-sum equals host-side sum over the bounded prefix; `value` carries `"sha256:<hex>"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def make_executor(tmp_root):
@@ -218,9 +225,9 @@ class InspectFileTests(unittest.TestCase):
         self.assertIn("fuel", result.error.lower())
 ```
 
-- [ ] **Step 2: Run to verify failure** — expected `AttributeError: can_run`.
+- [x] **Step 2: Run to verify failure** — expected `AttributeError: can_run`.
 
-- [ ] **Step 3: Implement.** Replace `FILE_SIZE_MODULE` with:
+- [x] **Step 3: Implement.** Replace `FILE_SIZE_MODULE` with:
 
 ```python
 SANDBOX_MODULE = """
@@ -288,9 +295,9 @@ def execute(self, request, evidence=None):
 
 Notes: import `hashlib`, `Trap` from `wasmtime`, the Task-2 model types; keep the constructor (limits, engine, fuel) unchanged; delete `read_file_size` and its old test; `_event` wraps the existing `evidence.record_event` None-guard. Fuel: with `consume_fuel=True`, exhaustion raises `Trap` of kind out-of-fuel — assert message mentions fuel rather than calling `consume_fuel` manually.
 
-- [ ] **Step 4: Verify** — `uv run python -m pytest server/odessus/test_wasmtime_executor.py server/odessus/test_wasmtime.py -q` → PASS (update/remove stale `read_file_size` tests in both files).
+- [x] **Step 4: Verify** — `uv run python -m pytest tests/unit/test_wasmtime_executor.py tests/unit/test_wasmtime.py -q` → PASS (update/remove stale `read_file_size` tests in both files).
 
-- [ ] **Step 5: Commit** — `git commit -m "feat: bounded inspect_file Tier-1 op through wasm memory"`
+- [x] **Step 5: Commit** — `git commit -m "feat: bounded inspect_file Tier-1 op through wasm memory"`
 
 ---
 
@@ -300,7 +307,7 @@ New service tying workspace → policy → executor → evidence → cleanup (sp
 
 **Files:**
 - Create: `server/odessus/session.py`
-- Test: `server/odessus/test_session.py`
+- Test: `tests/unit/test_session.py`
 
 **Interfaces:**
 - Consumes: `create_workspace/hash_tree` (workspace.py), `profile_repository` (profile.py), `decide` (policy.py), `EvidenceWriter`, `Executor` mapping keyed by `BackendKind.value` (`{"host": …, "wasmtime": …}`; firecracker wired in Task 6).
@@ -328,7 +335,7 @@ class SessionRunner:
 
 Behavior contract: `uuid4().hex` session id; directory `<sessions_root>/<id>` holding `workspace/`, `events.jsonl`, `decision.json`, `result.json`; event order `session_created → backend_started → execution_finished → cleanup_finished`; after run, re-hash source root and compare with snapshot hash; if the selected backend has no executor or its `can_run` refuses, emit a fresh **BLOCKED** decision (rule 6 — record, don't downgrade); cleanup failure sets `cleanup_status="incomplete"` and forces `result.status="blocked"`.
 
-- [ ] **Step 1: Write the failing tests** (use a `FakeExecutor` recording calls and returning canned `CapabilityReport/ExecutionResult`; tempdir repositories built inline like Task 3)
+- [x] **Step 1: Write the failing tests** (use a `FakeExecutor` recording calls and returning canned `CapabilityReport/ExecutionResult`; tempdir repositories built inline like Task 3)
 
 Key cases:
 
@@ -364,13 +371,13 @@ def test_cleanup_failure_marks_incomplete(self):
     result.status == "blocked", event "cleanup_failed" present
 ```
 
-- [ ] **Step 2: Run to verify failure** — `ModuleNotFoundError: odessus.session`.
+- [x] **Step 2: Run to verify failure** — `ModuleNotFoundError: odessus.session`.
 
-- [ ] **Step 3: Implement `SessionRunner.run`** following the behavior contract above; serialize `decision.json` via `EvidenceWriter.write_json` using the existing `_json_default` enum/dataclass handling; `result.json` mirrors spec fields (`exit_status`, `artifacts`, `cleanup_status`, hashes).
+- [x] **Step 3: Implement `SessionRunner.run`** following the behavior contract above; serialize `decision.json` via `EvidenceWriter.write_json` using the existing `_json_default` enum/dataclass handling; `result.json` mirrors spec fields (`exit_status`, `artifacts`, `cleanup_status`, hashes).
 
-- [ ] **Step 4: Verify** — `uv run python -m pytest server/odessus/test_session.py -q` → PASS; full suite green.
+- [x] **Step 4: Verify** — `uv run python -m pytest tests/unit/test_session.py -q` → PASS; full suite green.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat: session orchestrator owning policy, evidence, cleanup"`
+- [x] **Step 5: Commit** — `git commit -m "feat: session orchestrator owning policy, evidence, cleanup"`
 
 ---
 
@@ -382,7 +389,7 @@ Complete the CLI surface except microVM boot (spec §CLI surface). CLI stays a t
 - Create: `tests/fixtures/demo_repo/package.json` (with `"sharp"` dependency and `"test": "vitest"` script), `tests/fixtures/demo_repo/src/app.py`, `tests/fixtures/demo_repo/config/settings.json`
 - Create: `server/odessus/tasks.py` (task-file loading/validation)
 - Modify: `server/odessus/cli.py`
-- Test: `server/odessus/test_tasks.py`, extend `server/odessus/test_cli.py`
+- Test: `tests/unit/test_tasks.py`, extend `tests/unit/test_cli.py`
 
 **Interfaces:**
 - Consumes: `profile_repository`, `decide`, `SessionRunner` + `WasmtimeExecutor`, `EvidenceWriter`.
@@ -396,7 +403,7 @@ odessus wasm probe --repository <r> --task <task.json> [--json]
 
 `wasm probe` runs `SessionRunner` with only `{"wasmtime": WasmtimeExecutor(workspace)}`; exit code follows the Global Constraints mapping.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # test_tasks.py
@@ -431,13 +438,13 @@ def test_probe_read_only_task_succeeds_with_checksum(self):
 
 Fixture task files under `tests/fixtures/tasks/`: `read_only.json` (`{"filesystem":"read_only","network":"none"}`), `native_test.json` (`{"filesystem":"scoped_write","network":"allowlisted","native_processes":true,"shell":true,"package_install":true}`), `unknown_key.json`.
 
-- [ ] **Step 2: Run to verify failures** — parser errors for unknown subcommands; `ModuleNotFoundError: odessus.tasks`.
+- [x] **Step 2: Run to verify failures** — parser errors for unknown subcommands; `ModuleNotFoundError: odessus.tasks`.
 
-- [ ] **Step 3: Implement** `tasks.py` (whitelist = the ten `TaskRequirements` fields; parse `FileSystemAccess/NetworkAccess/Sensitivity` by `.value`; ints coerced then `requirements.validate()` called inside `decide`) and the three subparsers delegating to services; reuse the existing doctor handler's human/JSON printing pattern.
+- [x] **Step 3: Implement** `tasks.py` (whitelist = the ten `TaskRequirements` fields; parse `FileSystemAccess/NetworkAccess/Sensitivity` by `.value`; ints coerced then `requirements.validate()` called inside `decide`) and the three subparsers delegating to services; reuse the existing doctor handler's human/JSON printing pattern.
 
-- [ ] **Step 4: Verify** — targeted files PASS; full suite PASS.
+- [x] **Step 4: Verify** — targeted files PASS; full suite PASS.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(cli): profile, decide, and wasm probe with fixtures"`
+- [x] **Step 5: Commit** — `git commit -m "feat(cli): profile, decide, and wasm probe with fixtures"`
 
 ---
 
@@ -445,13 +452,13 @@ Fixture task files under `tests/fixtures/tasks/`: `read_only.json` (`{"filesyste
 
 **Files:**
 - Modify: `server/odessus/cli.py` (add `odessus microvm boot`)
-- Create: `server/odessus/test_firecracker_integration.py`
+- Create: `tests/integration/test_firecracker_integration.py`
 - Reuses: `doctor`, `FirecrackerExecutor`, `EvidenceWriter`
 
 **Interfaces:**
 - Produces: `odessus microvm boot [--sessions-root <dir>] [--json]` reading `ODESSUS_FIRECRACKER_BIN/KERNEL/ROOTFS` from the environment (exact names from spec §Test strategy). Behavior: missing env or failed doctor → structured `unavailable` output, exit `2`, **never** a host-subprocess fallback; healthy path starts the VM, records `microvm_starting/started` events plus readiness timing, stops cleanly, writes `result.json` under `.odessus/sessions/<id>/`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 class MicrovmBootCliTests(unittest.TestCase):
@@ -475,13 +482,13 @@ class FirecrackerIntegrationTests(unittest.TestCase):
             elapsed > 0 recorded in events → stop → process exited ...
 ```
 
-- [ ] **Step 2: Run to verify failure** — `microvm boot` unrecognized.
+- [x] **Step 2: Run to verify failure** — `microvm boot` unrecognized.
 
-- [ ] **Step 3: Implement** the boot subparser: resolve env paths → `FirecrackerConfig` → `doctor` → on issues print/print-JSON `{"isolation_mode": "unavailable", "issues": [...]}` exit 2 → else `FirecrackerExecutor(config, session_dir)` with `evidence=EvidenceWriter(session_dir)`, time `start()`, always `stop()` in `finally`, write `result.json`, print summary/JSON, exit `0`.
+- [x] **Step 3: Implement** the boot subparser: resolve env paths → `FirecrackerConfig` → `doctor` → on issues print/print-JSON `{"isolation_mode": "unavailable", "issues": [...]}` exit 2 → else `FirecrackerExecutor(config, session_dir)` with `evidence=EvidenceWriter(session_dir)`, time `start()`, always `stop()` in `finally`, write `result.json`, print summary/JSON, exit `0`.
 
-- [ ] **Step 4: Verify** — `uv run python -m pytest server/odessus/test_microvm.py server/odessus/test_firecracker_executor.py server/odessus/test_firecracker_integration.py -q` → PASS (integration tests skip with explanation on this Mac; doctor-based cases run).
+- [x] **Step 4: Verify** — `uv run python -m pytest tests/unit/test_microvm.py tests/unit/test_firecracker_executor.py tests/integration/test_firecracker_integration.py -q` → PASS (integration tests skip with explanation on this Mac; doctor-based cases run).
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(cli): microvm boot with opt-in Firecracker integration proof"`
+- [x] **Step 5: Commit** — `git commit -m "feat(cli): microvm boot with opt-in Firecracker integration proof"`
 
 ---
 
@@ -493,7 +500,7 @@ The user-directed milestone extending the approved MVP spec: any coding-agent CL
 - Modify: `server/odessus/cli.py` (add `run`, `schema`)
 - Create: `server/odessus/agent_schema.py` (static task-request JSON Schema string)
 - Create: `docs/agents.md` (integration contract for agent authors)
-- Test: extend `server/odessus/test_cli.py`
+- Test: extend `tests/unit/test_cli.py`
 
 **Interfaces:**
 - Produces:
@@ -520,7 +527,7 @@ odessus schema task
 
 Malformed task file ⇒ HTTP-like structured body `{"error": {"code": "invalid_task", "details": ["unsupported_keys: …"]}}` on stdout, exit `3` — never a traceback.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_run_read_only_task_end_to_end(self):
@@ -544,11 +551,11 @@ def test_schema_task_prints_parseable_schema(self):
     self.assertIn(schema["properties"]["filesystem"]["enum"][0], "read_only")
 ```
 
-- [ ] **Step 2: Run to verify failure** — unknown subcommands.
+- [x] **Step 2: Run to verify failure** — unknown subcommands.
 
-- [ ] **Step 3: Implement.** `run` wraps `SessionRunner` with registered executors `{"host": MetadataExecutor(), "wasmtime": WasmtimeExecutor(workspace)}` (introduce a tiny `MetadataExecutor` returning succeeded-with-nothing for tier0 so tier0 requests flow end-to-end); `schema` prints the static schema document; write `docs/agents.md` documenting the contract, exit codes, and the explicit statement that Odessus executes policy decisions, never agent intent.
+- [x] **Step 3: Implement.** `run` wraps `SessionRunner` with registered executors `{"host": MetadataExecutor(), "wasmtime": WasmtimeExecutor(workspace)}` (introduce a tiny `MetadataExecutor` returning succeeded-with-nothing for tier0 so tier0 requests flow end-to-end); `schema` prints the static schema document; write `docs/agents.md` documenting the contract, exit codes, and the explicit statement that Odessus executes policy decisions, never agent intent.
 
-- [ ] **Step 4: Verify** — full suite: `uv run python -m pytest server/odessus -q` → PASS; manual smoke:
+- [x] **Step 4: Verify** — full suite: `uv run python -m pytest server/odessus -q` → PASS; manual smoke:
 
 ```bash
 echo '{"filesystem":"read_only","network":"none"}' > /tmp/task.json
@@ -557,7 +564,7 @@ uv run odessus run --repository tests/fixtures/demo_repo --task /tmp/task.json -
 
 Expected: exit 0, tier1/wasmtime decision, sha256 value, clean cleanup.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(agent): stable JSON run surface and task schema"`
+- [x] **Step 5: Commit** — `git commit -m "feat(agent): stable JSON run surface and task schema"`
 
 ---
 
@@ -573,3 +580,27 @@ Expected: exit 0, tier1/wasmtime decision, sha256 value, clean cleanup.
 - Spec coverage: policy rules 1–6 → Tasks 2/4 (rule 6 enforced twice: missing executor and `can_run` refusal); evidence format → Task 4; CLI surface → Tasks 5/6/7; test strategy fixtures → Task 5; env-gated Firecracker test with truthful unavailable states → Task 6; macOS truthfulness preserved (existing doctor untouched).
 - Type consistency: `OperationKind/ExecutionRequest/CapabilityReport/ExecutionResult` defined once (Task 2) and reused verbatim in 3/4/5/7; `SessionRunner.run` signature identical in 4/5/7; exit-code mapping stated once globally.
 - Placeholders: none — every code step shows concrete code or exact fixtures; test snippets mark setup ellipses only where Task 3's shared `make_executor` helper applies and its construction is shown.
+
+---
+
+## Follow-on MVP: Trusted-host TUI control plane (2026-08-27)
+
+The seven-task execution-plane plan above is complete. The next approved MVP
+is deliberately a separate phase, not an implicit Firecracker continuation:
+
+- **Spec:** `docs/superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md`
+- **Implementation phase:** `docs/superpowers/phases/2026-08-27-phase-1-trusted-host-tui-mvp.md`
+- **Deferred-work ledger:** `docs/superpowers/roadmap.md`
+
+Phase 1 delivers a macOS OpenTUI TUI over PostgreSQL+pgvector with
+operator-governed approvals, local agent-CLI profiles, scoped extension
+manifests, real bounded Wasmtime work, real offline Docker work from
+explicitly materialized digest-pinned images, and explicitly non-isolated
+trusted-host sessions. It does not claim Firecracker isolation, inject stored
+secrets into host sessions, automate provider account authentication, or treat
+Docker bridge networking as an allowlist. Firecracker remains deferred until a
+KVM-capable user-owned laptop is available.
+
+Do not append Phase 1 work to the completed tasks above. Implement the phase
+milestones in their recorded order and update the roadmap whenever scope is
+deferred or newly discovered.

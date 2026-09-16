@@ -6,7 +6,17 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from odessus.microvm import MicrovmDoctorReport
+from odessus.container_runtime import (
+    ContainerRuntimeKind,
+    ContainerRuntimeReport,
+    resolve_container_runtime,
+)
+from odessus.images import (
+    DockerImage,
+    DockerImageError,
+    parse_docker_image,
+    resolve_docker_image,
+)
 from odessus.models import (
     CapabilityReport,
     ExecutionRequest,
@@ -40,27 +50,34 @@ def docker_doctor(
     *,
     docker_bin: str = "docker",
     runner: CommandRunner | None = None,
-) -> MicrovmDoctorReport:
-    """Truthful daemon reachability check; no daemon is never hidden."""
+) -> ContainerRuntimeReport:
+    """Truthful daemon check with OrbStack-first production resolution."""
+    if runner is None and docker_bin == "docker":
+        return resolve_container_runtime()
+
     run = runner or _default_runner
     try:
         result = run([docker_bin, "info", "--format", "{{.ServerVersion}}"], 5.0)
     except OSError:
-        return MicrovmDoctorReport(
+        return ContainerRuntimeReport(
             available=False,
             issues=(f"Docker CLI {docker_bin!r} is not installed or not runnable",),
         )
 
     if result.returncode == 0:
-        return MicrovmDoctorReport(available=True, issues=())
+        return ContainerRuntimeReport(
+            available=True,
+            kind=ContainerRuntimeKind.DOCKER_COMPATIBLE,
+            docker_prefix=(docker_bin,),
+            server_version=(result.stdout or "").strip() or None,
+        )
 
     detail = (result.stderr or "").strip().splitlines()
-    issue = (
-        detail[0]
-        if detail
-        else "Docker daemon is not reachable"
+    issue = detail[0] if detail else "Docker daemon is not reachable"
+    return ContainerRuntimeReport(
+        available=False,
+        issues=(f"Docker {issue}",),
     )
-    return MicrovmDoctorReport(available=False, issues=(f"Docker {issue}",))
 
 
 class DockerExecutor:
@@ -77,7 +94,7 @@ class DockerExecutor:
         workspace_root: Path,
         requirements: TaskRequirements | None = None,
         *,
-        image: str = DEFAULT_IMAGE,
+        image: str | DockerImage = DEFAULT_IMAGE,
         docker_bin: str = "docker",
         memory_mb: int = DEFAULT_MEMORY_MB,
         pids_limit: int = DEFAULT_PIDS_LIMIT,
@@ -87,18 +104,25 @@ class DockerExecutor:
     ) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self.requirements = requirements
-        self.image = image
+        self.image = image.reference if isinstance(image, DockerImage) else image
         self.docker_bin = docker_bin
         self.memory_mb = memory_mb
         self.pids_limit = pids_limit
         self.timeout_seconds = timeout_seconds
         self.env: dict[str, str] = dict(env or {})
         self._container_name: str | None = None
+        self._materialized_image: DockerImage | None = None
         self._run_command_fn: CommandRunner = runner or _default_runner
+        self._runtime_report: ContainerRuntimeReport | None = None
+        if runner is None and docker_bin == "docker":
+            self._runtime_report = resolve_container_runtime()
+            self._docker_prefix = self._runtime_report.docker_prefix or (docker_bin,)
+        else:
+            self._docker_prefix = (docker_bin,)
 
     def _run(self, args, timeout=None):
         return self._run_command_fn(
-            [self.docker_bin, *args],
+            [*self._docker_prefix, *args],
             self.timeout_seconds if timeout is None else timeout,
         )
 
@@ -116,21 +140,23 @@ class DockerExecutor:
                 (f"unsupported operation: {request.operation}",),
             )
 
-        daemon = docker_doctor(
+        daemon = self._runtime_report or docker_doctor(
             docker_bin=self.docker_bin, runner=self._run_command_fn
         )
+        if self._runtime_report is None:
+            self._runtime_report = daemon
         if not daemon.available:
             return CapabilityReport(False, tuple(daemon.issues))
 
-        image_check = self._run(["image", "inspect", self.image], 10.0)
-        if image_check.returncode != 0:
-            return CapabilityReport(
-                False,
-                (
-                    f"docker image {self.image} is not present locally; "
-                    "pull it explicitly before running",
-                ),
+        try:
+            pinned = parse_docker_image(self.image)
+            self._materialized_image = resolve_docker_image(
+                pinned.reference,
+                runner=self._run_command_fn,
+                docker_prefix=self._docker_prefix,
             )
+        except DockerImageError as error:
+            return CapabilityReport(False, (str(error),))
 
         if request.operation == OperationKind.RUN_COMMAND:
             requirements = self.requirements
@@ -186,6 +212,7 @@ class DockerExecutor:
         if self._container_name is not None:
             return self._container_name
 
+        image = self._verified_image()
         container_name = f"odessus-{uuid.uuid4().hex[:12]}"
         self._run(
             [
@@ -205,7 +232,7 @@ class DockerExecutor:
                 ],
                 "-v",
                 f"{self.workspace_root}:/workspace:{self._mount_mode()}",
-                self.image,
+                image.reference,
                 "sleep",
                 "infinity",
             ]
@@ -217,12 +244,29 @@ class DockerExecutor:
             "docker_container_started",
             {
                 "container": container_name,
-                "image": self.image,
+                **self._image_evidence(image),
                 "network": "none",
                 "mount_mode": self._mount_mode(),
             },
         )
         return container_name
+
+    def _verified_image(self) -> DockerImage:
+        if self._materialized_image is None:
+            raise DockerImageError("Docker image was not verified before execution")
+        return self._materialized_image
+
+    def _image_evidence(self, image: DockerImage) -> dict[str, str | None]:
+        return {
+            "image": image.reference,
+            "image_digest": image.digest,
+            "runtime": (
+                self._runtime_report.kind.value
+                if self._runtime_report is not None
+                and self._runtime_report.kind is not None
+                else None
+            ),
+        }
 
     def close(self) -> None:
         """Remove the long-lived container; idempotent."""
@@ -300,6 +344,7 @@ class DockerExecutor:
     ) -> ExecutionResult:
         path = resolve_workspace_path(self.workspace_root, request.relative_path)
         expected_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        image = self._verified_image()
 
         args = [
             "run",
@@ -314,7 +359,7 @@ class DockerExecutor:
             str(self.pids_limit),
             "-v",
             f"{self.workspace_root}:/workspace:{self._mount_mode()}",
-            self.image,
+            image.reference,
             "sha256sum",
             f"/workspace/{request.relative_path}",
         ]
@@ -325,7 +370,7 @@ class DockerExecutor:
             "docker_container_started",
             {
                 "container": container_name,
-                "image": self.image,
+                **self._image_evidence(image),
                 "network": "none",
                 "mount_mode": self._mount_mode(),
             },

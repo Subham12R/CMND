@@ -1,0 +1,295 @@
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from uuid import UUID
+
+from odessus.control_plane import ControlPlane, LaunchRequest
+from odessus.control_store import (
+    AgentCliProfileResult,
+    ManagedSessionListResult,
+    ManagedSessionResult,
+)
+from odessus.host_process import HostProcessOutput, HostProcessResult
+from odessus.models import (
+    AgentCliProfile,
+    AgentProfileReadiness,
+    ManagedSessionState,
+    NetworkAccess,
+    OutputCursor,
+    TaskRequirements,
+)
+
+
+PROFILE_ID = UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
+
+
+class _Store:
+    def __init__(self, profile: AgentCliProfile, *, active_sessions=0):
+        self.profile = profile
+        self.sessions = {}
+        self.active_sessions = active_sessions
+        self.finished = threading.Event()
+
+    def get_agent_profile(self, profile_id):
+        return AgentCliProfileResult(
+            available=True,
+            profile=self.profile if profile_id == self.profile.id else None,
+        )
+
+    def save_agent_profile(self, profile):
+        self.profile = profile
+        return AgentCliProfileResult(available=True, profile=profile)
+
+    def reserve_managed_session(self, session, *, max_active_sessions):
+        if self.active_sessions >= max_active_sessions:
+            return ManagedSessionResult(
+                available=True,
+                reason="session capacity reached",
+            )
+        self.active_sessions += 1
+        self.sessions[session.id] = session
+        return ManagedSessionResult(available=True, session=session)
+
+    def mark_managed_session_running(self, session_id, *, process_id):
+        session = replace(
+            self.sessions[session_id],
+            state=ManagedSessionState.RUNNING,
+            process_id=process_id,
+        )
+        self.sessions[session_id] = session
+        return ManagedSessionResult(available=True)
+
+    def finish_managed_session(self, session_id, *, state):
+        current = self.sessions[session_id]
+        if current.state == ManagedSessionState.CANCELLED:
+            return ManagedSessionResult(
+                available=True,
+                reason="managed session is not finishable",
+            )
+        self.sessions[session_id] = replace(current, state=state, process_id=None)
+        self.active_sessions -= 1
+        self.finished.set()
+        return ManagedSessionResult(available=True)
+
+    def cancel_managed_session(self, session_id):
+        current = self.sessions[session_id]
+        self.sessions[session_id] = replace(
+            current,
+            state=ManagedSessionState.CANCELLED,
+            process_id=None,
+        )
+        self.active_sessions -= 1
+        return ManagedSessionResult(available=True)
+
+    def list_managed_sessions(self):
+        return ManagedSessionListResult(
+            available=True,
+            sessions=tuple(self.sessions.values()),
+        )
+
+
+class _RunningProcess:
+    process_id = 4321
+
+    def __init__(self, *, initially_complete: bool):
+        self._complete = threading.Event()
+        self.cancelled = False
+        if initially_complete:
+            self._complete.set()
+
+    def read_output(self, *, stdout_offset, stderr_offset, max_bytes):
+        output = b"fixture live output\n"
+        start = min(stdout_offset, len(output))
+        end = min(start + max_bytes, len(output))
+        return HostProcessOutput(
+            stdout=output[start:end],
+            stderr=b"",
+            stdout_cursor=end,
+            stderr_cursor=stderr_offset,
+            output_truncated=False,
+        )
+
+    def wait(self, *, timeout_seconds):
+        self._complete.wait(timeout_seconds)
+        return HostProcessResult(
+            status="cancelled" if self.cancelled else "completed",
+            process_id=self.process_id,
+            exit_code=None if self.cancelled else 0,
+            stdout="fixture output\n",
+            stderr="",
+            output_truncated=False,
+            reason="process cancelled" if self.cancelled else None,
+        )
+
+    def cancel(self):
+        self.cancelled = True
+        self._complete.set()
+        return True
+
+
+class _Supervisor:
+    def __init__(self, *, initially_complete=True):
+        self.initially_complete = initially_complete
+        self.calls = []
+        self.running = None
+
+    def start(self, argv, *, cwd, env=None):
+        self.calls.append((tuple(argv), cwd, env))
+        self.running = _RunningProcess(initially_complete=self.initially_complete)
+        return self.running
+
+
+class ControlPlaneTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.repository = self.root / "repository"
+        self.repository.mkdir()
+        (self.repository / "README.md").write_text("fixture\n", encoding="utf-8")
+        self.profile = AgentCliProfile(
+            id=PROFILE_ID,
+            display_name="Fixture Agent",
+            executable=Path("/opt/tools/agent"),
+            version_argv=("--version",),
+            launch_argv_template=("--prompt", "{prompt}", "--workspace", "{workspace}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+        self.request = LaunchRequest(
+            profile_id=PROFILE_ID,
+            repository=self.repository,
+            prompt="Finish the fixture.",
+            requirements=TaskRequirements(network=NetworkAccess.HOST_DEFAULT),
+            timeout_seconds=5,
+        )
+
+    def test_fifth_active_launch_is_refused_before_workspace_or_process_creation(self):
+        store = _Store(self.profile, active_sessions=4)
+        supervisor = _Supervisor()
+        sessions_root = self.root / "sessions"
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=sessions_root,
+        )
+
+        result = control_plane.launch_session(
+            self.request,
+            trusted_host_confirmation=True,
+        )
+
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason, "session capacity reached")
+        self.assertIsNone(result.session)
+        self.assertEqual(supervisor.calls, [])
+        self.assertFalse(sessions_root.exists())
+
+    def test_launch_uses_a_copied_workspace_and_records_only_prompt_digest(self):
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=True)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+
+        result = control_plane.launch_session(
+            self.request,
+            trusted_host_confirmation=True,
+        )
+
+        self.assertEqual(result.status, "running")
+        self.assertIsNotNone(result.session)
+        argv, cwd, env = supervisor.calls[0]
+        self.assertNotEqual(cwd, self.repository)
+        self.assertEqual(cwd, result.session.workspace)
+        self.assertIn("Finish the fixture.", argv)
+        self.assertIsNone(env)
+        self.assertTrue(store.finished.wait(1))
+        page = control_plane.read_session_output(result.session.id, OutputCursor())
+        self.assertEqual(page.stdout, "fixture output\n")
+        self.assertTrue(page.complete)
+        events = (result.session.evidence_directory / "events.jsonl").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("Finish the fixture.", events)
+        self.assertIn(result.session.prompt_digest, events)
+        self.assertFalse(result.session.workspace.exists())
+
+    def test_running_session_output_is_incremental_and_typed(self):
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=False)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+        launched = control_plane.launch_session(
+            self.request,
+            trusted_host_confirmation=True,
+        )
+
+        page = control_plane.read_session_output(
+            launched.session.id,
+            OutputCursor(),
+        )
+
+        self.assertEqual(page.session_id, launched.session.id)
+        self.assertEqual(page.stdout, "fixture live output\n")
+        self.assertFalse(page.complete)
+        self.assertFalse(page.output_truncated)
+        control_plane.cancel_session(launched.session.id, "test cleanup")
+
+    def test_shutdown_cancels_owned_process_before_control_plane_exit(self):
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=False)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+        launched = control_plane.launch_session(
+            self.request,
+            trusted_host_confirmation=True,
+        )
+
+        control_plane.shutdown()
+
+        self.assertTrue(supervisor.running.cancelled)
+        self.assertEqual(
+            store.sessions[launched.session.id].state,
+            ManagedSessionState.CANCELLED,
+        )
+
+    def test_cancel_session_stops_the_owned_process_and_cancellation_wins(self):
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=False)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+        launched = control_plane.launch_session(
+            self.request,
+            trusted_host_confirmation=True,
+        )
+
+        cancelled = control_plane.cancel_session(launched.session.id, "operator request")
+
+        self.assertEqual(cancelled.state, ManagedSessionState.CANCELLED)
+        self.assertTrue(supervisor.running.cancelled)
+        self.assertEqual(
+            store.sessions[cancelled.id].state,
+            ManagedSessionState.CANCELLED,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

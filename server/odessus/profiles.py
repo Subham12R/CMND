@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from odessus.models import AgentCliProfile, AgentProfileReadiness
+
+
+KNOWN_AGENT_EXECUTABLES = ("pi", "opencode", "codex", "claude")
+DEFAULT_VERSION_ARGV = ("--version",)
+DEFAULT_LAUNCH_ARGV_TEMPLATE = ("{prompt}",)
+
+
+def profile_id_for_executable(executable: Path) -> UUID:
+    resolved = executable.expanduser().resolve()
+    return uuid5(NAMESPACE_URL, f"odessus/profile/{resolved}")
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredExecutable:
+    name: str
+    executable: Path
+
+
+class ProfileService:
+    """Bounded local CLI discovery, probing, and explicit connection."""
+
+    def __init__(
+        self,
+        *,
+        which: Callable[[str], str | None] = shutil.which,
+        runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    ) -> None:
+        self._which = which
+        self._runner = runner
+
+    def discover(self, custom_executable: Path | None = None) -> tuple[DiscoveredExecutable, ...]:
+        candidates: list[tuple[str, Path]] = []
+        for name in KNOWN_AGENT_EXECUTABLES:
+            found = self._which(name)
+            if found:
+                candidates.append((name, Path(found).expanduser().absolute()))
+        if custom_executable is not None:
+            path = self._validate_executable(custom_executable)
+            candidates.append((path.name, path))
+
+        discovered: list[DiscoveredExecutable] = []
+        seen: set[Path] = set()
+        for name, executable in candidates:
+            if executable in seen:
+                continue
+            seen.add(executable)
+            discovered.append(DiscoveredExecutable(name, executable))
+        return tuple(discovered)
+
+    @staticmethod
+    def draft(
+        discovered: DiscoveredExecutable,
+    ) -> AgentCliProfile:
+        executable = discovered.executable.expanduser().resolve()
+        return AgentCliProfile(
+            id=profile_id_for_executable(executable),
+            display_name=discovered.name,
+            executable=executable,
+            version_argv=DEFAULT_VERSION_ARGV,
+            launch_argv_template=DEFAULT_LAUNCH_ARGV_TEMPLATE,
+            readiness=AgentProfileReadiness.DETECTED,
+        )
+
+    def probe(self, profile: AgentCliProfile) -> AgentCliProfile:
+        profile.validate()
+        try:
+            executable = self._validate_executable(profile.executable)
+            result = self._runner(
+                [str(executable), *profile.version_argv],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return replace(profile, readiness=AgentProfileReadiness.UNAVAILABLE)
+
+        readiness = (
+            AgentProfileReadiness.EXECUTABLE_READY
+            if result.returncode == 0
+            else AgentProfileReadiness.UNAVAILABLE
+        )
+        return replace(profile, executable=executable, readiness=readiness)
+
+    def connect(
+        self,
+        profile: AgentCliProfile,
+        *,
+        operator_confirmation: bool,
+    ) -> AgentCliProfile:
+        if not operator_confirmation:
+            raise ValueError("operator confirmation is required")
+        if profile.readiness != AgentProfileReadiness.EXECUTABLE_READY:
+            raise ValueError("profile must pass its executable probe")
+        return replace(profile, readiness=AgentProfileReadiness.CONNECTED)
+
+    @staticmethod
+    def render_launch_argv(
+        profile: AgentCliProfile,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> tuple[str, ...]:
+        profile.validate()
+        if profile.readiness != AgentProfileReadiness.CONNECTED:
+            raise ValueError("profile must be connected")
+        if not prompt.strip():
+            raise ValueError("prompt must not be blank")
+        if not workspace.is_absolute():
+            raise ValueError("workspace must be absolute")
+        return (
+            str(profile.executable),
+            *(
+                argument.replace("{prompt}", prompt).replace(
+                    "{workspace}", str(workspace)
+                )
+                for argument in profile.launch_argv_template
+            ),
+        )
+
+    @staticmethod
+    def _validate_executable(path: Path) -> Path:
+        resolved = path.expanduser().resolve(strict=True)
+        if not resolved.is_file() or not os.access(resolved, os.X_OK):
+            raise ValueError("agent executable must be a runnable file")
+        return resolved

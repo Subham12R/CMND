@@ -1,5 +1,6 @@
 server/venv/
 .venv/
+node_modules/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -8,3 +9,4 @@ artifacts/
 build/
 dist/
 *.egg-info/
+apple-virtualization-helper/.build/

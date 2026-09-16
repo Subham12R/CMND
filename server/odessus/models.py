@@ -1,6 +1,10 @@
+import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Mapping, Protocol
+from uuid import UUID
 
 if TYPE_CHECKING:
     from odessus.evidence import EvidenceWriter
@@ -13,7 +17,25 @@ class FileSystemAccess(StrEnum):
 class NetworkAccess(StrEnum):
     NONE = "none"
     ALLOWLISTED = "allowlisted"
+    HOST_DEFAULT = "host_default"
     UNRESTRICTED = "unrestricted"
+
+
+class ExecutionMode(StrEnum):
+    ISOLATED = "isolated"
+    TRUSTED_HOST = "trusted_host"
+
+
+class IsolationMode(StrEnum):
+    NONE = "none"
+    WASMTIME = "wasmtime"
+    DOCKER = "docker"
+    FIRECRACKER = "firecracker"
+    APPLE_VIRTUALIZATION = "apple_virtualization"
+    HYPERV = "hyperv"
+    WSL2 = "wsl2"
+    TRUSTED_HOST = "trusted_host"
+
 
 class Sensitivity(StrEnum):
     LOW = "low"
@@ -26,17 +48,89 @@ class EstimatedRuntime(StrEnum):
     LONG = "long"
 
 
+class AgentProfileReadiness(StrEnum):
+    DETECTED = "detected"
+    EXECUTABLE_READY = "executable_ready"
+    CONNECTED = "connected"
+    UNAVAILABLE = "unavailable"
+
+
+class Capability(StrEnum):
+    WORKSPACE_WRITE = "workspace_write"
+    PACKAGE_INSTALL = "package_install"
+    NETWORK = "network"
+    SECRET = "secret"
+    SUBPROCESS = "subprocess"
+
+
+class ApprovalStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    EXPIRED = "expired"
+
+
+class ManagedSessionState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    APPROVAL_PENDING = "approval_pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+_SESSION_TRANSITIONS: Mapping[ManagedSessionState, frozenset[ManagedSessionState]] = {
+    ManagedSessionState.QUEUED: frozenset({
+        ManagedSessionState.RUNNING,
+        ManagedSessionState.CANCELLED,
+        ManagedSessionState.EXPIRED,
+    }),
+    ManagedSessionState.RUNNING: frozenset({
+        ManagedSessionState.APPROVAL_PENDING,
+        ManagedSessionState.COMPLETED,
+        ManagedSessionState.FAILED,
+        ManagedSessionState.CANCELLED,
+        ManagedSessionState.EXPIRED,
+    }),
+    ManagedSessionState.APPROVAL_PENDING: frozenset({
+        ManagedSessionState.RUNNING,
+        ManagedSessionState.CANCELLED,
+        ManagedSessionState.EXPIRED,
+    }),
+    ManagedSessionState.COMPLETED: frozenset(),
+    ManagedSessionState.FAILED: frozenset(),
+    ManagedSessionState.CANCELLED: frozenset(),
+    ManagedSessionState.EXPIRED: frozenset(),
+}
+
+
+def transition_session_state(
+    current: ManagedSessionState,
+    target: ManagedSessionState,
+) -> ManagedSessionState:
+    if target not in _SESSION_TRANSITIONS[current]:
+        raise ValueError(f"invalid session transition: {current} -> {target}")
+    return target
+
+
 class ExecutionTier(StrEnum):
     TIER0 = "tier0"
     TIER1 = "tier1"
     TIER2 = "tier2"
+    TRUSTED_HOST = "trusted_host"
     BLOCKED = "blocked"
+
 
 class BackendKind(StrEnum):
     HOST = "host"
     WASMTIME = "wasmtime"
     FIRECRACKER = "firecracker"
+    APPLE_VIRTUALIZATION = "apple_virtualization"
+    HYPERV = "hyperv"
+    WSL2 = "wsl2"
     DOCKER = "docker"
+    TRUSTED_HOST = "trusted_host"
     NONE = "none"
  
  
@@ -44,6 +138,8 @@ class BackendKind(StrEnum):
 class PolicyDecision:
     selected_tier: ExecutionTier
     selected_backend: BackendKind
+    execution_mode: ExecutionMode = ExecutionMode.ISOLATED
+    isolation_mode: IsolationMode = IsolationMode.NONE
     reasons: tuple[str, ...] = ()
     denied_capabilities: tuple[str, ...] = ()
     approval_required: bool = False
@@ -85,6 +181,189 @@ class RepositoryProfile:
             raise ValueError(
                 "repository_size_bytes cannot be negative"
          )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentCliProfile:
+    """An operator-selected local agent CLI; never contains credentials."""
+
+    id: UUID
+    display_name: str
+    executable: Path
+    version_argv: tuple[str, ...]
+    launch_argv_template: tuple[str, ...]
+    readiness: AgentProfileReadiness = AgentProfileReadiness.DETECTED
+
+    def validate(self) -> None:
+        if not self.display_name.strip():
+            raise ValueError("display_name must not be blank")
+        if not self.executable.is_absolute():
+            raise ValueError("executable must be absolute")
+        if not self.version_argv:
+            raise ValueError("version_argv must not be empty")
+        if not self.launch_argv_template:
+            raise ValueError("launch_argv_template must not be empty")
+
+        for argument in self.version_argv:
+            self._validate_argument(argument)
+            if "{" in argument or "}" in argument:
+                raise ValueError("version_argv must not contain placeholders")
+
+        for argument in self.launch_argv_template:
+            self._validate_argument(argument)
+            self._validate_launch_placeholders(argument)
+
+    @staticmethod
+    def _validate_argument(argument: str) -> None:
+        if not isinstance(argument, str) or not argument:
+            raise ValueError("argv entries must be non-empty strings")
+
+    @staticmethod
+    def _validate_launch_placeholders(argument: str) -> None:
+        placeholders = re.findall(r"{([^{}]+)}", argument)
+        if any(value not in {"prompt", "workspace"} for value in placeholders):
+            raise ValueError("unsupported launch template placeholder")
+
+        without_known_placeholders = argument.replace(
+            "{prompt}", ""
+        ).replace("{workspace}", "")
+        if "{" in without_known_placeholders or "}" in without_known_placeholders:
+            raise ValueError("invalid launch template placeholder")
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedSession:
+    id: UUID
+    profile_id: UUID
+    repository: Path
+    workspace: Path
+    prompt_digest: str
+    execution_mode: ExecutionMode
+    isolation_mode: IsolationMode
+    evidence_directory: Path
+    state: ManagedSessionState = ManagedSessionState.QUEUED
+    process_id: int | None = None
+
+    def validate(self) -> None:
+        for name, path in (
+            ("repository", self.repository),
+            ("workspace", self.workspace),
+            ("evidence_directory", self.evidence_directory),
+        ):
+            if not path.is_absolute():
+                raise ValueError(f"{name} must be absolute")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.prompt_digest):
+            raise ValueError("prompt_digest must be a sha256 hex digest")
+        if self.execution_mode == ExecutionMode.TRUSTED_HOST:
+            if self.isolation_mode != IsolationMode.TRUSTED_HOST:
+                raise ValueError("trusted_host execution requires trusted_host isolation")
+        elif self.isolation_mode == IsolationMode.TRUSTED_HOST:
+            raise ValueError("trusted_host isolation requires trusted_host execution")
+        if self.process_id is not None and self.process_id <= 0:
+            raise ValueError("process_id must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class OutputCursor:
+    """Byte offsets for independently captured stdout and stderr streams."""
+
+    stdout: int = 0
+    stderr: int = 0
+
+    def validate(self) -> None:
+        if (
+            not isinstance(self.stdout, int)
+            or isinstance(self.stdout, bool)
+            or self.stdout < 0
+        ):
+            raise ValueError("stdout cursor must be a non-negative integer")
+        if (
+            not isinstance(self.stderr, int)
+            or isinstance(self.stderr, bool)
+            or self.stderr < 0
+        ):
+            raise ValueError("stderr cursor must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class OutputPage:
+    """A bounded, cursor-addressed page of managed-session process output."""
+
+    session_id: UUID
+    stdout: str
+    stderr: str
+    cursor: OutputCursor
+    complete: bool
+    output_truncated: bool
+
+    def validate(self) -> None:
+        self.cursor.validate()
+        if not isinstance(self.stdout, str) or not isinstance(self.stderr, str):
+            raise ValueError("output streams must be strings")
+        if not isinstance(self.complete, bool):
+            raise ValueError("complete must be boolean")
+        if not isinstance(self.output_truncated, bool):
+            raise ValueError("output_truncated must be boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequest:
+    id: UUID
+    session_id: UUID
+    capability: Capability
+    scope: Mapping[str, object]
+    justification: str
+    requested_at: datetime
+    expires_at: datetime
+    status: ApprovalStatus = ApprovalStatus.PENDING
+
+    def validate(self) -> None:
+        _validate_scope(self.scope)
+        _validate_timestamp(self.requested_at, "requested_at")
+        _validate_timestamp(self.expires_at, "expires_at")
+        if not self.justification.strip() or len(self.justification) > 1_000:
+            raise ValueError("justification must contain at most 1000 characters")
+        if self.expires_at <= self.requested_at:
+            raise ValueError("expires_at must be after requested_at")
+        if self.expires_at - self.requested_at > timedelta(minutes=5):
+            raise ValueError("approval expiry must not exceed five minutes")
+
+    def is_expired(self, now: datetime) -> bool:
+        _validate_timestamp(now, "now")
+        return now >= self.expires_at
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalGrant:
+    id: UUID
+    request_id: UUID
+    session_id: UUID
+    scope: Mapping[str, object]
+    expires_at: datetime
+    decision_at: datetime
+    approved_by: str = "local_operator"
+    one_use: bool = True
+
+    def validate(self) -> None:
+        _validate_scope(self.scope)
+        _validate_timestamp(self.expires_at, "expires_at")
+        _validate_timestamp(self.decision_at, "decision_at")
+        if self.approved_by != "local_operator":
+            raise ValueError("approved_by must be local_operator")
+        if not self.one_use:
+            raise ValueError("approval grants must be one-use")
+        if self.expires_at <= self.decision_at:
+            raise ValueError("grant expires before it can be used")
+
+
+def _validate_scope(scope: Mapping[str, object]) -> None:
+    if not isinstance(scope, Mapping) or not scope:
+        raise ValueError("scope must be a non-empty object")
+
+
+def _validate_timestamp(timestamp: datetime, name: str) -> None:
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
 
 
 class OperationKind(StrEnum):

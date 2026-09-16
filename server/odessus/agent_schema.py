@@ -20,7 +20,7 @@ TASK_SCHEMA = {
         },
         "network": {
             "type": "string",
-            "enum": ["none", "allowlisted", "unrestricted"],
+            "enum": ["none", "allowlisted", "host_default", "unrestricted"],
             "default": "none",
         },
         "sensitivity": {

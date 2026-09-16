@@ -7,10 +7,17 @@ name = "odessus"
 version = "0.1.0"
 description = "Policy-driven local repository execution harness"
 requires-python = ">=3.11"
-dependencies = ["wasmtime"]
+dependencies = [
+    "psycopg[binary]>=3.2,<4",
+    "wasmtime",
+]
 
 [project.scripts]
 odessus = "odessus.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["server"]
+exclude = ["venv", "venv.*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

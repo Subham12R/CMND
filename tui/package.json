@@ -1,0 +1,25 @@
+{
+  "name": "@odessus/tui",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "scripts": {
+    "start": "bun run src/index.tsx",
+    "start:local": "cd .. && uv run odessus tui --auto-start-backends",
+    "start:adapter": "cd .. && uv run odessus tui-adapter",
+    "backends:doctor": "cd .. && uv run odessus backends doctor --json",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opentui/core": "0.5.9",
+    "@opentui/react": "0.5.9",
+    "opentui-spinner": "^0.0.7",
+    "react": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/react": "19.2.18",
+    "typescript": "5.9.3"
+  }
+}
