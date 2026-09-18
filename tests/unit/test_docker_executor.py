@@ -6,12 +6,14 @@ import unittest
 from pathlib import Path
 
 from odessus.docker_executor import DockerExecutor, docker_doctor
+from odessus.egress_policy import EgressAllowlist
 from odessus.evidence import EvidenceWriter
 from odessus.microvm import MicrovmDoctorReport
 from odessus.models import (
     CapabilityReport,
     ExecutionRequest,
     ExecutionResult,
+    NetworkAccess,
     OperationKind,
     TaskRequirements,
 )
@@ -40,7 +42,8 @@ class FakeRunner:
     """Canned `docker` CLI: maps the verb (args[1]) to an outcome."""
 
     def __init__(self, *, info_ok=True, image_ok=True, image_stdout=None,
-                 run_stdout="", run_rc=0, run_stderr="", raise_on_run=None):
+                 run_stdout="", run_rc=0, run_stderr="", raise_on_run=None,
+                 network_rm_rc=0):
         self.info_ok = info_ok
         self.image_ok = image_ok
         self.image_stdout = image_stdout or f'["{PINNED_IMAGE}"]\n'
@@ -48,11 +51,14 @@ class FakeRunner:
         self.run_rc = run_rc
         self.run_stderr = run_stderr
         self.raise_on_run = raise_on_run
+        self.network_rm_rc = network_rm_rc
         self.calls: list[list[str]] = []
 
     def __call__(self, args, timeout):
         self.calls.append(list(args))
         verb = "inspect" if args[1] == "image" else args[1]
+        if args[1] == "network":
+            verb = args[2]
         if verb == "info":
             if self.info_ok:
                 return subprocess.CompletedProcess(args, 0, "27.0.0\n", "")
@@ -72,6 +78,15 @@ class FakeRunner:
                 args, self.run_rc, self.run_stdout, self.run_stderr
             )
         if verb in {"create", "start", "rm"}:
+            return subprocess.CompletedProcess(
+                args,
+                self.network_rm_rc
+                if args[1] == "network" and verb == "rm"
+                else 0,
+                "",
+                "",
+            )
+        if verb == "connect":
             return subprocess.CompletedProcess(args, 0, "", "")
         raise AssertionError(f"unexpected verb {verb}")
 
@@ -140,6 +155,64 @@ class CanRunTests(unittest.TestCase):
             self.assertFalse(report.supported)
             self.assertIn("digest", report.reasons[0].lower())
 
+    def test_blocks_allowlisted_network_without_destinations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+            )
+
+            report = executor.can_run(
+                ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",))
+            )
+
+            self.assertFalse(report.supported)
+            self.assertIn("allowlist", " ".join(report.reasons).lower())
+
+    def test_blocks_allowlisted_network_without_proxy_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                allowlist=EgressAllowlist.from_values(["example.com:443"]),
+            )
+
+            report = executor.can_run(
+                ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",))
+            )
+
+            self.assertFalse(report.supported)
+            self.assertIn("proxy", " ".join(report.reasons).lower())
+
+    def test_blocks_allowlisted_network_when_proxy_environment_is_overridden(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_binary = Path(directory) / "egress-proxy"
+            proxy_binary.write_bytes(b"proxy")
+            proxy_binary.chmod(0o755)
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                allowlist=EgressAllowlist.from_values(["example.com:443"]),
+                egress_proxy_binary=proxy_binary,
+                env={"HTTPS_PROXY": "http://untrusted.invalid:8080"},
+            )
+
+            report = executor.can_run(
+                ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",))
+            )
+
+            self.assertFalse(report.supported)
+            self.assertIn("override", " ".join(report.reasons).lower())
+
     def test_blocks_when_local_digest_does_not_match_requested(self):
         requested = "ubuntu@sha256:" + "a" * 64
         local = "ubuntu@sha256:" + "b" * 64
@@ -191,6 +264,134 @@ class ExecuteTests(unittest.TestCase):
             self.assertIn("--network none", joined)
             self.assertIn(":ro", joined)
             self.assertIn("--memory", run_args)
+
+    def test_allowlisted_command_uses_internal_gateway_and_proxy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_binary = Path(directory) / "egress-proxy"
+            proxy_binary.write_bytes(b"proxy")
+            proxy_binary.chmod(0o755)
+            fake = FakeRunner(run_stdout="hi\n")
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                allowlist=EgressAllowlist.from_values(["api.example.com:443"]),
+                egress_proxy_binary=proxy_binary,
+                runner=fake,
+            )
+
+            result = executor.execute(
+                ExecutionRequest(
+                    OperationKind.RUN_COMMAND,
+                    "",
+                    argv=("sh", "-c", "echo hi"),
+                )
+            )
+
+            self.assertEqual(result.status, "succeeded")
+            network_call = next(c for c in fake.calls if c[1:3] == ["network", "create"])
+            self.assertIn("--internal", network_call)
+            gateway_call = next(
+                c for c in fake.calls
+                if c[1] == "create" and "egress-proxy" in c
+            )
+            self.assertIn("--read-only", gateway_call)
+            self.assertIn("--cap-drop", gateway_call)
+            self.assertIn("ALL", gateway_call)
+            self.assertIn("--security-opt", gateway_call)
+            self.assertIn("no-new-privileges", gateway_call)
+            self.assertIn("ODESSUS_EGRESS_ALLOWLIST=api.example.com:443", gateway_call)
+            self.assertIn("--entrypoint", gateway_call)
+            self.assertIn("/odessus-egress-proxy", gateway_call)
+            task_call = next(
+                c for c in fake.calls
+                if c[1] == "create" and "egress-proxy" not in c
+            )
+            task_args = " ".join(task_call)
+            self.assertIn("--network odessus-", task_args)
+            self.assertIn("HTTP_PROXY=http://egress-proxy:8080", task_args)
+            self.assertIn("HTTPS_PROXY=http://egress-proxy:8080", task_args)
+            self.assertIn("ALL_PROXY=http://egress-proxy:8080", task_args)
+            self.assertIn("http_proxy=http://egress-proxy:8080", task_args)
+            self.assertIn("https_proxy=http://egress-proxy:8080", task_args)
+            self.assertIn("all_proxy=http://egress-proxy:8080", task_args)
+            self.assertIn("NO_PROXY=", task_args)
+            self.assertIn("no_proxy=", task_args)
+
+            executor.close()
+
+    def test_allowlisted_evidence_records_enforcement_and_destinations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_binary = Path(directory) / "egress-proxy"
+            proxy_binary.write_bytes(b"proxy")
+            proxy_binary.chmod(0o755)
+            evidence = EvidenceWriter(Path(directory) / "evidence")
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                allowlist=EgressAllowlist.from_values(["api.example.com:443"]),
+                egress_proxy_binary=proxy_binary,
+                runner=FakeRunner(run_stdout="hi\n"),
+            )
+
+            executor.execute(
+                ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)),
+                evidence=evidence,
+            )
+
+            events = [
+                json.loads(line)
+                for line in evidence.events_path.read_text().splitlines()
+            ]
+            started = next(
+                event for event in events
+                if event["kind"] == "docker_container_started"
+            )
+            self.assertEqual(started["payload"]["network"], "allowlisted")
+            self.assertEqual(
+                started["payload"]["network_enforcement"], "internal_proxy"
+            )
+            self.assertEqual(
+                started["payload"]["allowlist"], ["api.example.com:443"]
+            )
+            self.assertEqual(
+                started["payload"]["proxy_binary_sha256"],
+                "sha256:" + hashlib.sha256(b"proxy").hexdigest(),
+            )
+            executor.close()
+
+    def test_allowlisted_inspect_cleans_gateway_after_one_shot_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_binary = Path(directory) / "egress-proxy"
+            proxy_binary.write_bytes(b"proxy")
+            proxy_binary.chmod(0o755)
+            fake = FakeRunner(
+                run_stdout=f"{EXPECTED_SHA}  /workspace/data.txt\n"
+            )
+            executor = make_executor(
+                directory,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                allowlist=EgressAllowlist.from_values(["api.example.com:443"]),
+                egress_proxy_binary=proxy_binary,
+                runner=fake,
+            )
+
+            result = executor.execute(REQUEST)
+
+            self.assertEqual(result.status, "succeeded")
+            self.assertEqual(executor.cleanup_status, "clean")
+            self.assertEqual(
+                len([c for c in fake.calls if c[1:3] == ["network", "rm"]]),
+                1,
+            )
 
     def test_execute_detects_sandbox_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -357,6 +558,30 @@ class GuestCommandTests(unittest.TestCase):
             rm_calls = [c for c in fake.calls if c[1] == "rm"]
             self.assertEqual(len(rm_calls), 1)
             self.assertIn("-f", rm_calls[0])
+
+    def test_allowlisted_close_reports_network_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_binary = Path(directory) / "egress-proxy"
+            proxy_binary.write_bytes(b"proxy")
+            proxy_binary.chmod(0o755)
+            fake = FakeRunner(run_stdout="hi\n", network_rm_rc=1)
+            executor = DockerExecutor(
+                Path(directory) / "workspace",
+                TaskRequirements(
+                    network=NetworkAccess.ALLOWLISTED,
+                    shell=True,
+                ),
+                image=PINNED_IMAGE,
+                allowlist=EgressAllowlist.from_values(["api.example.com:443"]),
+                egress_proxy_binary=proxy_binary,
+                runner=fake,
+            )
+            executor.workspace_root.mkdir()
+
+            executor.execute(self.request())
+            executor.close()
+
+            self.assertEqual(executor.cleanup_status, "incomplete")
 
     def test_session_cleanup_closes_backend_container(self):
         from odessus.session import SessionRunner

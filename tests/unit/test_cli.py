@@ -13,6 +13,7 @@ from odessus.apple_virtualization import (
 from odessus.cli import main
 from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
 from odessus.host_capabilities import HostBackendReport
+from odessus.images import DockerImage, DockerImageError
 from odessus.local_backends import LocalBackendStartupReport
 from odessus.microvm import MicrovmDoctorReport
 from odessus.models import (
@@ -166,6 +167,46 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(doc["decision"]["selected_tier"], "tier2")
         self.assertEqual(doc["decision"]["selected_backend"], "docker")
         self.assertEqual(doc["result"]["status"], "succeeded")
+
+    def test_run_passes_explicit_docker_network_options(self):
+        captured = {}
+
+        class _FakeFactory:
+            def __call__(self, workspace_root, requirements, **kwargs):
+                captured.update(kwargs)
+                return self
+
+            def can_run(self, request):
+                return CapabilityReport(True, ())
+
+            def execute(self, request, evidence=None):
+                return ExecutionResult("succeeded")
+
+        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "agent_cli.json"),
+                    "--image",
+                    "ubuntu@sha256:" + "a" * 64,
+                    "--allow-host",
+                    "api.example.com:443",
+                    "--egress-proxy-binary",
+                    "/opt/odessus-egress-proxy",
+                    "--json",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["image"], "ubuntu@sha256:" + "a" * 64)
+        self.assertEqual(captured["allowlist"].values, ("api.example.com:443",))
+        self.assertEqual(
+            captured["egress_proxy_binary"],
+            Path("/opt/odessus-egress-proxy"),
+        )
 
     def test_run_agent_cli_blocked_when_docker_refuses(self):
         class _RefusingFactory:
@@ -577,6 +618,53 @@ class TuiCommandTests(unittest.TestCase):
         self.assertTrue(document["ready"])
         self.assertEqual(document["container_runtime"]["runtime"], "orbstack")
         self.assertEqual(document["host_backend"]["mode"], "apple_virtualization")
+
+
+class DockerPinCliTests(unittest.TestCase):
+    def test_pin_resolves_local_digest_without_pull(self):
+        report = ContainerRuntimeReport(
+            available=True,
+            kind=ContainerRuntimeKind.ORBSTACK,
+            docker_prefix=("docker", "--context", "orbstack"),
+        )
+        image = DockerImage("ubuntu", "sha256:" + "a" * 64)
+        with (
+            mock.patch("odessus.cli.docker_doctor", return_value=report),
+            mock.patch("odessus.cli.resolve_docker_image", return_value=image) as resolve,
+        ):
+            code, out = run_cli(
+                ["docker", "pin", "--image", "ubuntu:24.04", "--json"]
+            )
+
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual(document["image"], image.reference)
+        self.assertEqual(document["runtime"], "orbstack")
+        resolve.assert_called_once_with(
+            "ubuntu:24.04",
+            docker_prefix=("docker", "--context", "orbstack"),
+        )
+
+    def test_pin_blocks_when_image_is_not_local(self):
+        report = ContainerRuntimeReport(
+            available=True,
+            kind=ContainerRuntimeKind.ORBSTACK,
+            docker_prefix=("docker", "--context", "orbstack"),
+        )
+        with (
+            mock.patch("odessus.cli.docker_doctor", return_value=report),
+            mock.patch(
+                "odessus.cli.resolve_docker_image",
+                side_effect=DockerImageError("image is not present locally"),
+            ),
+        ):
+            code, out = run_cli(
+                ["docker", "pin", "--image", "ubuntu:24.04", "--json"]
+            )
+
+        self.assertEqual(code, 2)
+        document = json.loads(out)
+        self.assertIn("not present", document["error"])
 
 
 class DockerDoctorCliTests(unittest.TestCase):

@@ -23,7 +23,7 @@ command/evidence in its implementing phase.
 | Automated skill/MCP acquisition | Deferred | Trust/source policy, checksum/signature verification, package-install approval | Download/install source, digest, target profile changes, and rollback are individually approved and recorded; untrusted install scripts never run silently. |
 | Provider-specific authentication status | Deferred | Verified provider CLI contracts and non-destructive probes | Profile UI distinguishes authenticated, unauthenticated, unavailable, and unknown without storing a credential or causing paid work. |
 | Brokered capability tools | Deferred | Typed tool protocol and enforceable adapters | A child can request filesystem/network/package/secret capability and cannot perform the Odessus-mediated action until a scoped approval is granted. |
-| Docker allowlisted egress | Deferred | Enforcing proxy/firewall design | Docker reaches only named allowed destinations; bridge networking alone is never labeled allowlisted. |
+| Docker allowlisted egress | Implemented; real OrbStack proof pending | Local digest-pinned image, static proxy binary, and opt-in integration run | Docker reaches only exact named public destinations through the internal-network proxy; bridge networking alone is never labeled allowlisted. |
 | pgvector embedding and retrieval adapter | Deferred | Phase 1 PostgreSQL+pgvector schema; explicit local/provider embedding design | Session summaries/extensions are indexed only by an approved embedding adapter; no vector query affects authorization or policy. |
 | Desktop application | Deferred | Stable Phase 1 control-plane interface | A desktop adapter uses the same control-plane calls as the TUI; it does not duplicate policy. |
 | Linux and Windows support | Deferred | Platform-specific supervisor/recovery design | Process-group cancellation, pause/resume, state permissions, and integration proof pass per supported platform. |
@@ -45,16 +45,18 @@ Firecracker remains retained for a later genuine Linux/KVM host.
 - **Complete (2026-08-27):** PostgreSQL 17 with pgvector 0.8.6 runs through
   `~/.odessus/postgres-socket`; TCP is disabled and `CREATE EXTENSION vector`
   succeeded for the local `odessus` database.
-- **Pending:** OrbStack 2.2.3 is installed and its Docker context is active, but
-  OrbStack is currently stopped. Start it and explicitly materialize an
-  approved digest-pinned test image before the real Docker integration proof.
-  A running OrbStack context is preferred; Docker Desktop/compatible daemons
-  remain fallback without changing global context.
+- **Verified 2026-09-16:** OrbStack's explicit Docker context is running and
+  `uv run odessus docker doctor --json` reports `runtime: orbstack`.
+- **Pending:** No approved image is currently materialized locally
+  (`ubuntu:24.04` is absent). Pin a locally materialized image and build the
+  static proxy before the opt-in Docker allowlist proof. Odessus never pulls an
+  image or changes the global context.
 - Do not substitute either prerequisite with a cloud database, database TCP
-  listener, or hidden image pull.
+  listener, unrestricted bridge networking, or a hidden image pull.
 
 ## Sources
 
 - `specs/2026-08-27-trusted-host-control-plane-mvp.md`
+- `specs/2026-09-16-local-docker-allowlisted-egress-design.md`
 - `phases/2026-08-27-phase-1-trusted-host-tui-mvp.md`
 - `specs/2026-08-24-container-tier-and-remote-firecracker-addendum.md`

@@ -233,7 +233,7 @@ The TUI chooses only among targets supported by the deterministic policy:
 | Target | MVP operation | Isolation truth |
 | --- | --- | --- |
 | Wasmtime | Existing bounded inspection/analysis operation | `wasmtime`; no agent CLI or native command execution |
-| Docker | Policy-approved native command in a copied workspace; explicit OrbStack context first, compatible Docker fallback | `docker`; isolated container with `--network none` |
+| Docker | Policy-approved native command in a copied workspace; explicit OrbStack context first, compatible Docker fallback | `docker`; isolated container with `--network none` or the enforced internal-proxy allowlist path |
 | Apple Virtualization | High-sensitivity/native work in a per-session ARM64 Linux VM when its executor is installed | `apple_virtualization`; Virtualization.framework VM, never a container label |
 | Trusted host | Connected agent CLI profile using a copied workspace | `trusted_host`; broad explicit host trust, not isolation |
 
@@ -250,12 +250,13 @@ Trusted-host policy rules:
    or Firecracker.
 
 Existing `none` and `allowlisted` values remain isolation requirements. Docker
-keeps `--network none` and blocks allowlisted-egress requests until a future
-enforcing proxy or equivalent adapter exists. Runtime discovery addresses the
-`orbstack` Docker context explicitly when OrbStack is running and never mutates
-the operator's global Docker context. Docker images are never pulled during a
-session: an operator explicitly materializes an approved image, the control
-plane resolves its immutable digest, and the digest is recorded before launch.
+uses `--network none` for `none` and the per-session internal-network proxy
+adapter for `allowlisted`; incomplete enforcement remains blocked. Runtime
+discovery addresses the `orbstack` Docker context explicitly when OrbStack is
+running and never mutates the operator's global Docker context. Docker images
+are never pulled during a session: an operator explicitly materializes an
+approved image, the control plane resolves its immutable digest, and the
+digest is recorded before launch.
 
 OpenTUI uses `@opentui/react` with `@opentui/core` and React 19.2.0 from
 TypeScript/TSX. The supported target is macOS arm64 with Bun 1.3.0 or later;
@@ -346,10 +347,12 @@ Events include `profile_discovered`, `profile_probed`, `profile_connected`,
    `isolation_mode: wasmtime` evidence.
 7. The TUI can run a Docker native command only with an explicitly
    materialized digest-pinned image; evidence records `isolation_mode: docker`,
-   the image digest, selected runtime, offline network, and cleanup result.
+   the image digest, selected runtime, network enforcement, and cleanup result.
    A running OrbStack instance is preferred without changing global context.
-8. A Docker session has no default network interface and preserves the original
-   checkout; an allowlisted-network request is blocked with a named reason.
+8. A Docker `none` session has no network interface, while an allowlisted
+   session has no direct external route and reaches only exact configured
+   destinations through the internal proxy; both preserve the original
+   checkout.
 9. A session runs in a copied workspace, has visible state/output in the TUI,
    and can be cancelled without opening its terminal.
 10. The original checkout hash is unchanged after success, failure, timeout,

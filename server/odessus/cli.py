@@ -20,9 +20,11 @@ from odessus.apple_virtualization import (
 )
 from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
 from odessus.docker_executor import DockerExecutor, docker_doctor
+from odessus.egress_policy import EgressAllowlist, EgressAllowlistError
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
 from odessus.host_capabilities import HostBackendReport, host_backend
+from odessus.images import DockerImageError, resolve_docker_image
 from odessus.local_backends import prepare_local_backends
 from odessus.microvm import FirecrackerConfig, doctor, doctor_host
 from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
@@ -73,6 +75,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="file inspected when the policy selects the Wasmtime tier",
     )
     run_parser.add_argument("--approve-high", action="store_true")
+    run_parser.add_argument(
+        "--image",
+        default=None,
+        help="local digest-pinned Docker image (or ODESSUS_DOCKER_IMAGE)",
+    )
+    run_parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=None,
+        metavar="HOST:PORT",
+        help="exact allowlisted Docker egress destination; repeatable",
+    )
+    run_parser.add_argument(
+        "--egress-proxy-binary",
+        type=Path,
+        default=None,
+        help="absolute static Linux egress proxy binary",
+    )
     run_parser.add_argument(
         "--sessions-root",
         type=Path,
@@ -133,6 +153,12 @@ def build_parser() -> argparse.ArgumentParser:
     docker_sub = docker_cmd.add_subparsers(dest="docker_command", required=True)
     docker_doctor_parser = docker_sub.add_parser("doctor")
     docker_doctor_parser.add_argument("--json", action="store_true")
+    docker_pin_parser = docker_sub.add_parser(
+        "pin",
+        help="resolve a locally materialized image to its immutable digest",
+    )
+    docker_pin_parser.add_argument("--image", required=True)
+    docker_pin_parser.add_argument("--json", action="store_true")
 
     virtualization = commands.add_parser("virtualization")
     virtualization_sub = virtualization.add_subparsers(
@@ -437,6 +463,45 @@ def run_microvm_boot(args) -> int:
     return EXIT_OK if launch.started else EXIT_BLOCKED
 
 
+def _docker_options(args, secret_env: dict[str, str]) -> dict[str, object]:
+    options: dict[str, object] = {"env": secret_env}
+
+    image = args.image
+    if image is None:
+        image = os.environ.get("ODESSUS_DOCKER_IMAGE")
+    if image is not None:
+        options["image"] = image
+
+    configured_hosts = args.allow_host
+    if configured_hosts is not None:
+        try:
+            options["allowlist"] = EgressAllowlist.from_values(configured_hosts)
+        except EgressAllowlistError as error:
+            raise TaskValidationError(f"invalid Docker allowlist: {error}") from error
+    else:
+        hosts_csv = os.environ.get("ODESSUS_DOCKER_ALLOW_HOSTS")
+        if hosts_csv is not None:
+            try:
+                options["allowlist"] = EgressAllowlist.from_csv(hosts_csv)
+            except EgressAllowlistError as error:
+                raise TaskValidationError(
+                    f"invalid Docker allowlist: {error}"
+                ) from error
+
+    proxy_binary = args.egress_proxy_binary
+    if proxy_binary is None:
+        configured_proxy = os.environ.get("ODESSUS_DOCKER_EGRESS_PROXY_BINARY")
+        if configured_proxy is not None:
+            proxy_binary = Path(configured_proxy)
+    if proxy_binary is not None:
+        options["egress_proxy_binary"] = proxy_binary
+
+    external_network = os.environ.get("ODESSUS_DOCKER_EGRESS_EXTERNAL_NETWORK")
+    if external_network is not None:
+        options["external_network"] = external_network
+    return options
+
+
 def run_task(args) -> int:
     """Agent entry point: one JSON object on stdout, fixed exit codes.
 
@@ -476,10 +541,11 @@ def run_task(args) -> int:
         config=apple_config,
         config_issues=apple_config_issues,
     )
+    docker_options = _docker_options(args, secret_env)
     executors = {
         "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
-        "docker": lambda ws, req, env=secret_env: DockerExecutor(
-            ws, req, env=env
+        "docker": lambda ws, req, options=docker_options: DockerExecutor(
+            ws, req, **options
         ),
     }
     if apple_report.executor_available and apple_config is not None:
@@ -602,6 +668,46 @@ def run_backends_doctor(args) -> int:
     return EXIT_OK if report.ready else EXIT_BLOCKED
 
 
+def run_docker_pin(args) -> int:
+    report = docker_doctor()
+    runtime = report.kind.value if report.kind is not None else None
+    if not report.available:
+        error = "; ".join(report.issues) or "no local Docker-compatible daemon"
+        document = {"status": "blocked", "error": error, "runtime": runtime}
+        if args.json:
+            _print_json(document)
+        else:
+            print(f"Docker image pinning is unavailable: {error}")
+        return EXIT_BLOCKED
+
+    try:
+        image = resolve_docker_image(
+            args.image,
+            docker_prefix=report.docker_prefix or ("docker",),
+        )
+    except DockerImageError as error:
+        document = {"status": "blocked", "error": str(error), "runtime": runtime}
+        if args.json:
+            _print_json(document)
+        else:
+            print(f"Docker image pinning is unavailable: {error}")
+        return EXIT_BLOCKED
+
+    document = {
+        "status": "ready",
+        "runtime": runtime,
+        "image": image.reference,
+        "repository": image.repository,
+        "digest": image.digest,
+    }
+    if args.json:
+        _print_json(document)
+    else:
+        print(f"image: {image.reference}")
+        print(f"runtime: {runtime or 'unknown'}")
+    return EXIT_OK
+
+
 def run_docker_doctor(args) -> int:
     report = docker_doctor()
 
@@ -633,6 +739,7 @@ HANDLERS = {
     ("microvm", "doctor"): run_microvm_doctor,
     ("microvm", "boot"): run_microvm_boot,
     ("docker", "doctor"): run_docker_doctor,
+    ("docker", "pin"): run_docker_pin,
     ("backends", "doctor"): run_backends_doctor,
     ("virtualization", "doctor"): run_apple_virtualization_doctor,
     ("tui",): run_tui,

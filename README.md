@@ -23,8 +23,8 @@ docs/                 Specs, Phase 1 plan, roadmap, and integration contract
 | Area | Status | How to check |
 | --- | --- | --- |
 | Wasmtime bounded inspection | Ready | Run the Wasmtime probe below. |
-| Container runtime | OrbStack preferred; currently stopped | `uv run odessus docker doctor --json` |
-| Docker real isolated execution | Phase 1 pending | Requires running OrbStack (or compatible fallback) and a registered digest-pinned image. |
+| Container runtime | OrbStack preferred; probe locally | `uv run odessus docker doctor --json` |
+| Docker real isolated execution | Executor + enforced allowlisted path implemented; proof opt-in | Requires a locally materialized digest-pinned image and static egress proxy binary. |
 | Apple Virtualization.framework | Executor implemented; real proof opt-in | Signed helper and Linux arm64 guest assets are environment-owned; run the doctor before execution. |
 | Shared local backend probe | Ready | `odessus virtualization doctor --json` and the TUI overview report host readiness; Hyper-V/WSL2 execution is deferred. |
 | PostgreSQL + pgvector control store | Ready | Run the local-store check below. |
@@ -80,6 +80,42 @@ uv run odessus docker doctor --json
 A healthy PostgreSQL result ends with `0.8.6` (or a later installed pgvector
 version). PostgreSQL is intentionally Unix-socket-only; do not enable a TCP
 listener for Odessus.
+
+## Local OrbStack Docker with allowlisted egress
+
+Odessus never pulls images or changes the global Docker context. Materialize an
+approved image yourself, resolve its local immutable digest, and build the
+checked-in Linux arm64 egress proxy:
+
+```bash
+docker --context orbstack pull ubuntu:24.04
+uv run odessus docker pin --image ubuntu:24.04 --json
+scripts/build-docker-egress-proxy.sh
+```
+
+Configure only the destinations needed by the task. The default allowlist is
+empty; entries are exact `host:port` values:
+
+```bash
+export ODESSUS_DOCKER_IMAGE='ubuntu@sha256:<digest-from-docker-pin>'
+export ODESSUS_DOCKER_ALLOW_HOSTS='api.example.com:443'
+export ODESSUS_DOCKER_EGRESS_PROXY_BINARY="$PWD/dist/odessus-egress-proxy"
+```
+
+For an allowlisted task that declares `shell` or `native_processes`, run with
+`--exec`. The task container uses an internal Docker network and can leave it
+only through the per-session proxy; missing enforcement blocks the session.
+
+The real proof is opt-in and requires an image containing `sh` and `curl` plus
+`example.com:443` in the explicit allowlist:
+
+```bash
+ODESSUS_DOCKER_INTEGRATION=1 \
+  uv run --with pytest python -m pytest \
+  tests/integration/test_docker_integration.py -q
+```
+
+`docker pin` and Odessus execution never invoke `docker pull`.
 
 ## Run Odessus now
 

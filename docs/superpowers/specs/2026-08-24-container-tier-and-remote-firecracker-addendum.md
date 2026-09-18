@@ -66,7 +66,11 @@ won — reasons stay explainable and replayable.
 - Image: configurable, default `ubuntu:24.04` (pin by digest once stable).
 - Resources: `--memory` (from `max_memory_mb`), `--cpus`, `--pids-limit`;
   workspace bind-mounted per `filesystem` capability (read-only vs scoped).
-- Network: `--network none` by default. `allowlisted` requests stay blocked until an enforcing proxy/firewall adapter exists; Docker bridge alone is never called an allowlist. Unrestricted stays policy-blocked.
+- Network: `--network none` by default. `allowlisted` requests use the
+  follow-on internal-network plus per-session proxy adapter documented in
+  `2026-09-16-local-docker-allowlisted-egress-design.md`; incomplete
+  enforcement stays blocked. Docker bridge alone is never called an
+  allowlist. Unrestricted stays policy-blocked.
 - Session: container name `odessus-<session_id>`; removed on cleanup;
   failed removal ⇒ `cleanup_status: "incomplete"` and result marked blocked
   (existing session semantics).
