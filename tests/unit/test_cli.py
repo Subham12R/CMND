@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -12,6 +13,11 @@ from odessus.apple_virtualization import (
 )
 from odessus.cli import main
 from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
+from odessus.control_store import (
+    AgentCliProfileResult,
+    ManagedSessionListResult,
+    ManagedSessionResult,
+)
 from odessus.host_capabilities import HostBackendReport
 from odessus.images import DockerImage, DockerImageError
 from odessus.local_backends import LocalBackendStartupReport
@@ -20,6 +26,7 @@ from odessus.models import (
     CapabilityReport,
     ExecutionResult,
     IsolationMode,
+    ManagedSessionState,
     OperationKind,
 )
 
@@ -34,6 +41,73 @@ def run_cli(args):
     with redirect_stdout(output):
         code = main(args)
     return code, output.getvalue()
+
+
+class _AgentCliStore:
+    def __init__(self):
+        self.profiles = {}
+        self.sessions = {}
+
+    def initialize(self):
+        return type("Schema", (), {"available": True, "reason": None})()
+
+    def get_agent_profile(self, profile_id):
+        return AgentCliProfileResult(
+            available=True,
+            profile=self.profiles.get(profile_id),
+        )
+
+    def save_agent_profile(self, profile):
+        self.profiles[profile.id] = profile
+        return AgentCliProfileResult(available=True, profile=profile)
+
+    def reserve_managed_session(self, session, *, max_active_sessions):
+        if sum(
+            item.state
+            in {
+                ManagedSessionState.QUEUED,
+                ManagedSessionState.RUNNING,
+            }
+            for item in self.sessions.values()
+        ) >= max_active_sessions:
+            return ManagedSessionResult(
+                available=True,
+                reason="session capacity reached",
+            )
+        self.sessions[session.id] = session
+        return ManagedSessionResult(available=True, session=session)
+
+    def mark_managed_session_running(self, session_id, *, process_id):
+        self.sessions[session_id] = replace(
+            self.sessions[session_id],
+            state=ManagedSessionState.RUNNING,
+            process_id=process_id,
+        )
+        return ManagedSessionResult(available=True)
+
+    def finish_managed_session(self, session_id, *, state):
+        current = self.sessions[session_id]
+        if current.state == ManagedSessionState.CANCELLED:
+            return ManagedSessionResult(
+                available=True,
+                reason="managed session is not finishable",
+            )
+        self.sessions[session_id] = replace(current, state=state, process_id=None)
+        return ManagedSessionResult(available=True)
+
+    def cancel_managed_session(self, session_id):
+        self.sessions[session_id] = replace(
+            self.sessions[session_id],
+            state=ManagedSessionState.CANCELLED,
+            process_id=None,
+        )
+        return ManagedSessionResult(available=True)
+
+    def list_managed_sessions(self):
+        return ManagedSessionListResult(
+            available=True,
+            sessions=tuple(self.sessions.values()),
+        )
 
 
 class CliTests(unittest.TestCase):
@@ -72,6 +146,94 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertIn("javascript", doc["languages"])
         self.assertTrue(doc["native_dependencies"])
         self.assertEqual(doc["test_runner"], "vitest")
+
+
+class AgentCommandTests(unittest.TestCase):
+    def test_agent_run_requires_ack_before_version_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "clot"
+            executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            executable.chmod(0o700)
+
+            with mock.patch(
+                "odessus.cli.ProfileService.probe",
+                side_effect=AssertionError("probe should be gated"),
+            ) as probe:
+                code, out = run_cli(
+                    [
+                        "agent",
+                        "run",
+                        "--executable",
+                        str(executable),
+                        "--launch-arg=--print",
+                        "--launch-arg={prompt}",
+                        "--repository",
+                        str(DEMO_REPO),
+                        "--prompt",
+                        "probe",
+                        "--json",
+                    ]
+                )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["status"], "blocked")
+        probe.assert_not_called()
+
+    def test_agent_run_uses_real_supervisor_and_streams_a_custom_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "clot"
+            executable.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then\n"
+                "  printf 'clot 1.0\\n'\n"
+                "  exit 0\n"
+                "fi\n"
+                "printf 'agent output\\n'\n"
+                "printf 'prompt=%s\\n' \"$2\"\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            store = _AgentCliStore()
+            sessions_root = root / "sessions"
+
+            with mock.patch("odessus.cli.default_store", return_value=store):
+                code, out = run_cli(
+                    [
+                        "agent",
+                        "run",
+                        "--executable",
+                        str(executable),
+                        "--launch-arg=--print",
+                        "--launch-arg={prompt}",
+                        "--repository",
+                        str(DEMO_REPO),
+                        "--prompt",
+                        "prove the real path",
+                        "--confirm-trusted-host",
+                        "--sessions-root",
+                        str(sessions_root),
+                        "--poll-ms",
+                        "10",
+                        "--json",
+                    ]
+                )
+            document = json.loads(out)
+            captured_stdout = Path(document["evidence"]["stdout"]).read_text(
+                encoding="utf-8"
+            )
+
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual(document["status"], "completed")
+        self.assertEqual(document["isolation_mode"], "trusted_host")
+        self.assertTrue(document["result"]["original_unchanged"])
+        self.assertIn("agent output", captured_stdout)
+        self.assertEqual(document["profile"]["name"], "clot")
+        self.assertEqual(
+            document["profile"]["launch_argv_template"],
+            ["--print", "{prompt}"],
+        )
 
 
 class DecideCommandTests(unittest.TestCase):

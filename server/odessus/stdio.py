@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Callable, Mapping, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from odessus.control_plane import (
     ControlPlane,
@@ -15,14 +16,22 @@ from odessus.control_plane import (
 )
 from odessus.host_capabilities import HostBackendReport
 from odessus.control_store import (
+    AgentCliProfileListResult,
     AgentCliProfileResult,
+    ApprovalGrantResult,
     ApprovalRequestListResult,
+    ApprovalRequestResult,
     ControlStore,
     ControlStoreHealth,
+    ExtensionListResult,
+    ExtensionResult,
     ManagedSessionListResult,
 )
+from odessus.extensions import ExtensionManifest, load_extension_manifest
 from odessus.models import (
     AgentCliProfile,
+    ApprovalGrant,
+    ApprovalStatus,
     ExecutionMode,
     IsolationMode,
     ManagedSession,
@@ -34,6 +43,7 @@ from odessus.models import (
     TaskRequirements,
 )
 from odessus.profiles import ProfileService
+from odessus.router import LocalRouter, RouterCandidate, RouterUnavailable
 
 
 PROTOCOL_VERSION = 1
@@ -89,11 +99,30 @@ class _Store(Protocol):
 
     def get_agent_profile(self, profile_id: UUID) -> AgentCliProfileResult: ...
 
+    def list_agent_profiles(self) -> AgentCliProfileListResult: ...
+
     def save_agent_profile(self, profile: AgentCliProfile) -> AgentCliProfileResult: ...
 
     def list_managed_sessions(self) -> ManagedSessionListResult: ...
 
     def list_pending_approvals(self, *, now: datetime) -> ApprovalRequestListResult: ...
+
+    def get_approval_request(self, request_id: UUID) -> ApprovalRequestResult: ...
+
+    def expire_approval_request(
+        self,
+        request_id: UUID,
+        *,
+        now: datetime,
+    ) -> ApprovalRequestResult: ...
+
+    def deny_approval_request(self, request_id: UUID, reason: str) -> ApprovalRequestResult: ...
+
+    def approve_approval_request(self, grant: ApprovalGrant) -> ApprovalGrantResult: ...
+
+    def list_extensions(self) -> ExtensionListResult: ...
+
+    def save_extension(self, extension: ExtensionManifest) -> ExtensionResult: ...
 
 
 class StdioAdapter:
@@ -107,6 +136,7 @@ class StdioAdapter:
         control_plane: ControlPlane | None = None,
         sessions_root: Path = DEFAULT_SESSIONS_ROOT,
         startup_reason: str | None = None,
+        router: LocalRouter | None = None,
     ) -> None:
         self._store = store
         self._profiles = profile_service or ProfileService()
@@ -117,6 +147,13 @@ class StdioAdapter:
             max_active_sessions=MAX_ACTIVE_SESSIONS,
         )
         self._startup_reason = startup_reason
+        self._router: LocalRouter | None = router
+        self._router_reason: str | None = None
+        if self._router is None:
+            try:
+                self._router = LocalRouter()
+            except ValueError as error:
+                self._router_reason = str(error)
 
     def close(self) -> None:
         """Stop owned sessions before the adapter process exits."""
@@ -152,7 +189,7 @@ class StdioAdapter:
         params = request.get("params", {})
         if not isinstance(params, Mapping):
             return self._error(request_id, "invalid_request", "params must be an object")
-        if method in {"ping", "health", "overview", "profiles", "stats"} and params:
+        if method in {"ping", "health", "overview", "profiles", "stats", "router_models"} and params:
             return self._error(request_id, "invalid_request", "params are not supported for this method")
 
         try:
@@ -164,12 +201,26 @@ class StdioAdapter:
                 result = self._overview()
             elif method == "stats":
                 result = self._stats()
+            elif method == "router_models":
+                result = self._router_models()
             elif method == "profiles":
                 result = self._profiles_document()
+            elif method == "route":
+                result = self._route(params)
             elif method == "profile_probe":
                 result = self._profile_probe(params)
             elif method == "profile_connect":
                 result = self._profile_connect(params)
+            elif method == "profile_custom":
+                result = self._profile_custom(params)
+            elif method == "approvals":
+                result = self._approvals_document()
+            elif method == "approval_decide":
+                result = self._approval_decide(params)
+            elif method == "extensions":
+                result = self._extensions_document()
+            elif method == "extension_register":
+                result = self._extension_register(params)
             elif method == "sessions":
                 result = self._sessions_document()
             elif method == "session_launch":
@@ -204,14 +255,150 @@ class StdioAdapter:
         }
 
     def _profiles_document(self) -> dict[str, object]:
-        discovered = self._profiles.discover()
-        profiles: list[dict[str, object]] = []
-        for item in discovered:
+        profiles_by_id: dict[UUID, AgentCliProfile] = {}
+        for item in self._profiles.discover():
             draft = self._profiles.draft(item)
             stored = self._store.get_agent_profile(draft.id)
             profile = stored.profile if stored.available and stored.profile else draft
-            profiles.append(self._profile_document(profile))
-        return {"status": "ready", "profiles": profiles}
+            upgraded = self._profiles.upgrade_default_launch_template(profile)
+            if upgraded != profile:
+                saved = self._store.save_agent_profile(upgraded)
+                if not saved.available or saved.profile is None:
+                    return {
+                        "status": "unavailable",
+                        "reason": saved.reason or "agent profile could not be updated",
+                    }
+                profile = saved.profile
+            profiles_by_id[profile.id] = profile
+
+        list_profiles = getattr(self._store, "list_agent_profiles", None)
+        if callable(list_profiles):
+            stored_profiles = list_profiles()
+            if not stored_profiles.available or stored_profiles.reason:
+                return {
+                    "status": "unavailable",
+                    "reason": stored_profiles.reason or "control store unavailable",
+                }
+            for profile in stored_profiles.profiles:
+                profiles_by_id[profile.id] = profile
+        return {
+            "status": "ready",
+            "profiles": [
+                self._profile_document(profile)
+                for profile in profiles_by_id.values()
+            ],
+        }
+
+    def _router_models(self) -> dict[str, object]:
+        if self._router is None:
+            return {
+                "status": "unavailable",
+                "reason": self._router_reason or "local router configuration is unavailable",
+            }
+        try:
+            models = self._router.available_models()
+        except RouterUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)[:300]}
+        active_model = self._router.model
+        if active_model is None and len(models) == 1:
+            active_model = models[0]
+        return {
+            "status": "ready",
+            "models": list(models),
+            "active_model": active_model,
+        }
+
+    def _route(self, params: Mapping[str, object]) -> dict[str, object]:
+        required = {"repository", "prompt"}
+        if not required.issubset(params) or set(params) - required - {"model"}:
+            return {
+                "status": "blocked",
+                "reason": "repository and prompt are required",
+            }
+        repository = params["repository"]
+        prompt = params["prompt"]
+        model = params.get("model")
+        if not isinstance(repository, str):
+            return {"status": "blocked", "reason": "repository must be a path"}
+        if not isinstance(prompt, str):
+            return {"status": "blocked", "reason": "prompt must be a string"}
+        if model is not None and (
+            not isinstance(model, str) or not model.strip() or len(model) > 200
+        ):
+            return {"status": "blocked", "reason": "model must contain at most 200 characters"}
+        try:
+            repository_path = Path(repository).expanduser().resolve()
+            if not repository_path.is_dir():
+                return {"status": "blocked", "reason": "repository must be an existing directory"}
+            if self._router is None:
+                return {
+                    "status": "unavailable",
+                    "reason": self._router_reason or "local router configuration is unavailable",
+                }
+            profiles = self._profiles_document()
+            if profiles.get("status") != "ready":
+                return {
+                    "status": "unavailable",
+                    "reason": str(profiles.get("reason") or "profile discovery is unavailable"),
+                }
+            profile_documents = profiles.get("profiles")
+            if not isinstance(profile_documents, list):
+                return {"status": "unavailable", "reason": "profile discovery returned invalid data"}
+            candidates = tuple(
+                RouterCandidate(
+                    id=str(profile["id"]),
+                    name=str(profile["name"]),
+                    readiness="connected",
+                )
+                for profile in profile_documents
+                if self._is_runnable_connected_profile(profile)
+            )
+            decision = self._router.route(
+                prompt,
+                repository=repository_path,
+                candidates=candidates,
+                model=model.strip() if isinstance(model, str) else None,
+            )
+            selected = next(
+                (
+                    profile
+                    for profile in profile_documents
+                    if isinstance(profile, Mapping)
+                    and profile.get("id") == decision.recommended_profile_id
+                ),
+                None,
+            )
+            if selected is None:
+                return {
+                    "status": "unavailable",
+                    "reason": "router selected an unknown profile",
+                }
+            if selected.get("readiness") != "connected":
+                return {
+                    "status": "unavailable",
+                    "reason": "router selected an ineligible profile",
+                }
+            return {
+                "status": "ready",
+                "decision": decision.to_document(),
+                "profile": selected,
+            }
+        except RouterUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)[:300]}
+        except (OSError, ValueError, TypeError):
+            return {"status": "blocked", "reason": "router request could not be prepared"}
+
+    @staticmethod
+    def _is_runnable_connected_profile(profile: object) -> bool:
+        if not isinstance(profile, Mapping):
+            return False
+        if profile.get("readiness") != "connected":
+            return False
+        executable = profile.get("executable")
+        if not isinstance(executable, str):
+            return False
+        path = Path(executable).expanduser()
+        return path.is_absolute() and path.is_file() and os.access(path, os.X_OK)
 
     def _profile_probe(self, params: Mapping[str, object]) -> dict[str, object]:
         if set(params) != {"profile_id"}:
@@ -245,6 +432,208 @@ class StdioAdapter:
             return {"status": "blocked", "reason": str(error)}
         return self._save_profile_result(connected)
 
+    def _profile_custom(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"path", "launch_args"}:
+            return {
+                "status": "blocked",
+                "reason": "path and launch_args are required",
+            }
+        raw_path = params["path"]
+        raw_launch_args = params["launch_args"]
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return {"status": "blocked", "reason": "path must be a string"}
+        if not isinstance(raw_launch_args, list) or any(
+            not isinstance(argument, str) for argument in raw_launch_args
+        ):
+            return {
+                "status": "blocked",
+                "reason": "launch_args must be a string list",
+            }
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            return {"status": "blocked", "reason": "path must be absolute"}
+        try:
+            profile = self._profiles.custom(
+                path,
+                launch_args=tuple(raw_launch_args),
+            )
+        except (OSError, ValueError) as error:
+            return {"status": "blocked", "reason": str(error)}
+        return self._save_profile_result(profile)
+
+    def _approvals_document(self) -> dict[str, object]:
+        approvals = self._store.list_pending_approvals(now=datetime.now(timezone.utc))
+        if not approvals.available or approvals.reason:
+            return {
+                "status": "unavailable",
+                "reason": approvals.reason or "control store unavailable",
+            }
+        sessions = self._store.list_managed_sessions()
+        if not sessions.available or sessions.reason:
+            return {
+                "status": "unavailable",
+                "reason": sessions.reason or "control store unavailable",
+            }
+        session_by_id = {session.id: session for session in sessions.sessions}
+        documents: list[dict[str, object]] = []
+        for request in approvals.requests:
+            session = session_by_id.get(request.session_id)
+            requesting_agent = "unknown"
+            if session is not None:
+                profile = self._store.get_agent_profile(session.profile_id)
+                if profile.available and profile.profile is not None:
+                    requesting_agent = profile.profile.display_name
+            documents.append(
+                {
+                    "id": str(request.id),
+                    "session_id": str(request.session_id),
+                    "requesting_agent": requesting_agent,
+                    "capability": request.capability.value,
+                    "scope": dict(request.scope),
+                    "justification": request.justification,
+                    "requested_at": request.requested_at.isoformat(),
+                    "expires_at": request.expires_at.isoformat(),
+                    "status": request.status.value,
+                }
+            )
+        return {"status": "ready", "approvals": documents}
+
+    def _approval_decide(self, params: Mapping[str, object]) -> dict[str, object]:
+        required = {"request_id", "decision", "reason"}
+        if set(params) != required:
+            return {
+                "status": "blocked",
+                "reason": "request_id, decision, and reason are required",
+            }
+        raw_request_id = params["request_id"]
+        decision = params["decision"]
+        reason = params["reason"]
+        if not isinstance(raw_request_id, str):
+            return {"status": "blocked", "reason": "request_id must be a UUID"}
+        if decision not in {"approve", "deny"}:
+            return {"status": "blocked", "reason": "decision must be approve or deny"}
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            return {
+                "status": "blocked",
+                "reason": "reason must contain at most 500 characters",
+            }
+        try:
+            request_id = UUID(raw_request_id)
+        except ValueError:
+            return {"status": "blocked", "reason": "request_id must be a UUID"}
+
+        loaded = self._store.get_approval_request(request_id)
+        if not loaded.available:
+            return {
+                "status": "unavailable",
+                "reason": loaded.reason or "control store unavailable",
+            }
+        request = loaded.request
+        if request is None:
+            return {"status": "blocked", "reason": "approval request not found"}
+        now = datetime.now(timezone.utc)
+        if request.status != ApprovalStatus.PENDING:
+            return {"status": "blocked", "reason": "approval request is not pending"}
+        if request.is_expired(now):
+            expired = self._store.expire_approval_request(request.id, now=now)
+            if not expired.available:
+                return {
+                    "status": "unavailable",
+                    "reason": expired.reason or "control store unavailable",
+                }
+            return {"status": "blocked", "reason": "approval request expired"}
+
+        if decision == "deny":
+            denied = self._store.deny_approval_request(request.id, reason)
+            if not denied.available:
+                return {
+                    "status": "unavailable",
+                    "reason": denied.reason or "control store unavailable",
+                }
+            if denied.reason:
+                return {"status": "blocked", "reason": denied.reason}
+            return {"status": "ready", "request_id": str(request.id), "decision": "denied"}
+
+        grant = ApprovalGrant(
+            id=uuid4(),
+            request_id=request.id,
+            session_id=request.session_id,
+            scope=dict(request.scope),
+            expires_at=request.expires_at,
+            decision_at=now,
+        )
+        try:
+            approved = self._store.approve_approval_request(grant)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        if not approved.available:
+            return {
+                "status": "unavailable",
+                "reason": approved.reason or "control store unavailable",
+            }
+        if approved.reason:
+            return {"status": "blocked", "reason": approved.reason}
+        return {"status": "ready", "request_id": str(request.id), "decision": "approved"}
+
+    def _extensions_document(self) -> dict[str, object]:
+        extensions = self._extension_listing()
+        if extensions is None:
+            return {
+                "status": "unavailable",
+                "reason": "extension registry is unavailable",
+            }
+        if not extensions.available or extensions.reason:
+            return {
+                "status": "unavailable",
+                "reason": extensions.reason or "control store unavailable",
+            }
+        return {
+            "status": "ready",
+            "extensions": [self._extension_document(extension) for extension in extensions.extensions],
+        }
+
+    def _extension_register(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"manifest_path"}:
+            return {"status": "blocked", "reason": "manifest_path is required"}
+        raw_path = params["manifest_path"]
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return {"status": "blocked", "reason": "manifest_path must be a string"}
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            return {"status": "blocked", "reason": "manifest_path must be absolute"}
+        try:
+            extension = load_extension_manifest(path)
+        except (OSError, ValueError) as error:
+            return {"status": "blocked", "reason": str(error)}
+        save_extension = getattr(self._store, "save_extension", None)
+        if not callable(save_extension):
+            return {
+                "status": "unavailable",
+                "reason": "extension registry is unavailable",
+            }
+        saved = save_extension(extension)
+        if not saved.available:
+            return {
+                "status": "unavailable",
+                "reason": saved.reason or "control store unavailable",
+            }
+        if saved.extension is None:
+            return {"status": "unavailable", "reason": "extension was not registered"}
+        return {"status": "ready", "extension": self._extension_document(saved.extension)}
+
+    @staticmethod
+    def _extension_document(extension: ExtensionManifest) -> dict[str, object]:
+        return {
+            "id": str(extension.id),
+            "name": extension.name,
+            "version": extension.version,
+            "source_path": str(extension.source_path),
+            "kind": extension.kind,
+            "content_digest": extension.content_digest,
+            "compatible_profile_kinds": list(extension.compatible_profile_kinds),
+            "status": extension.status,
+        }
+
     def _profile_for_action(
         self,
         params: Mapping[str, object],
@@ -257,6 +646,26 @@ class StdioAdapter:
         except ValueError:
             return {"status": "blocked", "reason": "profile_id must be a UUID"}
 
+        stored = self._store.get_agent_profile(profile_id)
+        if not stored.available:
+            return {
+                "status": "unavailable",
+                "reason": stored.reason or "control store unavailable",
+            }
+        if stored.profile is not None:
+            upgraded = self._profiles.upgrade_default_launch_template(
+                stored.profile
+            )
+            if upgraded != stored.profile:
+                saved = self._store.save_agent_profile(upgraded)
+                if not saved.available or saved.profile is None:
+                    return {
+                        "status": "unavailable",
+                        "reason": saved.reason or "agent profile could not be updated",
+                    }
+                return saved.profile
+            return stored.profile
+
         discovered = self._profiles.discover()
         discovered_profile = next(
             (
@@ -268,15 +677,6 @@ class StdioAdapter:
         )
         if discovered_profile is None:
             return {"status": "blocked", "reason": "profile was not discovered"}
-
-        stored = self._store.get_agent_profile(profile_id)
-        if not stored.available:
-            return {
-                "status": "unavailable",
-                "reason": stored.reason or "control store unavailable",
-            }
-        if stored.profile is not None:
-            return stored.profile
         return self._profiles.draft(discovered_profile)
 
     def _save_profile_result(self, profile: AgentCliProfile) -> dict[str, object]:
@@ -340,7 +740,7 @@ class StdioAdapter:
 
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
-        if set(params) != required:
+        if not required.issubset(params) or set(params) - required - {"router_decision"}:
             return {
                 "status": "blocked",
                 "reason": "profile_id, repository, prompt, and trusted_host_confirmation are required",
@@ -349,6 +749,9 @@ class StdioAdapter:
         repository = params["repository"]
         prompt = params["prompt"]
         confirmation = params["trusted_host_confirmation"]
+        raw_router_decision = params.get("router_decision")
+        if raw_router_decision is not None and not isinstance(raw_router_decision, Mapping):
+            return {"status": "blocked", "reason": "router_decision must be an object"}
         if not isinstance(raw_profile_id, str):
             return {"status": "blocked", "reason": "profile_id must be a UUID"}
         if not isinstance(repository, str):
@@ -374,6 +777,11 @@ class StdioAdapter:
                     requirements=TaskRequirements(
                         network=NetworkAccess.HOST_DEFAULT,
                         agent_cli=True,
+                    ),
+                    router_decision=(
+                        dict(raw_router_decision)
+                        if isinstance(raw_router_decision, Mapping)
+                        else None
                     ),
                 ),
                 trusted_host_confirmation=confirmation,
@@ -467,10 +875,20 @@ class StdioAdapter:
 
         sessions = self._store.list_managed_sessions()
         approvals = self._store.list_pending_approvals(now=datetime.now(timezone.utc))
-        if not sessions.available or not approvals.available:
+        extensions = self._extension_listing()
+        if (
+            not sessions.available
+            or not approvals.available
+            or (extensions is not None and not extensions.available)
+        ):
             return {
                 "status": "unavailable",
-                "reason": sessions.reason or approvals.reason or "control store unavailable",
+                "reason": (
+                    sessions.reason
+                    or approvals.reason
+                    or (extensions.reason if extensions is not None else None)
+                    or "control store unavailable"
+                ),
             }
         active_states = {
             ManagedSessionState.QUEUED,
@@ -486,6 +904,7 @@ class StdioAdapter:
             "active_sessions": active_sessions,
             "max_sessions": MAX_ACTIVE_SESSIONS,
             "pending_approvals": len(approvals.requests),
+            "extensions": len(extensions.extensions) if extensions is not None else 0,
             "host_backend": self._host_backend_document(backend),
         }
 
@@ -509,10 +928,20 @@ class StdioAdapter:
 
         sessions = self._store.list_managed_sessions()
         approvals = self._store.list_pending_approvals(now=datetime.now(timezone.utc))
-        if not sessions.available or not approvals.available:
+        extensions = self._extension_listing()
+        if (
+            not sessions.available
+            or not approvals.available
+            or (extensions is not None and not extensions.available)
+        ):
             return {
                 "status": "unavailable",
-                "reason": sessions.reason or approvals.reason or "control store unavailable",
+                "reason": (
+                    sessions.reason
+                    or approvals.reason
+                    or (extensions.reason if extensions is not None else None)
+                    or "control store unavailable"
+                ),
             }
         counts: dict[str, int] = {}
         for session in sessions.sessions:
@@ -530,11 +959,18 @@ class StdioAdapter:
             ),
             "max_sessions": MAX_ACTIVE_SESSIONS,
             "pending_approvals": len(approvals.requests),
+            "extensions": len(extensions.extensions) if extensions is not None else 0,
             "sessions": counts,
             "host_backend": self._host_backend_document(backend),
             "mcp": self._mcp_servers(),
             "tokens": {"out": None, "in": None},
         }
+
+    def _extension_listing(self) -> ExtensionListResult | None:
+        list_extensions = getattr(self._store, "list_extensions", None)
+        if not callable(list_extensions):
+            return None
+        return list_extensions()
 
     def _mcp_servers(self, home: Path | None = None) -> dict[str, object]:
         """Configured MCP servers per agent CLI, from local config files only.

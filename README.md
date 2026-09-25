@@ -28,7 +28,7 @@ docs/                 Specs, Phase 1 plan, roadmap, and integration contract
 | Apple Virtualization.framework | Executor implemented; real proof opt-in | Signed helper and Linux arm64 guest assets are environment-owned; run the doctor before execution. |
 | Shared local backend probe | Ready | `odessus virtualization doctor --json` and the TUI overview report host readiness; Hyper-V/WSL2 execution is deferred. |
 | PostgreSQL + pgvector control store | Ready | Run the local-store check below. |
-| OpenTUI operator TUI | Profiles + trusted-host sessions | Bun/OpenTUI React shell matches the three-panel local design and wires profile discovery/probe/connect, session launch/cancel, selected-session detail, and bounded output; approvals, extensions, and other execution targets remain pending. |
+| OpenTUI operator TUI | Phase 1 local operator surface | Bun/OpenTUI React shell wires profile discovery/probe/connect, explicit custom profiles, session launch/cancel, bounded output, approval decisions, and local skill/MCP manifest registration through versioned stdio; provider authentication and extension application remain unverified/adapter-gated. |
 | Firecracker | Deferred, code retained | Requires a future genuine Linux/KVM host. |
 
 ## Start local development
@@ -116,6 +116,53 @@ ODESSUS_DOCKER_INTEGRATION=1 \
 ```
 
 `docker pin` and Odessus execution never invoke `docker pull`.
+
+## Fast real-agent CLI MVP
+
+The shortest honest demo path is the trusted-host CLI runner. It launches the
+operator's already-installed agent executable (not a fake model), in a copied
+workspace, under the existing process supervisor, with bounded live output and
+evidence. Trusted-host is **not isolation**: the child inherits the user's
+normal host/network permissions and provider login.
+
+Discover the local profiles and their non-interactive launch templates:
+
+```bash
+uv run odessus agent discover --json
+```
+
+Run one real locally authenticated CLI; the acknowledgement is intentionally
+required:
+
+```bash
+uv run odessus agent run \
+  --agent codex \
+  --repository "$PWD" \
+  --prompt "Summarize the current MVP blockers in this repository." \
+  --confirm-trusted-host
+```
+
+The same command supports `pi`, `opencode`, `claude`, `agy` (Antigravity), and
+`gemini`. For an unlisted CLI such as a local `clot` executable, provide an
+explicit tokenized headless template:
+
+```bash
+uv run odessus agent run \
+  --executable "$(command -v clot)" \
+  --launch-arg=--print \
+  --launch-arg={prompt} \
+  --repository "$PWD" \
+  --prompt "Say which workspace you are operating in." \
+  --confirm-trusted-host
+```
+
+Use `--json` for automation; child output is streamed on stderr and stdout
+contains one final JSON result. The result points to `decision.json`,
+`events.jsonl`, bounded stdout/stderr, and `result.json`.
+
+For the TUI path, run `uv run odessus tui`, open `/profiles`, probe/connect
+with `p` then `c`, return with F1, acknowledge trusted-host with F6, and submit
+the prompt.
 
 ## Run Odessus now
 

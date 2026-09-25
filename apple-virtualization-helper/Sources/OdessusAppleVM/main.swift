@@ -36,8 +36,10 @@ func runHelper() {
         defer { try? session.stop() }
 
         while !shutdownRequested, let line = try readControlLine() {
+            var requestID = "unknown"
             do {
                 let request = try ControlRequest.decode(line)
+                requestID = request.id
                 try tracker.accept(request.id)
                 switch request.op {
                 case .ready:
@@ -53,7 +55,7 @@ func runHelper() {
             } catch {
                 try writeResponse(
                     ControlResponse(
-                        id: "unknown",
+                        id: requestID,
                         status: "failed",
                         error: String(describing: error)
                     )

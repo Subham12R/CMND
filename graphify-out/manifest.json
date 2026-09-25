@@ -1,0 +1,607 @@
+{
+  ".mcp.json": {
+    "mtime": 1789532640.4056733,
+    "ast_hash": "b8618e1e08b23afa41613d1592278204",
+    "semantic_hash": "b8618e1e08b23afa41613d1592278204"
+  },
+  "apple-virtualization-helper/Package.swift": {
+    "mtime": 1789532640.4060104,
+    "ast_hash": "6a1139cbfa03eff6b7a3707bb8827030",
+    "semantic_hash": "6a1139cbfa03eff6b7a3707bb8827030"
+  },
+  "apple-virtualization-helper/Sources/OdessusAppleVM/VirtualMachineSession.swift": {
+    "mtime": 1789532640.4062634,
+    "ast_hash": "9cba802250c407126b4b6477499440d3",
+    "semantic_hash": "9cba802250c407126b4b6477499440d3"
+  },
+  "apple-virtualization-helper/Sources/OdessusAppleVM/main.swift": {
+    "mtime": 1789532640.4063292,
+    "ast_hash": "bbcb5ce7c10c229c2edf0f2eb3fdef78",
+    "semantic_hash": "bbcb5ce7c10c229c2edf0f2eb3fdef78"
+  },
+  "apple-virtualization-helper/Sources/OdessusAppleVMCore/ControlProtocol.swift": {
+    "mtime": 1789532640.4064376,
+    "ast_hash": "130c598c79cbbe08dfd554239ddcb8e6",
+    "semantic_hash": "130c598c79cbbe08dfd554239ddcb8e6"
+  },
+  "apple-virtualization-helper/Sources/OdessusAppleVMCore/HelperConfiguration.swift": {
+    "mtime": 1789532640.4065764,
+    "ast_hash": "86d07505a2de86d8ac4dcd0df1d4de4b",
+    "semantic_hash": "86d07505a2de86d8ac4dcd0df1d4de4b"
+  },
+  "apple-virtualization-helper/Tests/OdessusAppleVMTests/ControlProtocolTests.swift": {
+    "mtime": 1789532640.4067235,
+    "ast_hash": "1bef28c378abeea7b5701a2071d502df",
+    "semantic_hash": "1bef28c378abeea7b5701a2071d502df"
+  },
+  "apple-virtualization-helper/Tests/OdessusAppleVMTests/HelperConfigurationTests.swift": {
+    "mtime": 1789532640.4067905,
+    "ast_hash": "f534068751fa1e0dac9df25b7eec9100",
+    "semantic_hash": "f534068751fa1e0dac9df25b7eec9100"
+  },
+  "egress-proxy/go.mod": {
+    "mtime": 1789535431.4094849,
+    "ast_hash": "b1ae73f9c893f4f8cf677954eae14fc2",
+    "semantic_hash": "b1ae73f9c893f4f8cf677954eae14fc2"
+  },
+  "egress-proxy/main.go": {
+    "mtime": 1789535601.4125211,
+    "ast_hash": "6655b4f4a4306dc71c4db679668230a6",
+    "semantic_hash": "6655b4f4a4306dc71c4db679668230a6"
+  },
+  "egress-proxy/main_test.go": {
+    "mtime": 1789536437.7926118,
+    "ast_hash": "e101d7f9d4c76a108342e4c9dda813e0",
+    "semantic_hash": "e101d7f9d4c76a108342e4c9dda813e0"
+  },
+  "guest-agent/command.go": {
+    "mtime": 1789532640.4085338,
+    "ast_hash": "4ed055aac95cd727fb7a8e03536cfb8e",
+    "semantic_hash": "4ed055aac95cd727fb7a8e03536cfb8e"
+  },
+  "guest-agent/go.mod": {
+    "mtime": 1789532640.4086206,
+    "ast_hash": "16374d8799ace59ae78093c89a03a3d4",
+    "semantic_hash": "16374d8799ace59ae78093c89a03a3d4"
+  },
+  "guest-agent/main.go": {
+    "mtime": 1789532640.4086835,
+    "ast_hash": "bcdff35d5246ece8e60dd1099fd0a909",
+    "semantic_hash": "bcdff35d5246ece8e60dd1099fd0a909"
+  },
+  "guest-agent/protocol.go": {
+    "mtime": 1789532640.4087486,
+    "ast_hash": "4b41c77b31b603064fb83a7bd3b6dded",
+    "semantic_hash": "4b41c77b31b603064fb83a7bd3b6dded"
+  },
+  "guest-agent/protocol_test.go": {
+    "mtime": 1789532640.4088154,
+    "ast_hash": "0b55137c257328d8b363c90b9f2ea994",
+    "semantic_hash": "0b55137c257328d8b363c90b9f2ea994"
+  },
+  "guest-agent/vsock_linux.go": {
+    "mtime": 1789532640.4088764,
+    "ast_hash": "b1eb0866e4bd01c1922380438bdde318",
+    "semantic_hash": "b1eb0866e4bd01c1922380438bdde318"
+  },
+  "guest-agent/vsock_other.go": {
+    "mtime": 1789532640.408942,
+    "ast_hash": "dd70e77318461a203aeaa78dd4be3180",
+    "semantic_hash": "dd70e77318461a203aeaa78dd4be3180"
+  },
+  "pyproject.toml": {
+    "mtime": 1789532640.4090414,
+    "ast_hash": "ab83d5ef00172404003f690178e3bc55",
+    "semantic_hash": "ab83d5ef00172404003f690178e3bc55"
+  },
+  "scripts/build-apple-guest-agent.sh": {
+    "mtime": 1789532640.4091215,
+    "ast_hash": "7ae7f11d0765c8c9d6541074dcad4559",
+    "semantic_hash": "7ae7f11d0765c8c9d6541074dcad4559"
+  },
+  "scripts/build-apple-virtualization-helper.sh": {
+    "mtime": 1789532640.4091778,
+    "ast_hash": "ca4c07eb95eab5fc4e8978cada9dbf10",
+    "semantic_hash": "ca4c07eb95eab5fc4e8978cada9dbf10"
+  },
+  "scripts/build-docker-egress-proxy.sh": {
+    "mtime": 1789535615.1515017,
+    "ast_hash": "63658bbbd4114e7725889f746336f8b0",
+    "semantic_hash": "63658bbbd4114e7725889f746336f8b0"
+  },
+  "scripts/verify-apple-virtualization-helper.sh": {
+    "mtime": 1789532640.4092417,
+    "ast_hash": "4b937abbbacff7169f0448ca0817ce01",
+    "semantic_hash": "4b937abbbacff7169f0448ca0817ce01"
+  },
+  "server/cmd/api/main.go": {
+    "mtime": 1786689230.7701924,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "server/go.mod": {
+    "mtime": 1786688294.4328506,
+    "ast_hash": "70d1c1cfdffaa60c6ff393ec3e473814",
+    "semantic_hash": "70d1c1cfdffaa60c6ff393ec3e473814"
+  },
+  "server/odessus/__init__.py": {
+    "mtime": 1787599190.044275,
+    "ast_hash": "807435209cb60b5d174ef6b229ad3663",
+    "semantic_hash": "807435209cb60b5d174ef6b229ad3663"
+  },
+  "server/odessus/__main__.py": {
+    "mtime": 1786693284.5482554,
+    "ast_hash": "a487cef636c91e26e5770368d1d86f7b",
+    "semantic_hash": "a487cef636c91e26e5770368d1d86f7b"
+  },
+  "server/odessus/agent_schema.py": {
+    "mtime": 1789532640.4093423,
+    "ast_hash": "b05a5056de3b73239cbd0861801a396d",
+    "semantic_hash": "b05a5056de3b73239cbd0861801a396d"
+  },
+  "server/odessus/apple_virtualization.py": {
+    "mtime": 1789532640.4094787,
+    "ast_hash": "3c95a14e9173055d4faa63af2dc1fc94",
+    "semantic_hash": "3c95a14e9173055d4faa63af2dc1fc94"
+  },
+  "server/odessus/apple_virtualization_executor.py": {
+    "mtime": 1789532640.4095557,
+    "ast_hash": "61cdeaf76d9d8312fa31e366143fbdd3",
+    "semantic_hash": "61cdeaf76d9d8312fa31e366143fbdd3"
+  },
+  "server/odessus/cli.py": {
+    "mtime": 1789536529.772224,
+    "ast_hash": "9845cba5d28dea1bbfecd9a1637de260",
+    "semantic_hash": "9845cba5d28dea1bbfecd9a1637de260"
+  },
+  "server/odessus/container_runtime.py": {
+    "mtime": 1789532640.4097295,
+    "ast_hash": "d8267bc4ce3c898e5d31f244bc60de5b",
+    "semantic_hash": "d8267bc4ce3c898e5d31f244bc60de5b"
+  },
+  "server/odessus/control_plane.py": {
+    "mtime": 1789532640.4098008,
+    "ast_hash": "9c1439e98ed0f90a3432e0ed80cd7f31",
+    "semantic_hash": "9c1439e98ed0f90a3432e0ed80cd7f31"
+  },
+  "server/odessus/control_store.py": {
+    "mtime": 1789532640.4099047,
+    "ast_hash": "8f1a0cbb4f4c3afe8435185e59d3ce6e",
+    "semantic_hash": "8f1a0cbb4f4c3afe8435185e59d3ce6e"
+  },
+  "server/odessus/docker_executor.py": {
+    "mtime": 1789536482.3640487,
+    "ast_hash": "1bedda55d8f782cbf71f3ef4c5b6bc14",
+    "semantic_hash": "1bedda55d8f782cbf71f3ef4c5b6bc14"
+  },
+  "server/odessus/egress_policy.py": {
+    "mtime": 1789536120.6187987,
+    "ast_hash": "9ce83d332eb57058b60b6e5f8760f3ca",
+    "semantic_hash": "9ce83d332eb57058b60b6e5f8760f3ca"
+  },
+  "server/odessus/evidence.py": {
+    "mtime": 1787602996.610392,
+    "ast_hash": "fa7fe87c8dc3cef37feed9110bd359af",
+    "semantic_hash": "fa7fe87c8dc3cef37feed9110bd359af"
+  },
+  "server/odessus/firecracker_api.py": {
+    "mtime": 1786693452.535203,
+    "ast_hash": "4c10bb982071016167678e50599659a5",
+    "semantic_hash": "4c10bb982071016167678e50599659a5"
+  },
+  "server/odessus/firecracker_executor.py": {
+    "mtime": 1786693733.9971552,
+    "ast_hash": "9e5b4ddab3866d069aba4d61f37552f0",
+    "semantic_hash": "9e5b4ddab3866d069aba4d61f37552f0"
+  },
+  "server/odessus/host_capabilities.py": {
+    "mtime": 1789532640.4101062,
+    "ast_hash": "af90fd04f373dfc1f9c2683b78960ff9",
+    "semantic_hash": "af90fd04f373dfc1f9c2683b78960ff9"
+  },
+  "server/odessus/host_process.py": {
+    "mtime": 1789532640.4101906,
+    "ast_hash": "f83eaa7aea835dcd107dee914ec8fb8a",
+    "semantic_hash": "f83eaa7aea835dcd107dee914ec8fb8a"
+  },
+  "server/odessus/images.py": {
+    "mtime": 1789532640.4103212,
+    "ast_hash": "268e9f25f1869bc107af502e5ce2648f",
+    "semantic_hash": "268e9f25f1869bc107af502e5ce2648f"
+  },
+  "server/odessus/local_backends.py": {
+    "mtime": 1789532640.41044,
+    "ast_hash": "df693183536e40f122e06003fffa2e20",
+    "semantic_hash": "df693183536e40f122e06003fffa2e20"
+  },
+  "server/odessus/microvm.py": {
+    "mtime": 1787599513.6539633,
+    "ast_hash": "57435f896b296f6fc4199ef038da86d8",
+    "semantic_hash": "57435f896b296f6fc4199ef038da86d8"
+  },
+  "server/odessus/models.py": {
+    "mtime": 1789532640.4105458,
+    "ast_hash": "1851c86a42b5018d14bc4b61d2e90d85",
+    "semantic_hash": "1851c86a42b5018d14bc4b61d2e90d85"
+  },
+  "server/odessus/policy.py": {
+    "mtime": 1789532640.410634,
+    "ast_hash": "170834410148fc444c98f7e0262640ed",
+    "semantic_hash": "170834410148fc444c98f7e0262640ed"
+  },
+  "server/odessus/profile.py": {
+    "mtime": 1786691231.528247,
+    "ast_hash": "6306ac0aac7729f9c3c468637f151c43",
+    "semantic_hash": "6306ac0aac7729f9c3c468637f151c43"
+  },
+  "server/odessus/profiles.py": {
+    "mtime": 1789532640.4107583,
+    "ast_hash": "250529364d5d8955e95508e998ee1492",
+    "semantic_hash": "250529364d5d8955e95508e998ee1492"
+  },
+  "server/odessus/secrets.py": {
+    "mtime": 1787602996.6105971,
+    "ast_hash": "8bdb70eb33c329aa263b1b4ef983185c",
+    "semantic_hash": "8bdb70eb33c329aa263b1b4ef983185c"
+  },
+  "server/odessus/session.py": {
+    "mtime": 1789532640.4109,
+    "ast_hash": "dac2773297b0bc8ab62c3abc3ab9841b",
+    "semantic_hash": "dac2773297b0bc8ab62c3abc3ab9841b"
+  },
+  "server/odessus/stdio.py": {
+    "mtime": 1789532640.4109876,
+    "ast_hash": "84b47f5e229ccd653fa354c891d751e5",
+    "semantic_hash": "84b47f5e229ccd653fa354c891d751e5"
+  },
+  "server/odessus/tasks.py": {
+    "mtime": 1787599190.044943,
+    "ast_hash": "3e6aba95eb118a00b7fc12ef50ab14b5",
+    "semantic_hash": "3e6aba95eb118a00b7fc12ef50ab14b5"
+  },
+  "server/odessus/trusted_host_executor.py": {
+    "mtime": 1789532640.4110491,
+    "ast_hash": "8c59227405cccc78fedde6f88e86e9cf",
+    "semantic_hash": "8c59227405cccc78fedde6f88e86e9cf"
+  },
+  "server/odessus/wasmtime_executor.py": {
+    "mtime": 1787599190.0457978,
+    "ast_hash": "8cd895ea4a3f30c0819a98a626bcfcb6",
+    "semantic_hash": "8cd895ea4a3f30c0819a98a626bcfcb6"
+  },
+  "server/odessus/workspace.py": {
+    "mtime": 1786691451.3628569,
+    "ast_hash": "7baafbde9f26795e17d590567382812c",
+    "semantic_hash": "7baafbde9f26795e17d590567382812c"
+  },
+  "tests/fixtures/demo_repo/package.json": {
+    "mtime": 1787599190.046032,
+    "ast_hash": "7e67ac0811533bc57326405aa3ccbc27",
+    "semantic_hash": "7e67ac0811533bc57326405aa3ccbc27"
+  },
+  "tests/fixtures/demo_repo/src/app.js": {
+    "mtime": 1787599190.0461617,
+    "ast_hash": "7f2cd373da98e4122a8fe526b54eab37",
+    "semantic_hash": "7f2cd373da98e4122a8fe526b54eab37"
+  },
+  "tests/fixtures/demo_repo/src/app.py": {
+    "mtime": 1787599190.0462456,
+    "ast_hash": "f9e49e79c374ed77e3209db01b18efc7",
+    "semantic_hash": "f9e49e79c374ed77e3209db01b18efc7"
+  },
+  "tests/fixtures/tasks/agent_cli.json": {
+    "mtime": 1787599190.0463643,
+    "ast_hash": "7346390912fa404ea84588088d23ba5b",
+    "semantic_hash": "7346390912fa404ea84588088d23ba5b"
+  },
+  "tests/fixtures/tasks/native_test.json": {
+    "mtime": 1787599190.0464487,
+    "ast_hash": "b2746e2883526da29166bb5a06273ee4",
+    "semantic_hash": "b2746e2883526da29166bb5a06273ee4"
+  },
+  "tests/fixtures/tasks/read_only.json": {
+    "mtime": 1787599190.0465305,
+    "ast_hash": "e359c5b8603fbde2ca5858de83871c7f",
+    "semantic_hash": "e359c5b8603fbde2ca5858de83871c7f"
+  },
+  "tests/fixtures/tasks/unknown_key.json": {
+    "mtime": 1787599190.0466065,
+    "ast_hash": "1f5a5c49e15e6d516a543d92e26de04a",
+    "semantic_hash": "1f5a5c49e15e6d516a543d92e26de04a"
+  },
+  "tests/integration/test_apple_virtualization_integration.py": {
+    "mtime": 1789532640.4112403,
+    "ast_hash": "19b3016c80f6ecf2007d8fc6ad0b5ef9",
+    "semantic_hash": "19b3016c80f6ecf2007d8fc6ad0b5ef9"
+  },
+  "tests/integration/test_docker_integration.py": {
+    "mtime": 1789536729.493661,
+    "ast_hash": "1a961cd75888b0122d9f176c47e982db",
+    "semantic_hash": "1a961cd75888b0122d9f176c47e982db"
+  },
+  "tests/integration/test_firecracker_integration.py": {
+    "mtime": 1789532640.4113734,
+    "ast_hash": "ca1dd71ce08ae13546cbc89fef06e3fe",
+    "semantic_hash": "ca1dd71ce08ae13546cbc89fef06e3fe"
+  },
+  "tests/unit/test_apple_virtualization.py": {
+    "mtime": 1789532640.41151,
+    "ast_hash": "1770b273d1c495cf9c9b4624eae226cd",
+    "semantic_hash": "1770b273d1c495cf9c9b4624eae226cd"
+  },
+  "tests/unit/test_apple_virtualization_executor.py": {
+    "mtime": 1789532640.4115906,
+    "ast_hash": "022485f7a197b4af49478f5fc7ea9f2b",
+    "semantic_hash": "022485f7a197b4af49478f5fc7ea9f2b"
+  },
+  "tests/unit/test_cli.py": {
+    "mtime": 1789535806.9926605,
+    "ast_hash": "41bb45bc1a30d38f411dee51484afdb2",
+    "semantic_hash": "41bb45bc1a30d38f411dee51484afdb2"
+  },
+  "tests/unit/test_container_runtime.py": {
+    "mtime": 1789532640.4117382,
+    "ast_hash": "67365ab66c06809d787587146ca370c1",
+    "semantic_hash": "67365ab66c06809d787587146ca370c1"
+  },
+  "tests/unit/test_control_plane.py": {
+    "mtime": 1789532640.411807,
+    "ast_hash": "f76c83adc25ff244d0f4a9315e993f68",
+    "semantic_hash": "f76c83adc25ff244d0f4a9315e993f68"
+  },
+  "tests/unit/test_control_store.py": {
+    "mtime": 1789532640.4118729,
+    "ast_hash": "9fc2768230d7fb166c843e4a7b39816a",
+    "semantic_hash": "9fc2768230d7fb166c843e4a7b39816a"
+  },
+  "tests/unit/test_docker_executor.py": {
+    "mtime": 1789536846.309423,
+    "ast_hash": "e0018273eab8fc569ff2cb343e2a1bf9",
+    "semantic_hash": "e0018273eab8fc569ff2cb343e2a1bf9"
+  },
+  "tests/unit/test_egress_policy.py": {
+    "mtime": 1789535137.2848184,
+    "ast_hash": "cdc2edd59e40baa95c40108c999717f6",
+    "semantic_hash": "cdc2edd59e40baa95c40108c999717f6"
+  },
+  "tests/unit/test_evidence.py": {
+    "mtime": 1789532640.4120111,
+    "ast_hash": "44bc7f109b1e01dc14ce94950f038815",
+    "semantic_hash": "44bc7f109b1e01dc14ce94950f038815"
+  },
+  "tests/unit/test_firecracker_api.py": {
+    "mtime": 1789532640.4121146,
+    "ast_hash": "18fde85318d4f78f8c6861b72d6da309",
+    "semantic_hash": "18fde85318d4f78f8c6861b72d6da309"
+  },
+  "tests/unit/test_firecracker_executor.py": {
+    "mtime": 1789532640.4121754,
+    "ast_hash": "dc61c99b1bb86173e866e578a9e3b18a",
+    "semantic_hash": "dc61c99b1bb86173e866e578a9e3b18a"
+  },
+  "tests/unit/test_host_capabilities.py": {
+    "mtime": 1789532640.412294,
+    "ast_hash": "ff31d85471ecdce8c665034affcf6531",
+    "semantic_hash": "ff31d85471ecdce8c665034affcf6531"
+  },
+  "tests/unit/test_host_process.py": {
+    "mtime": 1789532640.41241,
+    "ast_hash": "914c7f1bcfaea9ca2d1bb2ab7d2ac4a7",
+    "semantic_hash": "914c7f1bcfaea9ca2d1bb2ab7d2ac4a7"
+  },
+  "tests/unit/test_images.py": {
+    "mtime": 1789532640.4124594,
+    "ast_hash": "f50b4641ea7badaf588eb8bcacf5f97b",
+    "semantic_hash": "f50b4641ea7badaf588eb8bcacf5f97b"
+  },
+  "tests/unit/test_local_backends.py": {
+    "mtime": 1789532640.4125063,
+    "ast_hash": "e705a4f80aabb45fbd89921f8af60835",
+    "semantic_hash": "e705a4f80aabb45fbd89921f8af60835"
+  },
+  "tests/unit/test_microvm.py": {
+    "mtime": 1789532640.4125597,
+    "ast_hash": "3d916d6004ec2077016fed1675b4ecf6",
+    "semantic_hash": "3d916d6004ec2077016fed1675b4ecf6"
+  },
+  "tests/unit/test_models.py": {
+    "mtime": 1789532640.4126217,
+    "ast_hash": "c53ce0562afe4aacf2430178db21590d",
+    "semantic_hash": "c53ce0562afe4aacf2430178db21590d"
+  },
+  "tests/unit/test_policy.py": {
+    "mtime": 1789532640.4127386,
+    "ast_hash": "5adba3210eb52b5431aace23b4f8eba2",
+    "semantic_hash": "5adba3210eb52b5431aace23b4f8eba2"
+  },
+  "tests/unit/test_profile.py": {
+    "mtime": 1789532640.4127831,
+    "ast_hash": "76ca36b5c27506a1668d0650b412cbf2",
+    "semantic_hash": "76ca36b5c27506a1668d0650b412cbf2"
+  },
+  "tests/unit/test_profiles.py": {
+    "mtime": 1789532640.412828,
+    "ast_hash": "d1b6a3b99ac916d3f59ab98b58d56488",
+    "semantic_hash": "d1b6a3b99ac916d3f59ab98b58d56488"
+  },
+  "tests/unit/test_secrets.py": {
+    "mtime": 1789532640.4128704,
+    "ast_hash": "ccb9f2366711de0e5a7bdfe113e7d785",
+    "semantic_hash": "ccb9f2366711de0e5a7bdfe113e7d785"
+  },
+  "tests/unit/test_session.py": {
+    "mtime": 1789532640.4129279,
+    "ast_hash": "c84eb53b13c4d6e5a7d5d1e63df00b8a",
+    "semantic_hash": "c84eb53b13c4d6e5a7d5d1e63df00b8a"
+  },
+  "tests/unit/test_stdio.py": {
+    "mtime": 1789532640.413016,
+    "ast_hash": "25142fa6f7522e42b5fe0b6f2ead9a78",
+    "semantic_hash": "25142fa6f7522e42b5fe0b6f2ead9a78"
+  },
+  "tests/unit/test_tasks.py": {
+    "mtime": 1789532640.4130735,
+    "ast_hash": "8956f7421b7d02c246398270a66eb282",
+    "semantic_hash": "8956f7421b7d02c246398270a66eb282"
+  },
+  "tests/unit/test_trusted_host_executor.py": {
+    "mtime": 1789532640.4131277,
+    "ast_hash": "5a737ce66aab9d4b8bd528d7058d1406",
+    "semantic_hash": "5a737ce66aab9d4b8bd528d7058d1406"
+  },
+  "tests/unit/test_wasmtime.py": {
+    "mtime": 1789532640.413175,
+    "ast_hash": "37f41e62a0aa8508e3b09c58e2598400",
+    "semantic_hash": "37f41e62a0aa8508e3b09c58e2598400"
+  },
+  "tests/unit/test_wasmtime_executor.py": {
+    "mtime": 1789532640.413294,
+    "ast_hash": "e046c8538299808c1ddf98ed9b49291c",
+    "semantic_hash": "e046c8538299808c1ddf98ed9b49291c"
+  },
+  "tests/unit/test_workspace.py": {
+    "mtime": 1789532640.4133441,
+    "ast_hash": "47da27e3c4e293d9797417618cf7322f",
+    "semantic_hash": "47da27e3c4e293d9797417618cf7322f"
+  },
+  "tui/package.json": {
+    "mtime": 1789532640.4135292,
+    "ast_hash": "e1cf8553131eb07e1bf9ad18a7589e41",
+    "semantic_hash": "e1cf8553131eb07e1bf9ad18a7589e41"
+  },
+  "tui/src/app.test.tsx": {
+    "mtime": 1789532640.413614,
+    "ast_hash": "264e89db6356afc9aa2d25eb151739f3",
+    "semantic_hash": "264e89db6356afc9aa2d25eb151739f3"
+  },
+  "tui/src/app.tsx": {
+    "mtime": 1789532640.4137015,
+    "ast_hash": "36ba78c5db214f6e1c1e5e6f7d3ea26d",
+    "semantic_hash": "36ba78c5db214f6e1c1e5e6f7d3ea26d"
+  },
+  "tui/src/control-plane.test.ts": {
+    "mtime": 1789532640.4138288,
+    "ast_hash": "3848f6561197a218f9ec23e9835657ca",
+    "semantic_hash": "3848f6561197a218f9ec23e9835657ca"
+  },
+  "tui/src/control-plane.ts": {
+    "mtime": 1789532640.4138944,
+    "ast_hash": "997e0007051fff7382ddc14d77825304",
+    "semantic_hash": "997e0007051fff7382ddc14d77825304"
+  },
+  "tui/src/index.tsx": {
+    "mtime": 1789532640.41395,
+    "ast_hash": "0748b99833e05ce04df96988bbb7b9a5",
+    "semantic_hash": "0748b99833e05ce04df96988bbb7b9a5"
+  },
+  "tui/tsconfig.json": {
+    "mtime": 1789532640.4140146,
+    "ast_hash": "47032bda80b9a4555c23fb22f4961ada",
+    "semantic_hash": "47032bda80b9a4555c23fb22f4961ada"
+  },
+  "CONTEXT.md": {
+    "mtime": 1789532640.4057522,
+    "ast_hash": "3f4d1d1fdd3c0025eefe5ef0b98d3ed5",
+    "semantic_hash": "3f4d1d1fdd3c0025eefe5ef0b98d3ed5"
+  },
+  "README.md": {
+    "mtime": 1789535914.6231759,
+    "ast_hash": "fa4420548a8202ccabec09bd1c73e0b3",
+    "semantic_hash": "fa4420548a8202ccabec09bd1c73e0b3"
+  },
+  "docs/agents.md": {
+    "mtime": 1787602996.609562,
+    "ast_hash": "a4ef848bfc7be1ddc120cfcc61597ea8",
+    "semantic_hash": "a4ef848bfc7be1ddc120cfcc61597ea8"
+  },
+  "docs/apple-virtualization-assets.md": {
+    "mtime": 1789532640.4068577,
+    "ast_hash": "3b3b9efab74704e54fa22830197e1dab",
+    "semantic_hash": "3b3b9efab74704e54fa22830197e1dab"
+  },
+  "docs/phase-1-operator-guide.md": {
+    "mtime": 1789532640.4069908,
+    "ast_hash": "772d53a1144f13d81273a8fbbbacc789",
+    "semantic_hash": "772d53a1144f13d81273a8fbbbacc789"
+  },
+  "docs/research/2026-09-02-local-sandbox-backends.md": {
+    "mtime": 1789532640.4070952,
+    "ast_hash": "4dbbbf795b1f48a93926c3121a64cd43",
+    "semantic_hash": "4dbbbf795b1f48a93926c3121a64cd43"
+  },
+  "docs/superpowers/PICKUP.md": {
+    "mtime": 1789542524.9040082,
+    "ast_hash": "258462d106aa8e979fe77a60cd0ac2c9",
+    "semantic_hash": "258462d106aa8e979fe77a60cd0ac2c9"
+  },
+  "docs/superpowers/phases/2026-08-27-phase-1-trusted-host-tui-mvp.md": {
+    "mtime": 1789532640.407278,
+    "ast_hash": "eb5b02f9df90260d61c030aac7e4ba6a",
+    "semantic_hash": "eb5b02f9df90260d61c030aac7e4ba6a"
+  },
+  "docs/superpowers/plans/2026-08-24-odessus-policy-microvm-agentic.md": {
+    "mtime": 1789532640.4074447,
+    "ast_hash": "b5243ef91779ea65b6bdebbacffe1b90",
+    "semantic_hash": "b5243ef91779ea65b6bdebbacffe1b90"
+  },
+  "docs/superpowers/plans/2026-09-02-local-apple-virtualization-executor-plan.md": {
+    "mtime": 1789532640.4075506,
+    "ast_hash": "59a027ee8630717b50c02742342fa387",
+    "semantic_hash": "59a027ee8630717b50c02742342fa387"
+  },
+  "docs/superpowers/plans/2026-09-02-local-only-sandbox-backends-plan.md": {
+    "mtime": 1789532640.4076986,
+    "ast_hash": "74f7a90bd08f70b9f63dc0491ea7ae8f",
+    "semantic_hash": "74f7a90bd08f70b9f63dc0491ea7ae8f"
+  },
+  "docs/superpowers/plans/2026-09-16-local-docker-allowlisted-egress-plan.md": {
+    "mtime": 1789536643.6346695,
+    "ast_hash": "c32156729275e60b54e110b5817f63c5",
+    "semantic_hash": "c32156729275e60b54e110b5817f63c5"
+  },
+  "docs/superpowers/roadmap.md": {
+    "mtime": 1789536140.5538294,
+    "ast_hash": "1d412bc372ce80f5944d12e28dce56e1",
+    "semantic_hash": "1d412bc372ce80f5944d12e28dce56e1"
+  },
+  "docs/superpowers/specs/2026-08-14-odessus-runtime-routing-design.md": {
+    "mtime": 1786688905.6752138,
+    "ast_hash": "74465c29a214f2aaa75d5cee46556384",
+    "semantic_hash": "74465c29a214f2aaa75d5cee46556384"
+  },
+  "docs/superpowers/specs/2026-08-24-container-tier-and-remote-firecracker-addendum.md": {
+    "mtime": 1789536170.9333405,
+    "ast_hash": "93f041a88c4bd7be32a0651eb9782881",
+    "semantic_hash": "93f041a88c4bd7be32a0651eb9782881"
+  },
+  "docs/superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md": {
+    "mtime": 1789536187.1244655,
+    "ast_hash": "026dc5f2e88dfb9a33829dbcf88432e1",
+    "semantic_hash": "026dc5f2e88dfb9a33829dbcf88432e1"
+  },
+  "docs/superpowers/specs/2026-09-02-local-apple-virtualization-executor.md": {
+    "mtime": 1789532640.4081597,
+    "ast_hash": "b595b2962431a6973f2033941a2ccbea",
+    "semantic_hash": "b595b2962431a6973f2033941a2ccbea"
+  },
+  "docs/superpowers/specs/2026-09-02-local-only-sandbox-backends.md": {
+    "mtime": 1789532640.4082868,
+    "ast_hash": "8b86778d450152301ad8536a9ef6874c",
+    "semantic_hash": "8b86778d450152301ad8536a9ef6874c"
+  },
+  "docs/superpowers/specs/2026-09-02-tui-home-mockup.md": {
+    "mtime": 1789532640.4083555,
+    "ast_hash": "1b4c0f30827a1a994679072377ab9e34",
+    "semantic_hash": "1b4c0f30827a1a994679072377ab9e34"
+  },
+  "docs/superpowers/specs/2026-09-16-local-docker-allowlisted-egress-design.md": {
+    "mtime": 1789536667.7863464,
+    "ast_hash": "87247f611553dcc8830a6da0efa73ee1",
+    "semantic_hash": "87247f611553dcc8830a6da0efa73ee1"
+  },
+  "tests/README.md": {
+    "mtime": 1789532640.4111178,
+    "ast_hash": "2094e751fc14b60e389f51b83de89b34",
+    "semantic_hash": "2094e751fc14b60e389f51b83de89b34"
+  }
+}

@@ -11,9 +11,23 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from odessus.models import AgentCliProfile, AgentProfileReadiness
 
 
-KNOWN_AGENT_EXECUTABLES = ("pi", "opencode", "codex", "claude")
+AGENT_LAUNCH_ARGV_TEMPLATES = {
+    "pi": ("--print", "{prompt}"),
+    "opencode": ("run", "{prompt}"),
+    "codex": ("exec", "{prompt}"),
+    "claude": ("--print", "{prompt}"),
+    "agy": ("--print", "{prompt}"),
+    "gemini": ("--prompt", "{prompt}"),
+}
+KNOWN_AGENT_EXECUTABLES = tuple(AGENT_LAUNCH_ARGV_TEMPLATES)
 DEFAULT_VERSION_ARGV = ("--version",)
 DEFAULT_LAUNCH_ARGV_TEMPLATE = ("{prompt}",)
+
+
+def launch_argv_template_for_name(name: str) -> tuple[str, ...]:
+    return AGENT_LAUNCH_ARGV_TEMPLATES.get(
+        name.lower(), DEFAULT_LAUNCH_ARGV_TEMPLATE
+    )
 
 
 def profile_id_for_executable(executable: Path) -> UUID:
@@ -68,9 +82,42 @@ class ProfileService:
             display_name=discovered.name,
             executable=executable,
             version_argv=DEFAULT_VERSION_ARGV,
-            launch_argv_template=DEFAULT_LAUNCH_ARGV_TEMPLATE,
+            launch_argv_template=launch_argv_template_for_name(discovered.name),
             readiness=AgentProfileReadiness.DETECTED,
         )
+
+    @staticmethod
+    def upgrade_default_launch_template(
+        profile: AgentCliProfile,
+    ) -> AgentCliProfile:
+        template = launch_argv_template_for_name(profile.display_name)
+        if (
+            profile.launch_argv_template == DEFAULT_LAUNCH_ARGV_TEMPLATE
+            and template != DEFAULT_LAUNCH_ARGV_TEMPLATE
+        ):
+            return replace(profile, launch_argv_template=template)
+        return profile
+
+    def custom(
+        self,
+        executable: Path,
+        *,
+        launch_args: tuple[str, ...],
+    ) -> AgentCliProfile:
+        """Create a profile only for an explicitly selected runnable file."""
+        resolved = self._validate_executable(executable)
+        if not launch_args:
+            raise ValueError("launch_args must not be empty")
+        if not all(isinstance(argument, str) and argument for argument in launch_args):
+            raise ValueError("launch_args must contain non-empty strings")
+        if not any("{prompt}" in argument for argument in launch_args):
+            raise ValueError("launch_args must contain the {prompt} placeholder")
+        profile = replace(
+            self.draft(DiscoveredExecutable(resolved.name, resolved)),
+            launch_argv_template=tuple(launch_args),
+        )
+        profile.validate()
+        return profile
 
     def probe(self, profile: AgentCliProfile) -> AgentCliProfile:
         profile.validate()

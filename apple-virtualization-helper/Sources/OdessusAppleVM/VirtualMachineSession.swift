@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 import OdessusAppleVMCore
 import Virtualization
@@ -78,6 +79,7 @@ private func waitForResult<Value>(
 
 final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
     private let configuration: HelperConfiguration
+    private let vmQueue = DispatchQueue(label: "com.odessus.apple-vm")
     private var virtualMachine: VZVirtualMachine?
     private var socketConnection: VZVirtioSocketConnection?
 
@@ -96,7 +98,15 @@ final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
         machineConfiguration.memorySize = UInt64(configuration.memoryMiB) * 1024 * 1024
 
         let bootLoader = VZLinuxBootLoader(kernelURL: configuration.kernelURL)
-        bootLoader.commandLine = "root=/dev/vda rw rootwait"
+        bootLoader.commandLine = "console=hvc0 tsc=reliable root=/dev/vda rootfstype=ext4 rw rootwait init=/sbin/init"
+        let initrdURL = configuration.kernelURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("initrd")
+        let hasInitrd = FileManager.default.fileExists(atPath: initrdURL.path)
+        fputs("odessus-apple-vm: initrd=\(initrdURL.path) exists=\(hasInitrd)\n", stderr)
+        if hasInitrd {
+            bootLoader.initialRamdiskURL = initrdURL
+        }
         machineConfiguration.bootLoader = bootLoader
 
         let rootfsAttachment = try VZDiskImageStorageDeviceAttachment(
@@ -116,31 +126,79 @@ final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
         machineConfiguration.directorySharingDevices = [filesystem]
         machineConfiguration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         machineConfiguration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
+        let serialPort = VZVirtioConsoleDeviceSerialPortConfiguration()
+        let consoleURL = configuration.rootfsCopyURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("vm-console.log")
+        serialPort.attachment = try VZFileSerialPortAttachment(
+            url: consoleURL,
+            append: false
+        )
+        machineConfiguration.serialPorts = [serialPort]
         machineConfiguration.networkDevices = []
+        machineConfiguration.platform = VZGenericPlatformConfiguration()
         try machineConfiguration.validate()
 
-        let machine = VZVirtualMachine(configuration: machineConfiguration)
-        machine.delegate = self
+        let machine = VZVirtualMachine(
+            configuration: machineConfiguration,
+            queue: vmQueue
+        )
+        vmQueue.sync { machine.delegate = self }
+        fputs("odessus-apple-vm: starting VM\n", stderr)
         try waitForResult(
             operation: { completion in
-                machine.start(completionHandler: completion)
+                vmQueue.async {
+                    machine.start { result in
+                        fputs("odessus-apple-vm: VM start result: \(result)\n", stderr)
+                        completion(result)
+                    }
+                }
             },
             timeout: vmStartupTimeout,
             name: "VM start"
         ) as Void
         virtualMachine = machine
 
-        guard let socketDevice = machine.socketDevices.first as? VZVirtioSocketDevice else {
-            try? stop()
-            throw VirtualMachineSessionError.missingSocketDevice
+        let socketDevice = try vmQueue.sync {
+            guard let device = machine.socketDevices.first as? VZVirtioSocketDevice else {
+                throw VirtualMachineSessionError.missingSocketDevice
+            }
+            return device
         }
-        let connection = try waitForResult(
-            operation: { completion in
-                socketDevice.connect(toPort: configuration.vsockPort, completionHandler: completion)
-            },
-            timeout: vmStartupTimeout,
-            name: "guest socket connection"
-        )
+        let vsockPort = configuration.vsockPort
+        fputs("odessus-apple-vm: connecting vsock\n", stderr)
+        let connectionDeadline = Date().addingTimeInterval(vmStartupTimeout)
+        var connection: VZVirtioSocketConnection?
+        var lastConnectionError: Error?
+        while connection == nil {
+            let remaining = connectionDeadline.timeIntervalSinceNow
+            guard remaining > 0 else {
+                throw lastConnectionError
+                    ?? VirtualMachineSessionError.operationTimedOut(
+                        "guest socket connection"
+                    )
+            }
+            do {
+                connection = try waitForResult(
+                    operation: { completion in
+                        vmQueue.async {
+                            socketDevice.connect(
+                                toPort: vsockPort,
+                                completionHandler: completion
+                            )
+                        }
+                    },
+                    timeout: min(remaining, 1),
+                    name: "guest socket connection"
+                )
+            } catch {
+                lastConnectionError = error
+                Thread.sleep(forTimeInterval: min(0.1, remaining))
+            }
+        }
+        guard let connection else {
+            throw VirtualMachineSessionError.socketClosed
+        }
         socketConnection = connection
 
         let readyRequest = ControlRequest(id: "guest-ready", op: .ready)
@@ -177,22 +235,27 @@ final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
     }
 
     func stop() throws {
-        socketConnection?.close()
+        if let connection = socketConnection {
+            vmQueue.sync { connection.close() }
+        }
         socketConnection = nil
         guard let machine = virtualMachine else {
             return
         }
-        guard machine.canStop else {
+        let canStop = vmQueue.sync { machine.canStop }
+        guard canStop else {
             virtualMachine = nil
             return
         }
         try waitForResult(
             operation: { completion in
-                machine.stop { error in
-                    if let error {
-                        completion(.failure(error))
-                    } else {
-                        completion(.success(()))
+                vmQueue.async {
+                    machine.stop { error in
+                        if let error {
+                            completion(.failure(error))
+                        } else {
+                            completion(.success(()))
+                        }
                     }
                 }
             },
@@ -202,9 +265,13 @@ final class VirtualMachineSession: NSObject, VZVirtualMachineDelegate {
         virtualMachine = nil
     }
 
-    func guestDidStop(_ virtualMachine: VZVirtualMachine) {}
+    func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+        fputs("odessus-apple-vm: guest stopped\n", stderr)
+    }
 
-    func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {}
+    func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+        fputs("odessus-apple-vm: VM stopped with error: \(error)\n", stderr)
+    }
 
     private func send(_ line: String) throws {
         guard let connection = socketConnection else {

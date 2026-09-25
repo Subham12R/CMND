@@ -8,11 +8,12 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Sequence
 
 from odessus.agent_schema import TASK_SCHEMA
+from odessus.control_plane import ControlPlane, ControlPlaneUnavailable, LaunchRequest
 from odessus.apple_virtualization import (
     APPLE_VIRTUALIZATION_ENV,
     apple_virtualization_doctor,
@@ -27,12 +28,24 @@ from odessus.host_capabilities import HostBackendReport, host_backend
 from odessus.images import DockerImageError, resolve_docker_image
 from odessus.local_backends import prepare_local_backends
 from odessus.microvm import FirecrackerConfig, doctor, doctor_host
-from odessus.models import ExecutionRequest, ExecutionTier, OperationKind
+from odessus.models import (
+    AgentCliProfile,
+    AgentProfileReadiness,
+    ExecutionRequest,
+    ExecutionTier,
+    ManagedSession,
+    ManagedSessionState,
+    NetworkAccess,
+    OperationKind,
+    OutputCursor,
+    TaskRequirements,
+)
 from odessus.policy import decide
 from odessus.profile import profile_repository
+from odessus.profiles import ProfileService
 from odessus.session import SessionOutcome, SessionRunner
 from odessus.secrets import SecretsError, load_secrets
-from odessus.stdio import serve_stdio
+from odessus.stdio import default_store, serve_stdio
 from odessus.tasks import TaskValidationError, load_task
 from odessus.wasmtime_executor import WasmtimeExecutor
 
@@ -120,6 +133,54 @@ def build_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     run_parser.add_argument("guest_argv", nargs=argparse.REMAINDER)
+
+    agent_parser = commands.add_parser(
+        "agent",
+        help="run an installed agent CLI under the trusted-host supervisor",
+    )
+    agent_commands = agent_parser.add_subparsers(
+        dest="agent_command",
+        required=True,
+    )
+    agent_discover_parser = agent_commands.add_parser(
+        "discover",
+        help="discover known agent CLIs and one optional custom executable",
+    )
+    agent_discover_parser.add_argument("--custom-executable", type=Path)
+    agent_discover_parser.add_argument("--json", action="store_true")
+
+    agent_run_parser = agent_commands.add_parser(
+        "run",
+        help="run one real agent CLI session with bounded live output",
+    )
+    agent_selector = agent_run_parser.add_mutually_exclusive_group(required=True)
+    agent_selector.add_argument("--agent", help="known profile name, such as codex or agy")
+    agent_selector.add_argument("--executable", type=Path)
+    agent_run_parser.add_argument(
+        "--launch-arg",
+        action="append",
+        dest="launch_args",
+        metavar="ARG",
+        help="one token in the launch argv; use --launch-arg={prompt}",
+    )
+    agent_run_parser.add_argument(
+        "--version-arg",
+        action="append",
+        dest="version_args",
+        metavar="ARG",
+        help="one token in the version probe argv (default: --version)",
+    )
+    agent_run_parser.add_argument("--repository", type=Path, required=True)
+    agent_run_parser.add_argument("--prompt", required=True)
+    agent_run_parser.add_argument("--timeout", type=float, default=1800.0)
+    agent_run_parser.add_argument("--poll-ms", type=int, default=100)
+    agent_run_parser.add_argument("--confirm-trusted-host", action="store_true")
+    agent_run_parser.add_argument(
+        "--sessions-root",
+        type=Path,
+        default=Path(".odessus/sessions"),
+    )
+    agent_run_parser.add_argument("--json", action="store_true")
 
     schema_parser = commands.add_parser("schema")
     schema_parser.add_argument("artifact", choices=["task"])
@@ -576,6 +637,301 @@ def run_task(args) -> int:
     return _exit_code_for_status(outcome.result.status)
 
 
+def _agent_profile_document(profile: AgentCliProfile) -> dict[str, object]:
+    return {
+        "id": str(profile.id),
+        "name": profile.display_name,
+        "executable": str(profile.executable),
+        "readiness": profile.readiness.value,
+        "version_argv": list(profile.version_argv),
+        "launch_argv_template": list(profile.launch_argv_template),
+    }
+
+
+def _print_agent_document(args, document: dict[str, object]) -> None:
+    if args.json:
+        _print_json(document)
+        return
+
+    print(f"status: {document.get('status', 'unknown')}")
+    reason = document.get("reason")
+    if reason:
+        print(f"reason: {reason}")
+    profile = document.get("profile")
+    if isinstance(profile, dict):
+        print(f"agent: {profile.get('name')} ({profile.get('executable')})")
+    session = document.get("session")
+    if isinstance(session, dict):
+        print(f"session: {session.get('id')}")
+    evidence = document.get("evidence")
+    if isinstance(evidence, dict):
+        print(f"evidence: {evidence.get('session_directory')}")
+
+
+def run_agent_discover(args) -> int:
+    service = ProfileService()
+    try:
+        discovered = service.discover(args.custom_executable)
+    except (OSError, ValueError) as error:
+        raise TaskValidationError(f"agent discovery failed: {error}") from error
+
+    profiles = [service.draft(item) for item in discovered]
+    document = {
+        "status": "ready",
+        "profiles": [_agent_profile_document(profile) for profile in profiles],
+    }
+    if args.json:
+        _print_json(document)
+    else:
+        for profile in profiles:
+            print(
+                f"{profile.display_name}: {profile.executable} "
+                f"({' '.join(profile.launch_argv_template)})"
+            )
+    return EXIT_OK
+
+
+def _agent_profile_from_args(args, service: ProfileService) -> AgentCliProfile:
+    if args.agent is not None:
+        requested = args.agent.lower()
+        discovered = next(
+            (item for item in service.discover() if item.name.lower() == requested),
+            None,
+        )
+        if discovered is None:
+            raise TaskValidationError(f"agent executable not found on PATH: {args.agent}")
+    else:
+        executable = args.executable.expanduser().resolve()
+        try:
+            discovered = next(
+                item
+                for item in service.discover(args.executable)
+                if item.executable == executable
+            )
+        except (OSError, ValueError, StopIteration) as error:
+            raise TaskValidationError(
+                f"custom agent executable is not runnable: {args.executable}"
+            ) from error
+
+    profile = service.draft(discovered)
+    if args.version_args is not None:
+        profile = replace(profile, version_argv=tuple(args.version_args))
+    if args.launch_args is not None:
+        profile = replace(profile, launch_argv_template=tuple(args.launch_args))
+    elif args.executable is not None and profile.launch_argv_template == ("{prompt}",):
+        raise TaskValidationError(
+            "custom agent requires --launch-arg={prompt} and a headless launch template"
+        )
+
+    if "{prompt}" not in profile.launch_argv_template:
+        raise TaskValidationError("launch argv must include the {prompt} placeholder")
+    try:
+        profile.validate()
+    except ValueError as error:
+        raise TaskValidationError(f"invalid agent launch profile: {error}") from error
+    return profile
+
+
+def _agent_session_document(
+    profile: AgentCliProfile,
+    session: ManagedSession,
+    decision: dict[str, object] | None,
+) -> dict[str, object]:
+    session_directory = session.evidence_directory.parent
+    document: dict[str, object] = {
+        "status": session.state.value,
+        "session_id": str(session.id),
+        "profile": _agent_profile_document(profile),
+        "repository": str(session.repository),
+        "execution_mode": session.execution_mode.value,
+        "isolation_mode": session.isolation_mode.value,
+        "session": {
+            "id": str(session.id),
+            "state": session.state.value,
+            "process_id": session.process_id,
+        },
+        "evidence": {
+            "session_directory": str(session_directory),
+            "events": str(session_directory / "events.jsonl"),
+            "stdout": str(session.evidence_directory / "stdout.txt"),
+            "stderr": str(session.evidence_directory / "stderr.txt"),
+            "result": str(session.evidence_directory / "result.json"),
+        },
+    }
+    if decision is not None:
+        document["decision"] = decision
+    try:
+        result = json.loads(
+            (session.evidence_directory / "result.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, TypeError, ValueError):
+        result = None
+    if isinstance(result, dict):
+        document["result"] = result
+    return document
+
+
+def _stream_agent_output(page, *, json_mode: bool) -> None:
+    stdout = sys.stderr if json_mode else sys.stdout
+    if page.stdout:
+        print(page.stdout, file=stdout, end="", flush=True)
+    if page.stderr:
+        print(page.stderr, file=sys.stderr, end="", flush=True)
+
+
+def _agent_exit_code(state: ManagedSessionState) -> int:
+    if state == ManagedSessionState.COMPLETED:
+        return EXIT_OK
+    if state in {ManagedSessionState.CANCELLED, ManagedSessionState.EXPIRED}:
+        return EXIT_BLOCKED
+    return EXIT_FAILED
+
+
+def run_agent(args) -> int:
+    if not args.prompt.strip():
+        raise TaskValidationError("prompt must not be blank")
+    if args.timeout <= 0:
+        raise TaskValidationError("timeout must be positive")
+    if args.poll_ms <= 0:
+        raise TaskValidationError("poll-ms must be positive")
+
+    service = ProfileService()
+    profile = _agent_profile_from_args(args, service)
+    if not args.confirm_trusted_host:
+        document = {
+            "status": "blocked",
+            "reason": "trusted-host launch acknowledgement required",
+            "profile": _agent_profile_document(profile),
+        }
+        _print_agent_document(args, document)
+        return EXIT_BLOCKED
+
+    probed = service.probe(profile)
+    if probed.readiness != AgentProfileReadiness.EXECUTABLE_READY:
+        document = {
+            "status": "blocked",
+            "reason": "agent executable version probe failed",
+            "profile": _agent_profile_document(probed),
+        }
+        _print_agent_document(args, document)
+        return EXIT_BLOCKED
+
+    profile = service.connect(probed, operator_confirmation=True)
+    store = default_store()
+    try:
+        schema = store.initialize()
+    except Exception:
+        schema = None
+    if schema is None or not schema.available:
+        document = {
+            "status": "unavailable",
+            "reason": (
+                getattr(schema, "reason", None)
+                or "PostgreSQL control store is unavailable"
+            ),
+        }
+        _print_agent_document(args, document)
+        return EXIT_BLOCKED
+
+    saved = store.save_agent_profile(profile)
+    if not saved.available or saved.profile is None:
+        document = {
+            "status": "unavailable",
+            "reason": saved.reason or "agent profile could not be saved",
+        }
+        _print_agent_document(args, document)
+        return EXIT_BLOCKED
+
+    control_plane = ControlPlane(
+        store=store,
+        sessions_root=args.sessions_root,
+        profile_service=service,
+    )
+    launched = None
+    try:
+        launched = control_plane.launch_session(
+            LaunchRequest(
+                profile_id=profile.id,
+                repository=args.repository,
+                prompt=args.prompt,
+                requirements=TaskRequirements(
+                    network=NetworkAccess.HOST_DEFAULT,
+                    agent_cli=True,
+                ),
+                timeout_seconds=args.timeout,
+            ),
+            trusted_host_confirmation=args.confirm_trusted_host,
+        )
+        if launched.status != "running" or launched.session is None:
+            document = {
+                "status": launched.status,
+                "reason": launched.reason or "agent session was not started",
+                "profile": _agent_profile_document(profile),
+            }
+            if launched.decision is not None:
+                document["decision"] = _decision_document(launched.decision)
+            if launched.session is not None:
+                document["session_id"] = str(launched.session.id)
+            _print_agent_document(args, document)
+            return EXIT_BLOCKED if launched.status in {"blocked", "unavailable"} else EXIT_FAILED
+
+        cursor = OutputCursor()
+        while True:
+            page = control_plane.read_session_output(
+                launched.session.id,
+                cursor,
+            )
+            _stream_agent_output(page, json_mode=args.json)
+            cursor = page.cursor
+            if page.complete:
+                break
+            time.sleep(args.poll_ms / 1000)
+
+        final_session = next(
+            (
+                session
+                for session in control_plane.list_sessions()
+                if session.id == launched.session.id
+            ),
+            launched.session,
+        )
+        document = _agent_session_document(
+            profile,
+            final_session,
+            _decision_document(launched.decision) if launched.decision else None,
+        )
+        _print_agent_document(args, document)
+        return _agent_exit_code(final_session.state)
+    except KeyboardInterrupt:
+        if launched is not None and launched.session is not None:
+            try:
+                control_plane.cancel_session(
+                    launched.session.id,
+                    "operator interrupted CLI session",
+                )
+            except (ControlPlaneUnavailable, ValueError):
+                pass
+        document = {
+            "status": "cancelled",
+            "reason": "operator interrupted CLI session",
+            "profile": _agent_profile_document(profile),
+        }
+        _print_agent_document(args, document)
+        return EXIT_BLOCKED
+    except (ControlPlaneUnavailable, OSError, ValueError) as error:
+        document = {
+            "status": "failed",
+            "reason": f"agent session supervision failed: {error}",
+            "profile": _agent_profile_document(profile),
+        }
+        _print_agent_document(args, document)
+        return EXIT_FAILED
+    finally:
+        control_plane.shutdown()
+
+
 def run_schema(args) -> int:
     _print_json(TASK_SCHEMA)
     return EXIT_OK
@@ -735,6 +1091,8 @@ HANDLERS = {
     ("decide",): run_decide,
     ("wasm", "probe"): run_wasm_probe,
     ("run",): run_task,
+    ("agent", "discover"): run_agent_discover,
+    ("agent", "run"): run_agent,
     ("schema",): run_schema,
     ("microvm", "doctor"): run_microvm_doctor,
     ("microvm", "boot"): run_microvm_boot,
@@ -753,6 +1111,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     command_key = (args.command,) + (
         (args.microvm_command,) if args.command == "microvm" else ()
     ) + ((args.wasm_command,) if args.command == "wasm" else ()) + (
+        ((args.agent_command,) if args.command == "agent" else ())
+    ) + (
         (args.docker_command,) if args.command == "docker" else ()
     ) + (
         (args.virtualization_command,)

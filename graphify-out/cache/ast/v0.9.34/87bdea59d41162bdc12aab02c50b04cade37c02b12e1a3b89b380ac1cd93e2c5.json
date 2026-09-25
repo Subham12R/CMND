@@ -1,0 +1,1 @@
+{"nodes": [{"id": "pkg_github_com_odessus_v2", "label": "github.com/odessus/v2", "file_type": "code", "type": "package", "ecosystem": "go", "source_file": "server/go.mod", "source_location": "L1"}], "edges": []}

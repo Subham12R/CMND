@@ -10,6 +10,7 @@ from uuid import UUID
 
 import psycopg
 
+from odessus.extensions import ExtensionManifest
 from odessus.models import (
     AgentCliProfile,
     AgentProfileReadiness,
@@ -147,6 +148,23 @@ _MIGRATIONS: tuple[tuple[int, str | None], ...] = (
         "CHECK (isolation_mode IN ('wasmtime', 'docker', 'firecracker', "
         "'apple_virtualization', 'hyperv', 'wsl2', 'trusted_host'))",
     ),
+    (
+        9,
+        "CREATE TABLE IF NOT EXISTS odessus_extensions ("
+        "id uuid PRIMARY KEY, "
+        "name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 200), "
+        "version text NOT NULL CHECK (char_length(btrim(version)) BETWEEN 1 AND 100), "
+        "source_path text NOT NULL CHECK (left(source_path, 1) = '/'), "
+        "kind text NOT NULL CHECK (kind IN ('skill', 'mcp')), "
+        "content_digest char(64) NOT NULL CHECK (content_digest ~ '^[0-9a-f]{64}$'), "
+        "compatible_profile_kinds jsonb NOT NULL CHECK ("
+        "jsonb_typeof(compatible_profile_kinds) = 'array' AND "
+        "jsonb_array_length(compatible_profile_kinds) > 0), "
+        "status text NOT NULL CHECK (status IN ('registered', 'unsupported', 'applied', 'failed')), "
+        "created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+        "updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        ")",
+    ),
 )
 
 
@@ -171,6 +189,27 @@ class ControlStoreSchema:
 class AgentCliProfileResult:
     available: bool
     profile: AgentCliProfile | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AgentCliProfileListResult:
+    available: bool
+    profiles: tuple[AgentCliProfile, ...] = ()
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionResult:
+    available: bool
+    extension: ExtensionManifest | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionListResult:
+    available: bool
+    extensions: tuple[ExtensionManifest, ...] = ()
     reason: str | None = None
 
 
@@ -390,6 +429,105 @@ class ControlStore:
             )
 
         return AgentCliProfileResult(available=True, profile=profile)
+
+    def list_agent_profiles(self) -> AgentCliProfileListResult:
+        """List persisted credential-free profiles, newest first."""
+        try:
+            with self._connect(self._conninfo(), connect_timeout=2) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT id, display_name, executable, version_argv, "
+                        "launch_argv_template, readiness FROM odessus_agent_cli_profiles "
+                        "ORDER BY created_at DESC"
+                    )
+                    rows = cursor.fetchall()
+        except Exception:
+            return AgentCliProfileListResult(
+                available=False,
+                reason="PostgreSQL control store is unavailable",
+            )
+
+        try:
+            profiles = tuple(
+                AgentCliProfile(
+                    id=UUID(str(row[0])),
+                    display_name=str(row[1]),
+                    executable=Path(str(row[2])),
+                    version_argv=self._deserialize_argv(row[3]),
+                    launch_argv_template=self._deserialize_argv(row[4]),
+                    readiness=AgentProfileReadiness(str(row[5])),
+                )
+                for row in rows
+            )
+            for profile in profiles:
+                profile.validate()
+        except (IndexError, TypeError, ValueError):
+            return AgentCliProfileListResult(
+                available=True,
+                reason="stored agent profile is invalid",
+            )
+        return AgentCliProfileListResult(available=True, profiles=profiles)
+
+    def save_extension(self, extension: ExtensionManifest) -> ExtensionResult:
+        """Register or replace one local extension manifest."""
+        extension.validate()
+        try:
+            with self._connect(self._conninfo(), connect_timeout=2) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "INSERT INTO odessus_extensions ("
+                        "id, name, version, source_path, kind, content_digest, "
+                        "compatible_profile_kinds, status"
+                        ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s) "
+                        "ON CONFLICT (id) DO UPDATE SET "
+                        "name = EXCLUDED.name, version = EXCLUDED.version, "
+                        "source_path = EXCLUDED.source_path, kind = EXCLUDED.kind, "
+                        "content_digest = EXCLUDED.content_digest, "
+                        "compatible_profile_kinds = EXCLUDED.compatible_profile_kinds, "
+                        "status = EXCLUDED.status, updated_at = CURRENT_TIMESTAMP",
+                        (
+                            extension.id,
+                            extension.name,
+                            extension.version,
+                            str(extension.source_path),
+                            extension.kind,
+                            extension.content_digest,
+                            json.dumps(list(extension.compatible_profile_kinds)),
+                            extension.status,
+                        ),
+                    )
+        except Exception:
+            return ExtensionResult(
+                available=False,
+                reason="PostgreSQL control store is unavailable",
+            )
+        return ExtensionResult(available=True, extension=extension)
+
+    def list_extensions(self) -> ExtensionListResult:
+        """List registered local extension manifests, newest first."""
+        try:
+            with self._connect(self._conninfo(), connect_timeout=2) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT id, name, version, source_path, kind, content_digest, "
+                        "compatible_profile_kinds, status FROM odessus_extensions "
+                        "ORDER BY created_at DESC"
+                    )
+                    rows = cursor.fetchall()
+        except Exception:
+            return ExtensionListResult(
+                available=False,
+                reason="PostgreSQL control store is unavailable",
+            )
+
+        try:
+            extensions = tuple(self._deserialize_extension(row) for row in rows)
+        except (IndexError, TypeError, ValueError):
+            return ExtensionListResult(
+                available=True,
+                reason="stored extension manifest is invalid",
+            )
+        return ExtensionListResult(available=True, extensions=extensions)
 
     def get_approval_request(self, request_id: UUID) -> ApprovalRequestResult:
         """Load one approval request without conflating absence and outage."""
@@ -929,6 +1067,26 @@ class ControlStore:
                 reason="managed session is not cancellable",
             )
         return ManagedSessionResult(available=True)
+
+    @staticmethod
+    def _deserialize_extension(row: tuple[object, ...]) -> ExtensionManifest:
+        compatible = row[6]
+        if isinstance(compatible, str):
+            compatible = json.loads(compatible)
+        if not isinstance(compatible, (list, tuple)):
+            raise ValueError("stored extension compatibility is invalid")
+        extension = ExtensionManifest(
+            id=UUID(str(row[0])),
+            name=str(row[1]),
+            version=str(row[2]),
+            source_path=Path(str(row[3])),
+            kind=str(row[4]),
+            content_digest=str(row[5]),
+            compatible_profile_kinds=tuple(compatible),
+            status=str(row[7]),
+        )
+        extension.validate()
+        return extension
 
     @staticmethod
     def _deserialize_approval_request(row: tuple[object, ...]) -> ApprovalRequest:

@@ -50,6 +50,42 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 snapshot.cleanup()
 
+    def test_runtime_sessions_are_not_copied_or_hashed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            sessions = source / ".odessus" / "sessions"
+            sessions.mkdir(parents=True)
+            (sessions / "old-result.json").write_text("runtime state\n")
+            managed_sessions = root / "managed-sessions"
+            managed_sessions.mkdir()
+
+            snapshot = create_workspace(source, sessions_root=managed_sessions)
+
+            try:
+                self.assertFalse(
+                    (snapshot.workspace_root / ".odessus" / "sessions").exists()
+                )
+                self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
+            finally:
+                snapshot.cleanup()
+
+    def test_nested_session_root_is_not_copied_or_hashed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            sessions = source / "sessions"
+            sessions.mkdir(parents=True)
+            (sessions / "old-result.json").write_text("runtime state\n")
+
+            snapshot = create_workspace(source, sessions_root=sessions)
+
+            try:
+                self.assertFalse((snapshot.workspace_root / "sessions").exists())
+                self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
+            finally:
+                snapshot.cleanup()
+
     def test_path_escape_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"

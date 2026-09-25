@@ -1,8 +1,10 @@
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from unittest import mock
 from pathlib import Path
@@ -11,12 +13,24 @@ from uuid import UUID
 from odessus.control_plane import LaunchSessionResult
 from odessus.host_capabilities import HostBackendReport
 from odessus.control_store import (
+    AgentCliProfileListResult,
     AgentCliProfileResult,
+    ApprovalGrantResult,
     ApprovalRequestListResult,
+    ApprovalRequestResult,
     ControlStoreHealth,
+    ExtensionListResult,
+    ExtensionResult,
     ManagedSessionListResult,
 )
+from odessus.extensions import ExtensionManifest
 from odessus.models import (
+    AgentCliProfile,
+    AgentProfileReadiness,
+    ApprovalGrant,
+    ApprovalRequest,
+    ApprovalStatus,
+    Capability,
     ExecutionMode,
     IsolationMode,
     ManagedSession,
@@ -25,6 +39,7 @@ from odessus.models import (
     OutputPage,
 )
 from odessus.profiles import DiscoveredExecutable, ProfileService
+from odessus.router import RouterDecision, RouterUnavailable
 from odessus.stdio import PROTOCOL_VERSION, StdioAdapter, serve_stdio
 
 
@@ -63,6 +78,20 @@ class _SessionControlPlane:
         )
 
 
+class _Router:
+    def __init__(self, decision):
+        self.decision = decision
+        self.model = "local-router"
+        self.calls = []
+
+    def available_models(self):
+        return ("local-router", "alternate-router")
+
+    def route(self, prompt, *, repository, candidates, model=None):
+        self.calls.append((prompt, repository, candidates, model))
+        return self.decision
+
+
 class _Store:
     def __init__(self):
         self.initialized = False
@@ -81,6 +110,12 @@ class _Store:
     def save_agent_profile(self, profile):
         self.profiles[profile.id] = profile
         return AgentCliProfileResult(available=True, profile=profile)
+
+    def list_agent_profiles(self):
+        return AgentCliProfileListResult(
+            available=True,
+            profiles=tuple(self.profiles.values()),
+        )
 
     def health(self):
         return ControlStoreHealth(
@@ -110,6 +145,39 @@ class _Store:
     def list_pending_approvals(self, *, now):
         self.now = now
         return ApprovalRequestListResult(available=True, requests=(object(),))
+
+
+class _ApprovalStore(_Store):
+    def __init__(self, request):
+        super().__init__()
+        self.request = request
+        self.decisions = []
+        self.profiles[request_session_profile_id] = AgentCliProfile(
+            id=request_session_profile_id,
+            display_name="pi",
+            executable=Path("/opt/bin/pi"),
+            version_argv=("--version",),
+            launch_argv_template=("--print", "{prompt}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+
+    def list_pending_approvals(self, *, now):
+        return ApprovalRequestListResult(available=True, requests=(self.request,))
+
+    def get_approval_request(self, request_id):
+        return ApprovalRequestResult(available=True, request=self.request)
+
+    def approve_approval_request(self, grant):
+        self.decisions.append(("approve", grant))
+        return ApprovalGrantResult(available=True, grant=grant)
+
+    def deny_approval_request(self, request_id, reason):
+        self.decisions.append(("deny", request_id, reason))
+        return ApprovalRequestResult(available=True, request=self.request)
+
+
+request_session_id = UUID("6f3e4b7d-1f65-47f1-8d99-1c7b8a1d0a11")
+request_session_profile_id = UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
 
 
 class StdioAdapterTests(unittest.TestCase):
@@ -222,6 +290,189 @@ class StdioAdapterTests(unittest.TestCase):
         self.assertEqual(profiles[0]["readiness"], "detected")
         self.assertTrue(profiles[0]["id"])
 
+    def test_profiles_upgrade_legacy_generic_template_for_known_cli(self):
+        service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
+        store = _Store()
+        profile = AgentCliProfile(
+            id=service.draft(DiscoveredExecutable("pi", Path("/opt/bin/pi"))).id,
+            display_name="pi",
+            executable=Path("/opt/bin/pi"),
+            version_argv=("--version",),
+            launch_argv_template=("{prompt}",),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+        store.profiles[profile.id] = profile
+        adapter = StdioAdapter(store, profile_service=service)
+
+        response = adapter.handle(
+            {"version": PROTOCOL_VERSION, "id": "1", "method": "profiles"}
+        )
+
+        self.assertEqual(response["result"]["status"], "ready")
+        self.assertEqual(
+            store.profiles[profile.id].launch_argv_template,
+            ("--print", "{prompt}"),
+        )
+
+    def test_route_returns_a_local_router_decision_for_connected_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "pi"
+            executable.write_text("#!/bin/sh\n", encoding="utf-8")
+            executable.chmod(0o700)
+            service = ProfileService(which=lambda name: str(executable) if name == "pi" else None)
+            profile = service.draft(DiscoveredExecutable("pi", executable))
+            profile = replace(profile, readiness=AgentProfileReadiness.CONNECTED)
+            store = _Store()
+            store.profiles[profile.id] = profile
+            decision = RouterDecision(
+                model="local-router",
+                base_url="http://127.0.0.1:1234/v1",
+                recommended_profile_id=str(profile.id),
+                ranked_profile_ids=(str(profile.id),),
+                rationale="Pi is the only connected profile.",
+                confidence=0.5,
+                eligible_profile_ids=(str(profile.id),),
+                constraints=("connected_profiles_only", "router_is_advisory"),
+            )
+            router = _Router(decision)
+            adapter = StdioAdapter(store, profile_service=service, router=router)
+
+            response = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "route",
+                "method": "route",
+                "params": {
+                    "repository": str(Path.cwd()),
+                    "prompt": "Inspect the repository.",
+                    "model": "alternate-router",
+                },
+            })
+
+            self.assertEqual(response["result"]["status"], "ready")
+            self.assertEqual(response["result"]["profile"]["name"], "pi")
+            self.assertEqual(response["result"]["decision"]["model"], "local-router")
+            self.assertEqual(router.calls[0][0], "Inspect the repository.")
+            self.assertEqual(router.calls[0][1], Path.cwd())
+            self.assertEqual(router.calls[0][2][0].readiness, "connected")
+            self.assertEqual(router.calls[0][3], "alternate-router")
+
+    def test_router_models_exposes_local_models_and_active_default(self):
+        adapter = StdioAdapter(_Store(), router=_Router(None))
+
+        response = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "router-models",
+            "method": "router_models",
+        })
+
+        self.assertEqual(response["result"], {
+            "status": "ready",
+            "models": ["local-router", "alternate-router"],
+            "active_model": "local-router",
+        })
+
+    def test_route_reports_router_unavailability_without_launching(self):
+        service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
+        profile = service.draft(DiscoveredExecutable("pi", Path("/opt/bin/pi")))
+        profile = replace(profile, readiness=AgentProfileReadiness.CONNECTED)
+        store = _Store()
+        store.profiles[profile.id] = profile
+        router = _Router(None)
+        router.route = mock.Mock(side_effect=RouterUnavailable("LM Studio is not running"))
+        adapter = StdioAdapter(store, profile_service=service, router=router)
+
+        response = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "route",
+            "method": "route",
+            "params": {
+                "repository": str(Path.cwd()),
+                "prompt": "Inspect the repository.",
+            },
+        })
+
+        self.assertEqual(response["result"], {
+            "status": "unavailable",
+            "reason": "LM Studio is not running",
+        })
+
+    def test_route_excludes_stale_connected_profiles_from_router_candidates(self):
+        service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
+        profile = service.draft(DiscoveredExecutable("pi", Path("/opt/bin/pi")))
+        profile = replace(profile, readiness=AgentProfileReadiness.CONNECTED)
+        store = _Store()
+        store.profiles[profile.id] = profile
+        router = _Router(None)
+        router.route = mock.Mock(side_effect=RouterUnavailable("no runnable connected profiles"))
+        adapter = StdioAdapter(store, profile_service=service, router=router)
+
+        response = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "route-stale",
+            "method": "route",
+            "params": {
+                "repository": str(Path.cwd()),
+                "prompt": "Inspect the repository.",
+            },
+        })
+
+        self.assertEqual(response["result"], {
+            "status": "unavailable",
+            "reason": "no runnable connected profiles",
+        })
+        self.assertEqual(router.route.call_args.kwargs["candidates"], ())
+
+    def test_route_rejects_a_router_selection_that_is_not_connected(self):
+        service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
+        profile = service.draft(DiscoveredExecutable("pi", Path("/opt/bin/pi")))
+        store = _Store()
+        store.profiles[profile.id] = profile
+        router = _Router(RouterDecision(
+            model="local-router",
+            base_url="http://127.0.0.1:1234/v1",
+            recommended_profile_id=str(profile.id),
+            ranked_profile_ids=(str(profile.id),),
+            rationale="Pi is present.",
+            confidence=0.5,
+            eligible_profile_ids=(str(profile.id),),
+            constraints=("connected_profiles_only", "router_is_advisory"),
+        ))
+        adapter = StdioAdapter(store, profile_service=service, router=router)
+
+        response = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "route-readiness",
+            "method": "route",
+            "params": {
+                "repository": str(Path.cwd()),
+                "prompt": "Inspect the repository.",
+            },
+        })
+
+        self.assertEqual(response["result"], {
+            "status": "unavailable",
+            "reason": "router selected an ineligible profile",
+        })
+
+    def test_invalid_router_configuration_fails_closed_at_route_boundary(self):
+        service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
+        with mock.patch.dict(os.environ, {"ODESSUS_ROUTER_BASE_URL": "https://router.example"}):
+            adapter = StdioAdapter(_Store(), profile_service=service)
+            response = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "route-config",
+                "method": "route",
+                "params": {
+                    "repository": str(Path.cwd()),
+                    "prompt": "Inspect the repository.",
+                },
+            })
+
+        self.assertEqual(response["result"], {
+            "status": "unavailable",
+            "reason": "router base URL must point to the local machine",
+        })
+
     def test_probe_then_explicit_connect_persists_readiness(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "agent"
@@ -292,6 +543,13 @@ class StdioAdapterTests(unittest.TestCase):
                 "repository": "/tmp/repository",
                 "prompt": "Run the fixture.",
                 "trusted_host_confirmation": True,
+                "router_decision": {
+                    "model": "local-router",
+                    "recommended_profile_id": str(session.profile_id),
+                    "ranked_profile_ids": [str(session.profile_id)],
+                    "rationale": "Fixture profile is connected.",
+                    "confidence": 0.5,
+                },
             },
         })
         cancel = adapter.handle({
@@ -310,6 +568,10 @@ class StdioAdapterTests(unittest.TestCase):
         self.assertEqual(request.requirements.network.value, "host_default")
         self.assertTrue(request.requirements.agent_cli)
         self.assertTrue(acknowledgement)
+        self.assertEqual(
+            request.router_decision["recommended_profile_id"],
+            str(session.profile_id),
+        )
         self.assertEqual(cancel["result"]["status"], "ready")
         self.assertEqual(control_plane.cancel_requests, [(session.id, "operator request")])
 
@@ -342,6 +604,148 @@ class StdioAdapterTests(unittest.TestCase):
         self.assertEqual(response["result"]["stdout"], "fixture live output\n")
         self.assertEqual(response["result"]["cursor"], {"stdout": 20, "stderr": 0})
         self.assertFalse(response["result"]["complete"])
+
+    def test_approvals_expose_agent_scope_reason_and_expiry(self):
+        requested_at = datetime.now(timezone.utc)
+        request = ApprovalRequest(
+            id=UUID("e1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            session_id=request_session_id,
+            capability=Capability.WORKSPACE_WRITE,
+            scope={"paths": ["src/"]},
+            justification="Update the requested implementation.",
+            requested_at=requested_at,
+            expires_at=requested_at + timedelta(minutes=5),
+        )
+        store = _ApprovalStore(request)
+        response = StdioAdapter(store).handle({
+            "version": PROTOCOL_VERSION,
+            "id": "approvals",
+            "method": "approvals",
+        })
+
+        approval = response["result"]["approvals"][0]
+        self.assertEqual(approval["requesting_agent"], "pi")
+        self.assertEqual(approval["capability"], "workspace_write")
+        self.assertEqual(approval["scope"], {"paths": ["src/"]})
+        self.assertEqual(approval["justification"], "Update the requested implementation.")
+        self.assertTrue(approval["expires_at"])
+
+    def test_approval_decision_is_one_use_and_session_scoped(self):
+        requested_at = datetime.now(timezone.utc)
+        request = ApprovalRequest(
+            id=UUID("e1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            session_id=request_session_id,
+            capability=Capability.SUBPROCESS,
+            scope={"argv": ["/bin/true"]},
+            justification="Run the harmless fixture.",
+            requested_at=requested_at,
+            expires_at=requested_at + timedelta(minutes=5),
+        )
+        store = _ApprovalStore(request)
+        response = StdioAdapter(store).handle({
+            "version": PROTOCOL_VERSION,
+            "id": "approve",
+            "method": "approval_decide",
+            "params": {
+                "request_id": str(request.id),
+                "decision": "approve",
+                "reason": "approved for the requested scope",
+            },
+        })
+
+        self.assertEqual(response["result"]["status"], "ready")
+        decision, grant = store.decisions[0]
+        self.assertEqual(decision, "approve")
+        self.assertEqual(grant.session_id, request.session_id)
+        self.assertEqual(grant.scope, request.scope)
+        self.assertTrue(grant.one_use)
+
+    def test_extensions_register_and_list_through_the_typed_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "skill.md"
+            source.write_text("fixture", encoding="utf-8")
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps({
+                "id": "25c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6",
+                "name": "fixture skill",
+                "version": "1.0.0",
+                "source_path": str(source),
+                "kind": "skill",
+                "compatible_profile_kinds": ["pi"],
+            }), encoding="utf-8")
+
+            class ExtensionStore(_Store):
+                def __init__(self):
+                    super().__init__()
+                    self.extensions = []
+
+                def list_extensions(self):
+                    return ExtensionListResult(available=True, extensions=tuple(self.extensions))
+
+                def save_extension(self, extension):
+                    self.extensions.append(extension)
+                    return ExtensionResult(available=True, extension=extension)
+
+            store = ExtensionStore()
+            adapter = StdioAdapter(store)
+            registered = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "register",
+                "method": "extension_register",
+                "params": {"manifest_path": str(manifest_path)},
+            })
+            listed = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "extensions",
+                "method": "extensions",
+            })
+
+        self.assertEqual(registered["result"]["status"], "ready")
+        self.assertEqual(listed["result"]["extensions"][0]["name"], "fixture skill")
+        self.assertEqual(listed["result"]["extensions"][0]["status"], "registered")
+
+    def test_custom_profile_requires_explicit_tokenized_launch_template(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "custom-agent"
+            executable.write_text("#!/bin/sh\n", encoding="utf-8")
+            executable.chmod(0o700)
+            service = ProfileService(
+                which=lambda _name: None,
+                runner=lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "custom 1.0", ""),
+            )
+            store = _Store()
+            adapter = StdioAdapter(store, profile_service=service)
+            response = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "custom",
+                "method": "profile_custom",
+                "params": {
+                    "path": str(executable),
+                    "launch_args": ["--print", "{prompt}"],
+                },
+            })
+            profile_id = response["result"]["profile"]["id"]
+            probed = adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "custom-probe",
+                "method": "profile_probe",
+                "params": {"profile_id": profile_id},
+            })
+
+        self.assertEqual(response["result"]["status"], "ready")
+        self.assertEqual(
+            response["result"]["profile"]["executable"],
+            str(executable.resolve()),
+        )
+        self.assertEqual(response["result"]["profile"]["readiness"], "detected")
+        self.assertEqual(probed["result"]["profile"]["readiness"], "executable_ready")
+        profiles = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "profiles",
+            "method": "profiles",
+        })
+        self.assertEqual(profiles["result"]["profiles"][0]["name"], "custom-agent")
 
     def test_invalid_request_is_structured_and_unknown_method_is_rejected(self):
         adapter = StdioAdapter(_Store())

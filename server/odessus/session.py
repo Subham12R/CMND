@@ -235,7 +235,8 @@ class SessionRunner:
                     refusals.append(refusal)
 
             original_unchanged = (
-                hash_tree(snapshot.source_root) == snapshot.source_hash
+                hash_tree(snapshot.source_root, sessions_root=base)
+                == snapshot.source_hash
             )
             workspace_cleanup_status = self._cleanup(
                 session_directory / "workspace", evidence

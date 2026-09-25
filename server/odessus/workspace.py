@@ -23,20 +23,63 @@ class WorkspaceSnapshot:
         shutil.rmtree(self.workspace_root.parent)
 
 
-def hash_tree(root: Path) -> str:
+def _excluded_relative_paths(
+    root: Path,
+    sessions_root: Path | None = None,
+) -> frozenset[Path]:
+    exclusions = {Path(".odessus") / "sessions"}
+    if sessions_root is not None:
+        candidate = sessions_root.expanduser().resolve()
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            pass
+        else:
+            if relative != Path("."):
+                exclusions.add(relative)
+    return frozenset(exclusions)
+
+
+def _copy_ignore(root: Path, exclusions: frozenset[Path]):
+    def ignore(current: str, names: list[str]) -> list[str]:
+        current_relative = Path(current).relative_to(root)
+        return [
+            name
+            for name in names
+            if current_relative / name in exclusions
+        ]
+
+    return ignore
+
+
+def hash_tree(
+    root: Path,
+    *,
+    sessions_root: Path | None = None,
+) -> str:
     root = root.expanduser().resolve()
 
     if not root.is_dir():
         raise NotADirectoryError(root)
 
+    exclusions = _excluded_relative_paths(root, sessions_root)
+    paths: list[Path] = []
+    for current, directories, files in os.walk(root, topdown=True):
+        current_path = Path(current)
+        current_relative = current_path.relative_to(root)
+        directories[:] = [
+            name
+            for name in directories
+            if current_relative / name not in exclusions
+        ]
+        paths.extend(current_path / name for name in directories)
+        paths.extend(current_path / name for name in files)
+
     digest = hashlib.sha256()
-
-    paths = sorted(
-        root.rglob("*"),
+    for path in sorted(
+        paths,
         key=lambda path: path.relative_to(root).as_posix(),
-    )
-
-    for path in paths:
+    ):
         relative = path.relative_to(root).as_posix().encode()
 
         if path.is_symlink():
@@ -60,14 +103,20 @@ def create_workspace(
     sessions_root: Path | None = None,
 ) -> WorkspaceSnapshot:
     source = source.expanduser().resolve()
+    normalized_sessions_root = (
+        sessions_root.expanduser().resolve() if sessions_root else None
+    )
 
     if not source.is_dir():
         raise NotADirectoryError(source)
 
+    exclusions = _excluded_relative_paths(source, normalized_sessions_root)
     session_parent = Path(
         tempfile.mkdtemp(
             prefix="odessus-session-",
-            dir=str(sessions_root) if sessions_root else None,
+            dir=str(normalized_sessions_root)
+            if normalized_sessions_root
+            else None,
         )
     )
     workspace_root = session_parent / "workspace"
@@ -76,12 +125,13 @@ def create_workspace(
         source,
         workspace_root,
         symlinks=True,
+        ignore=_copy_ignore(source, exclusions),
     )
 
     return WorkspaceSnapshot(
         source_root=source,
         workspace_root=workspace_root,
-        source_hash=hash_tree(source),
+        source_hash=hash_tree(source, sessions_root=normalized_sessions_root),
         workspace_hash=hash_tree(workspace_root),
     )
 

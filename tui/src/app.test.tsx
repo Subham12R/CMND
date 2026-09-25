@@ -5,6 +5,7 @@ import "opentui-spinner/react"
 import { act } from "react"
 
 import { App } from "./app"
+import type { RouterState } from "./control-plane"
 
 let setup: TestRendererSetup | undefined
 
@@ -78,7 +79,7 @@ async function typeIntoPalette(text: string): Promise<void> {
 }
 
 describe("App", () => {
-  test("renders the mockup three-panel shell", async () => {
+  test("renders the focused session harness", async () => {
     setup = await testRender(
       <App
         controlPlane={{
@@ -103,37 +104,34 @@ describe("App", () => {
 
     const frameText = await frame()
 
-    const panelHeader = frameText.split("\n").find((line) => line.includes("Odessus")) ?? ""
-    expect(panelHeader).toContain("Odessus")
-    expect(panelHeader).toContain("Session")
-    expect(panelHeader).toContain("Overview")
-    expect(frameText).not.toContain("Extensions: 2 · Approvals: 1 pending")
-    expect(frameText).not.toContain("/tmp/repository")
-    expect(frameText).not.toContain("No session selected")
-    expect(frameText).not.toContain("Trusted-host acknowledgement")
+    expect(frameText).toContain("Odessus")
+    expect(frameText).toContain("LOCAL / READY")
+    expect(frameText).toContain("Ask what to build, fix, or check.")
+    expect(frameText).toContain("Each message becomes a supervised local turn.")
+    expect(frameText).toContain("Trust")
+    expect(frameText).toContain("confirmation required")
     expect(frameText).toContain("Agents")
-    expect(frameText).toContain("●")
-    expect(frameText).toContain("○")
-    expect(frameText).toContain("2 Active Agents")
-    expect(frameText).toContain("Out — · In —")
-    expect(frameText).toContain("Describe what you wanna build!")
+    expect(frameText).toContain("•")
+    expect(frameText).toContain("2 active · 4 capacity")
+    expect(frameText).toContain("/ commands")
+    expect(frameText).not.toContain("F1")
+    expect(frameText).not.toContain("F2")
   })
 
-  test("F-keys switch the center panel view", async () => {
+  test("slash commands navigate between operator views", async () => {
     setup = await testRender(<App controlPlane={readyPlane} />, { width: 120, height: 32 })
-    await frame()
 
-    for (const [key, expected] of [
-      [KeyCodes.F2, "Capacity"],
-      [KeyCodes.F3, "Approvals"],
-      [KeyCodes.F4, "Extensions"],
-      [KeyCodes.F5, "Session listing unavailable"],
-    ] as const) {
-      press(key)
-      expect(await frame()).toContain(expected)
-    }
-    press(KeyCodes.F1)
-    expect(await frame()).toContain("Describe what you wanna build!")
+    openPalette()
+    await typeIntoPalette("overview")
+    press(KeyCodes.RETURN)
+    await settle()
+    expect(await frame()).toContain("Capacity")
+
+    openPalette()
+    await typeIntoPalette("session")
+    press(KeyCodes.RETURN)
+    await settle()
+    expect(await frame()).toContain("Ask what to build, fix, or check.")
   })
 
   test("renders live stats on the Overview tab", async () => {
@@ -167,7 +165,9 @@ describe("App", () => {
       { width: 120, height: 32 },
     )
 
-    press(KeyCodes.F2)
+    openPalette()
+    await typeIntoPalette("overview")
+    press(KeyCodes.RETURN)
     const frameText = await frame()
 
     expect(frameText).toContain("MCP (configured)")
@@ -239,7 +239,118 @@ describe("App", () => {
     expect(await frame()).toContain("connected")
   })
 
-  test("requires acknowledgement for launch and wires cancellation", async () => {
+  test("renders the real approval queue and dispatches one-use decisions", async () => {
+    const decisions: string[] = []
+    setup = await testRender(
+      <App
+        controlPlane={{ ...readyPlane, pendingApprovals: 1 }}
+        approvals={{
+          status: "ready",
+          approvals: [{
+            id: "approval-1",
+            sessionId: "session-1",
+            requestingAgent: "pi",
+            capability: "workspace_write",
+            scope: { paths: ["src/"] },
+            justification: "Update the requested implementation.",
+            requestedAt: "2026-09-16T10:00:00+00:00",
+            expiresAt: "2026-09-16T10:05:00+00:00",
+            status: "pending",
+          }],
+        }}
+        onApprovalDecision={async (requestId, decision, reason) => {
+          decisions.push(`${requestId}:${decision}:${reason}`)
+          return { status: "ready" as const, message: "approved" }
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    openPalette()
+    await typeIntoPalette("approvals")
+    press(KeyCodes.RETURN)
+    await settle()
+    expect(await frame()).toContain("Update the requested implementation.")
+    press("a")
+    await settle()
+    expect(decisions).toEqual(["approval-1:approve:approved for the displayed scope"])
+    expect(await frame()).toContain("Approval approved.")
+  })
+
+  test("registers an explicit local extension manifest path", async () => {
+    const paths: string[] = []
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        extensions={{ status: "ready", extensions: [] }}
+        onExtensionRegister={async (manifestPath) => {
+          paths.push(manifestPath)
+          return { status: "ready" as const, message: "fixture skill registered" }
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    openPalette()
+    await typeIntoPalette("extensions")
+    press(KeyCodes.RETURN)
+    await settle()
+    press("r")
+    await settle()
+    await act(async () => {
+      await setup?.mockInput.typeText("/tmp/manifest.json")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+    expect(paths).toEqual(["/tmp/manifest.json"])
+    expect(await frame()).toContain("Extension fixture skill registered.")
+  })
+
+  test("registers a custom executable with a prompt-bearing argv template", async () => {
+    const profiles: string[] = []
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{ status: "ready", profiles: [] }}
+        onCustomProfile={async (path, launchArgs) => {
+          profiles.push(`${path}:${launchArgs.join(",")}`)
+          return {
+            status: "ready" as const,
+            profile: {
+              id: "custom-1",
+              name: "custom-agent",
+              executable: path,
+              readiness: "detected" as const,
+            },
+          }
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    openPalette()
+    await typeIntoPalette("profiles")
+    press(KeyCodes.RETURN)
+    await settle()
+    press("r")
+    await act(async () => {
+      await setup?.mockInput.typeText("/tmp/custom-agent")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+    await act(async () => {
+      await setup?.mockInput.typeText("--print {prompt}")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+    expect(profiles).toEqual(["/tmp/custom-agent:--print,{prompt}"])
+    expect(await frame()).toContain("custom-agent")
+  })
+
+  test("requires slash trust confirmation for launch and wires cancellation", async () => {
     const launches: string[] = []
     const cancellations: string[] = []
     const session = {
@@ -289,21 +400,289 @@ describe("App", () => {
       await setup?.renderOnce()
     })
     expect(launches).toEqual([])
-    expect(await frame()).toContain("acknowledgement required")
+    expect(await frame()).toContain("Type /trust")
 
-    press(KeyCodes.F6)
-    await settle()
-    expect(await frame()).toContain("Trusted-host acknowledgement: YES")
-
+    openPalette()
+    await typeIntoPalette("trust")
     press(KeyCodes.RETURN)
     await settle()
     expect(launches).toEqual(["profile-pi:run fixture:true"])
     expect(await frame()).toContain("Session running")
+    expect(await frame()).toContain("trusted host acknowledged")
 
-    press(KeyCodes.F7)
+    openPalette()
+    await typeIntoPalette("cancel")
+    press(KeyCodes.RETURN)
     await settle()
     expect(cancellations).toEqual(["session-1"])
     expect(await frame()).toContain("Session cancelled")
+  })
+
+  test("clears the composer after accepting a turn even when launch fails", async () => {
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{
+          status: "ready",
+          profiles: [{ id: "profile-pi", name: "pi", executable: "/opt/bin/pi", readiness: "connected" }],
+        }}
+        sessions={{ status: "ready", sessions: [] }}
+        onSessionLaunch={async () => ({
+          status: "unavailable" as const,
+          reason: "fixture launch failure",
+        })}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    openPalette()
+    await typeIntoPalette("trust")
+    press(KeyCodes.RETURN)
+    await settle()
+    await act(async () => {
+      await setup?.mockInput.typeText("run fixture")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+
+    const failedFrame = await frame()
+    expect(failedFrame.split("run fixture").length - 1).toBe(1)
+    expect(failedFrame).toContain("fixture launch failure")
+  })
+
+  test("routes a task through LM Studio before launching the recommended CLI", async () => {
+    const routes: string[] = []
+    const launches: string[] = []
+    const session = {
+      id: "session-routed",
+      profileId: "profile-claude",
+      repository: "/tmp/repository",
+      promptDigest: "0".repeat(64),
+      executionMode: "trusted_host" as const,
+      isolationMode: "trusted_host" as const,
+      state: "running" as const,
+      processId: 4321,
+      evidenceDirectory: "/tmp/evidence",
+    }
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{
+          status: "ready",
+          profiles: [
+            { id: "profile-pi", name: "pi", executable: "/opt/bin/pi", readiness: "connected" },
+            { id: "profile-claude", name: "claude", executable: "/opt/bin/claude", readiness: "connected" },
+          ],
+        }}
+        sessions={{ status: "ready", sessions: [] }}
+        repository="/tmp/repository"
+        onRoute={async (_repository, prompt) => {
+          routes.push(prompt)
+          return {
+            status: "ready" as const,
+            decision: {
+              model: "local-router",
+              baseUrl: "http://127.0.0.1:1234/v1",
+              recommendedProfileId: "profile-claude",
+              rankedProfileIds: ["profile-claude", "profile-pi"],
+              rationale: "Claude is best for this repository task.",
+              confidence: 0.91,
+              eligibleProfileIds: ["profile-pi", "profile-claude"],
+              constraints: ["connected_profiles_only", "router_is_advisory"],
+            },
+            profile: {
+              id: "profile-claude",
+              name: "claude",
+              executable: "/opt/bin/claude",
+              readiness: "connected" as const,
+            },
+          }
+        }}
+        onSessionLaunch={async (request) => {
+          launches.push(`${request.profileId}:${request.prompt}:${request.routerDecision?.model}`)
+          return { status: "ready" as const, session }
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    await act(async () => {
+      await setup?.renderOnce()
+      await setup?.mockInput.typeText("run fixture")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    expect(routes).toEqual([])
+
+    openPalette()
+    await typeIntoPalette("trust")
+    press(KeyCodes.RETURN)
+    await settle()
+
+    expect(routes).toEqual(["run fixture"])
+    expect(launches).toEqual(["profile-claude:run fixture:local-router"])
+    const routedFrame = await frame()
+    expect(routedFrame).toContain("Routed to claude")
+    expect(routedFrame.split("Routed to claude").length - 1).toBe(1)
+    expect(routedFrame).toContain("Router model · local-router · CLI model not reported")
+  })
+
+  test("renders the LM Studio routing progress row once", async () => {
+    let resolveRoute!: (result: RouterState) => void
+    const pendingRoute = new Promise<RouterState>((resolve) => {
+      resolveRoute = resolve
+    })
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{
+          status: "ready",
+          profiles: [{ id: "profile-pi", name: "pi", executable: "/opt/bin/pi", readiness: "connected" }],
+        }}
+        sessions={{ status: "ready", sessions: [] }}
+        onRoute={() => pendingRoute}
+        onSessionLaunch={async () => {
+          throw new Error("launch should wait for routing")
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    await act(async () => {
+      await setup?.mockInput.typeText("run fixture")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    openPalette()
+    await typeIntoPalette("trust")
+    press(KeyCodes.RETURN)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const routingFrame = await frame()
+    expect(routingFrame.split("Routing with LM Studio…").length - 1).toBe(1)
+
+    resolveRoute({ status: "unavailable", reason: "fixture complete" })
+    await settle()
+  })
+
+  test("cycles the selected LM Studio router model from the palette", async () => {
+    const routedModels: Array<string | undefined> = []
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{
+          status: "ready",
+          profiles: [{ id: "profile-pi", name: "pi", executable: "/opt/bin/pi", readiness: "connected" }],
+        }}
+        routerModels={{
+          status: "ready",
+          models: ["router-a", "router-b"],
+          activeModel: "router-a",
+        }}
+        sessions={{ status: "ready", sessions: [] }}
+        onRoute={async (_repository, _prompt, model) => {
+          routedModels.push(model)
+          return { status: "unavailable", reason: "fixture complete" }
+        }}
+        onSessionLaunch={async () => {
+          throw new Error("launch should not run after a failed route")
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    expect(await frame()).toContain("Model · router-a")
+    openPalette()
+    await typeIntoPalette("router-model")
+    press(KeyCodes.RETURN)
+    await settle()
+    expect(await frame()).toContain("Model · router-b")
+
+    openPalette()
+    await typeIntoPalette("trust")
+    press(KeyCodes.RETURN)
+    await settle()
+    await act(async () => {
+      await setup?.mockInput.typeText("run with router b")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+    expect(routedModels).toEqual(["router-b"])
+  })
+
+  test("explicit profile selection bypasses advisory routing for that turn", async () => {
+    const routes: string[] = []
+    const launches: string[] = []
+    const session = {
+      id: "session-manual",
+      profileId: "profile-claude",
+      repository: "/tmp/repository",
+      promptDigest: "0".repeat(64),
+      executionMode: "trusted_host" as const,
+      isolationMode: "trusted_host" as const,
+      state: "running" as const,
+      processId: 4321,
+      evidenceDirectory: "/tmp/evidence",
+    }
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        profiles={{
+          status: "ready",
+          profiles: [
+            { id: "profile-pi", name: "pi", executable: "/opt/bin/pi", readiness: "connected" },
+            { id: "profile-claude", name: "claude", executable: "/opt/bin/claude", readiness: "connected" },
+          ],
+        }}
+        sessions={{ status: "ready", sessions: [] }}
+        onRoute={async (_repository, prompt) => {
+          routes.push(prompt)
+          return {
+            status: "ready" as const,
+            decision: {
+              model: "local-router",
+              baseUrl: "http://127.0.0.1:1234/v1",
+              recommendedProfileId: "profile-pi",
+              rankedProfileIds: ["profile-pi", "profile-claude"],
+              rationale: "Pi was recommended.",
+              confidence: 0.6,
+              eligibleProfileIds: ["profile-pi", "profile-claude"],
+              constraints: ["connected_profiles_only", "router_is_advisory"],
+            },
+            profile: {
+              id: "profile-pi",
+              name: "pi",
+              executable: "/opt/bin/pi",
+              readiness: "connected" as const,
+            },
+          }
+        }}
+        onSessionLaunch={async (request) => {
+          launches.push(`${request.profileId}:${request.prompt}`)
+          return { status: "ready" as const, session }
+        }}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    openPalette()
+    await typeIntoPalette("profile-select")
+    press(KeyCodes.RETURN)
+    await settle()
+    openPalette()
+    await typeIntoPalette("trust")
+    press(KeyCodes.RETURN)
+    await settle()
+    await act(async () => {
+      await setup?.mockInput.typeText("run with claude")
+      setup?.mockInput.pressEnter()
+      await setup?.renderOnce()
+    })
+    await settle()
+
+    expect(routes).toEqual([])
+    expect(launches).toEqual(["profile-claude:run with claude"])
   })
 
   test("renders selected session detail and refreshes bounded output", async () => {
@@ -329,7 +708,7 @@ describe("App", () => {
             status: "ready" as const,
             page: {
               sessionId,
-              stdout: "fixture live output\\n",
+              stdout: "fixture live output\n",
               stderr: "",
               cursor: { stdout: 20, stderr: 0 },
               complete: false,
@@ -341,20 +720,19 @@ describe("App", () => {
       { width: 120, height: 32 },
     )
 
-    press(KeyCodes.F5)
     const immediateFrame = await frame()
     await settle()
     const frameText = await frame()
 
-    expect(immediateFrame).toContain("Managed sessions")
+    expect(immediateFrame).toContain("Managed session")
 
     expect(outputCalls[0]).toBe("session-1:0:0")
-    expect(frameText).toContain("Managed sessions")
-    expect(frameText).toContain("Selected running")
+    expect(frameText).toContain("Managed session")
+    expect(frameText).toContain("profile-pi · running")
     expect(frameText).toContain("trusted_host")
-    expect(frameText).toContain("Output tail")
+    expect(frameText).toContain("RESULT · 1 line")
     expect(frameText).toContain("fixture live output")
-    expect(frameText).toContain("/tmp/evidence")
+    expect(frameText).toContain("Evidence · /tmp/")
   })
 
   test("shows the selected session output in the home scrollbox", async () => {
@@ -377,7 +755,7 @@ describe("App", () => {
           status: "ready" as const,
           page: {
             sessionId: session.id,
-            stdout: "home live output\\n",
+            stdout: "home live output\n",
             stderr: "",
             cursor: { stdout: 18, stderr: 0 },
             complete: false,
@@ -391,9 +769,91 @@ describe("App", () => {
     await settle()
     const frameText = await frame()
 
-    expect(frameText).toContain("Session running")
+    expect(frameText).toContain("profile-pi · running")
     expect(frameText).toContain("home live output")
     expect(frameText).toContain("trusted_host")
+  })
+
+  test("renders multiline CLI output as result and diagnostics sections", async () => {
+    const session = {
+      id: "session-1",
+      profileId: "profile-pi",
+      repository: "/tmp/repository",
+      promptDigest: "0".repeat(64),
+      executionMode: "trusted_host" as const,
+      isolationMode: "trusted_host" as const,
+      state: "completed" as const,
+      processId: null,
+      evidenceDirectory: "/tmp/evidence",
+    }
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        sessions={{ status: "ready", sessions: [session] }}
+        onSessionOutput={async () => ({
+          status: "ready" as const,
+          page: {
+            sessionId: session.id,
+            stdout: "Workspace: /tmp/workspace\nREADME.md exists.\n",
+            stderr: "Reading additional input from stdin...\nWarning: diagnostics\n",
+            cursor: { stdout: 41, stderr: 59 },
+            complete: true,
+            outputTruncated: false,
+          },
+        })}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    await settle()
+    const frameText = await frame()
+
+    expect(frameText).toContain("RESULT · 2 lines")
+    expect(frameText).toContain("Workspace: /tmp/workspace")
+    expect(frameText).toContain("README.md exists.")
+    expect(frameText).toContain("DIAGNOSTICS · 2 lines")
+    expect(frameText).toContain("Reading additional input from stdin...")
+    expect(frameText).toContain("Warning: diagnostics")
+    expect(frameText).toContain("COMPLETED")
+    expect(frameText).not.toContain("Workspace: /tmp/workspace README.md exists.")
+  })
+
+  test("labels renderer-bounded output tails without hiding control-plane truncation", async () => {
+    const session = {
+      id: "session-1",
+      profileId: "profile-pi",
+      repository: "/tmp/repository",
+      promptDigest: "0".repeat(64),
+      executionMode: "trusted_host" as const,
+      isolationMode: "trusted_host" as const,
+      state: "completed" as const,
+      processId: null,
+      evidenceDirectory: "/tmp/evidence",
+    }
+    const stdout = Array.from({ length: 60 }, (_, index) => `line-${index}`).join("\n")
+    setup = await testRender(
+      <App
+        controlPlane={readyPlane}
+        sessions={{ status: "ready", sessions: [session] }}
+        onSessionOutput={async () => ({
+          status: "ready" as const,
+          page: {
+            sessionId: session.id,
+            stdout,
+            stderr: "",
+            cursor: { stdout: stdout.length, stderr: 0 },
+            complete: true,
+            outputTruncated: true,
+          },
+        })}
+      />,
+      { width: 120, height: 32 },
+    )
+
+    await settle()
+    const frameText = await frame()
+
+    expect(frameText).toContain("RESULT · 60 lines · tail shown · supervisor truncated")
   })
 
   test("opens the profile view through the palette with discovery and authentication boundaries", async () => {
@@ -436,8 +896,8 @@ describe("App", () => {
     let frameText = await frame()
     expect(frameText).toContain("Command palette")
     expect(frameText).toContain("[u]  session-launch")
-    expect(frameText).toContain("acknowledgement required")
-    expect(frameText).toContain("(1/9)")
+    expect(frameText).toContain("type /trust")
+    expect(frameText).toContain("(1/13)")
 
     await typeIntoPalette("approvals")
     frameText = await frame()
@@ -475,13 +935,13 @@ describe("App", () => {
     )
 
     const before = await frame()
-    expect(before).toContain("› ● pi")
+    expect(before).toContain("› • pi")
 
     openPalette()
     await typeIntoPalette("profile-select")
     press(KeyCodes.RETURN)
     await settle()
-    expect(await frame()).toContain("› ● claude")
+    expect(await frame()).toContain("› • claude")
   })
 
   test("palette unavailable glyph carries a truthful reason", async () => {
@@ -509,7 +969,7 @@ describe("App", () => {
     expect(frameText).toContain("only one ready profile")
   })
 
-  test("hover highlights and click selects the launch target in the Agents sidebar", async () => {
+  test("keeps the session context focused on the selected launch target", async () => {
     setup = await testRender(
       <App
         controlPlane={readyPlane}
@@ -524,18 +984,10 @@ describe("App", () => {
       { width: 120, height: 32 },
     )
 
-    let frameText = await frame()
-    expect(frameText).toContain("› ● pi")
-    expect(frameText).not.toContain("› ● claude")
-
-    await mouseAt("move", "● claude")
-    expect(await frame()).toContain("› ● claude")
-
-    await mouseAt("down", "● claude")
-    await mouseAt("move", "└─")
-    frameText = await frame()
-    expect(frameText).toContain("› ● claude")
-    expect(frameText).toContain("  ● pi")
+    const frameText = await frame()
+    expect(frameText).toContain("› • pi")
+    expect(frameText).toContain("• claude")
+    expect(frameText).not.toContain("› • claude")
   })
 
   test("clicking a palette entry runs it and closes the palette", async () => {
@@ -570,7 +1022,9 @@ describe("App", () => {
       { width: 120, height: 32 },
     )
 
-    press(KeyCodes.F2)
+    openPalette()
+    await typeIntoPalette("overview")
+    press(KeyCodes.RETURN)
     const frameText = await frame()
 
     expect(frameText).toContain("Odessus")

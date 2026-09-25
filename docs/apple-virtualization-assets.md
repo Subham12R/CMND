@@ -48,6 +48,25 @@ built and signed locally:
 scripts/build-apple-virtualization-helper.sh
 ```
 
+## Reproducible Ubuntu ARM64 assets
+
+On an Apple Silicon Mac, the repository can build a complete local asset set
+with OrbStack's ARM64 Ubuntu machine. It does not change the global Docker
+context:
+
+```bash
+scripts/build-apple-assets.sh --auto-start-orbstack --force --integration
+source dist/apple-virtualization/env
+```
+
+The builder creates the guest agent, signed helper, Ubuntu rootfs, initrd, and
+kernel configuration. It decompresses Ubuntu's kernel and normalizes its
+EFI/PE wrapper into a raw uncompressed ARM64 `Image` for
+`VZLinuxBootLoader`; the generated `manifest.json` records SHA-256 digests.
+The helper loads the sibling `initrd` and boots the rootfs with virtio-vsock
+and virtio-fs modules. `--integration` is opt-in and runs the real VM lifecycle
+check; omit it when only generating assets.
+
 Verify readiness without starting a VM:
 
 ```bash

@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from odessus.models import (
     ApprovalStatus,
     Capability,
 )
+from odessus.extensions import ExtensionManifest
 
 
 class _Cursor:
@@ -397,6 +399,68 @@ class ControlStoreApprovalTests(unittest.TestCase):
         self.assertIn("INSERT INTO odessus_capability_requests", queries)
 
 
+class ControlStoreExtensionTests(unittest.TestCase):
+    def test_save_extension_upserts_metadata_without_source_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "skill.md"
+            source.write_text("fixture", encoding="utf-8")
+            manifest = ExtensionManifest(
+                id=UUID("25c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+                name="fixture skill",
+                version="1.0.0",
+                source_path=source,
+                kind="skill",
+                content_digest="a" * 64,
+                compatible_profile_kinds=("pi",),
+            )
+            connection = _SequenceConnection([])
+            store = ControlStore(
+                socket_directory=Path("/private/tmp/odessus-postgres"),
+                database="odessus",
+                connect=lambda conninfo, *, connect_timeout: connection,
+            )
+
+            result = store.save_extension(manifest)
+
+        self.assertTrue(result.available)
+        self.assertEqual(result.extension, manifest)
+        query = connection.cursor_instance.executed[0]
+        self.assertIn("odessus_extensions", query)
+        self.assertIn("ON CONFLICT", query)
+        self.assertNotIn("fixture", query)
+
+    def test_list_extensions_rehydrates_validated_metadata(self):
+        extension_id = UUID("25c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "skill.md"
+            source.write_text("fixture", encoding="utf-8")
+            connection = _SequenceConnection(
+                [],
+                all_rows=[(
+                    extension_id,
+                    "fixture skill",
+                    "1.0.0",
+                    str(source),
+                    "skill",
+                    "a" * 64,
+                    ["pi"],
+                    "registered",
+                )],
+            )
+            store = ControlStore(
+                socket_directory=Path("/private/tmp/odessus-postgres"),
+                database="odessus",
+                connect=lambda conninfo, *, connect_timeout: connection,
+            )
+
+            result = store.list_extensions()
+
+        self.assertTrue(result.available)
+        self.assertEqual(result.extensions[0].id, extension_id)
+        self.assertEqual(result.extensions[0].compatible_profile_kinds, ("pi",))
+        self.assertIn("ORDER BY created_at DESC", connection.cursor_instance.executed[0])
+
+
 class ControlStoreSessionTests(unittest.TestCase):
     def test_list_sessions_rehydrates_newest_first_durable_records(self):
         profile_id = UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
@@ -555,7 +619,7 @@ class ControlStoreSessionTests(unittest.TestCase):
 class ControlStoreMigrationTests(unittest.TestCase):
     def test_initialize_applies_initial_schema_once_and_reports_version(self):
         connection = _SequenceConnection(
-            [("0.8.6",), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (8,)]
+            [("0.8.6",), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (9,)]
         )
         store = ControlStore(
             socket_directory=Path("/private/tmp/odessus-postgres"),
@@ -566,8 +630,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
         schema = store.initialize()
 
         self.assertTrue(schema.available)
-        self.assertEqual(schema.version, 8)
-        self.assertEqual(schema.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8))
+        self.assertEqual(schema.version, 9)
+        self.assertEqual(schema.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9))
         self.assertTrue(schema.initial_migration_applied)
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertIn("odessus_schema_migrations", queries)
@@ -575,6 +639,7 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertIn("odessus_managed_sessions", queries)
         self.assertIn("odessus_capability_requests", queries)
         self.assertIn("odessus_approval_grants", queries)
+        self.assertIn("odessus_extensions", queries)
         self.assertIn("decision_reason", queries)
         self.assertIn("apple_virtualization", queries)
         self.assertIn("hyperv", queries)
@@ -583,7 +648,19 @@ class ControlStoreMigrationTests(unittest.TestCase):
 
     def test_initialize_reports_existing_schema_without_reapplying_migration(self):
         connection = _SequenceConnection(
-            [("0.8.6",), None, None, None, None, None, None, None, None, (8,)]
+            [
+                ("0.8.6",),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                (9,),
+            ]
         )
         store = ControlStore(
             socket_directory=Path("/private/tmp/odessus-postgres"),
@@ -594,7 +671,7 @@ class ControlStoreMigrationTests(unittest.TestCase):
         schema = store.initialize()
 
         self.assertTrue(schema.available)
-        self.assertEqual(schema.version, 8)
+        self.assertEqual(schema.version, 9)
         self.assertEqual(schema.applied_versions, ())
         self.assertFalse(schema.initial_migration_applied)
 

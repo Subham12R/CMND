@@ -7,7 +7,7 @@ import threading
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 from uuid import UUID
 
 from odessus.control_store import (
@@ -49,6 +49,7 @@ class LaunchRequest:
     prompt: str
     requirements: TaskRequirements
     timeout_seconds: float = 1800.0
+    router_decision: Mapping[str, object] | None = None
 
     def validate(self) -> None:
         self.requirements.validate()
@@ -58,6 +59,19 @@ class LaunchRequest:
             raise ValueError("prompt must not be blank")
         if self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        if self.router_decision is not None:
+            if not isinstance(self.router_decision, Mapping):
+                raise ValueError("router_decision must be an object")
+            try:
+                encoded_router_decision = json.dumps(
+                    self.router_decision,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+            except (TypeError, ValueError) as error:
+                raise ValueError("router_decision must be JSON-serializable") from error
+            if len(encoded_router_decision) > 8_192:
+                raise ValueError("router_decision is too large")
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +146,7 @@ class _RuntimeSession:
     process: _RunningProcess
     evidence: EvidenceWriter
     source_hash: str
+    sessions_root: Path
     timeout_seconds: float
     completed: threading.Event
 
@@ -318,6 +333,17 @@ class ControlPlane:
                 },
             )
             evidence.write_json("decision.json", decision)
+            if request.router_decision is not None:
+                evidence.write_json("router.json", dict(request.router_decision))
+                recommended_profile_id = request.router_decision.get("recommended_profile_id")
+                evidence.record_event(
+                    "router_recommendation",
+                    {
+                        "recommended_profile_id": recommended_profile_id
+                        if isinstance(recommended_profile_id, str)
+                        else None,
+                    },
+                )
             argv = self._profiles.render_launch_argv(
                 profile,
                 prompt=request.prompt,
@@ -358,6 +384,7 @@ class ControlPlane:
             process=process,
             evidence=evidence,
             source_hash=snapshot.source_hash,
+            sessions_root=self._sessions_root,
             timeout_seconds=request.timeout_seconds,
             completed=threading.Event(),
         )
@@ -530,7 +557,11 @@ class ControlPlane:
             evidence.write_text_file("stderr.txt", result.stderr)
             try:
                 original_unchanged = (
-                    hash_tree(runtime.session.repository) == runtime.source_hash
+                    hash_tree(
+                        runtime.session.repository,
+                        sessions_root=runtime.sessions_root,
+                    )
+                    == runtime.source_hash
                 )
             except OSError:
                 original_unchanged = False

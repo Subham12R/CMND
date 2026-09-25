@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import unittest
@@ -219,6 +220,42 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertNotIn("Finish the fixture.", events)
         self.assertIn(result.session.prompt_digest, events)
         self.assertFalse(result.session.workspace.exists())
+
+    def test_router_decision_must_be_json_serializable(self):
+        request = replace(self.request, router_decision={"confidence": object()})
+
+        with self.assertRaisesRegex(ValueError, "JSON-serializable"):
+            request.validate()
+
+    def test_launch_persists_the_advisory_router_decision_with_session_evidence(self):
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=True)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+        router_decision = {
+            "model": "local-router",
+            "recommended_profile_id": str(PROFILE_ID),
+            "ranked_profile_ids": [str(PROFILE_ID)],
+            "rationale": "Fixture profile is connected.",
+            "confidence": 0.5,
+        }
+        request = replace(self.request, router_decision=router_decision)
+
+        launched = control_plane.launch_session(
+            request,
+            trusted_host_confirmation=True,
+        )
+
+        self.assertEqual(launched.status, "running")
+        evidence = launched.session.evidence_directory
+        self.assertEqual(json.loads((evidence / "router.json").read_text()), router_decision)
+        events = (evidence / "events.jsonl").read_text(encoding="utf-8")
+        self.assertIn("router_recommendation", events)
+        control_plane.cancel_session(launched.session.id, "test cleanup")
 
     def test_running_session_output_is_incremental_and_typed(self):
         store = _Store(self.profile)
