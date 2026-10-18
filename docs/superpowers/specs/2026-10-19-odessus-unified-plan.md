@@ -444,6 +444,14 @@ real sign-in/API call. Every item must give the expected allow/deny result.
 
 ## 7. Codebase index (Cursor-style, local)
 
+> **Update (2026-10-19, research note `docs/research/2026-10-19-cursor-indexing-and-regex-search.md`):**
+> Cursor retired server-side embedding search in July 2026. Its Search docs
+> say Instant Grep "builds and queries its index on your machine" and Cursor
+> "does not store embeddings of your codebase for search". Odessus therefore
+> makes the **sparse n-gram regex index the primary search** (implemented in
+> `server/odessus/index/regex_index.py`), and keeps EmbeddingGemma 2 semantic
+> search as an optional layer for conceptual queries.
+
 - **Merkle views from git:** leaf = (path, git blob id). Clean files are free
   (`git ls-tree`); only dirty or untracked files are hashed. There's one root
   per worktree state and per checkpoint.
@@ -568,7 +576,7 @@ and 5. Phase 7 needs 5 and 6.
 | D7 | Planner default: connected agent in plan mode until a local planner model is chosen | Proposed |
 | D8 | Parallel steps off in v1 | Proposed |
 | D9 | TUI frozen at Phase 4 | Proposed |
-| D10 | Embedding model picked in Phase 5 (≤ 1 GB resident) | Open |
+| D10 | Embedding model: **EmbeddingGemma 2** (Apache-2.0; 768-dim, Matryoshka 512/256/128; 8k context; MTEB code 78.68 at 768d). Served locally via LM Studio `/v1/embeddings` (GGUF); documents embedded as `title: none` so vectors cache by chunk id; queries as `task: code retrieval`. The MLX build needs a pinned mlx-vlm branch, so it's a later option | Decided |
 
 ## 13. Still to verify (each blocks only its own phase)
 

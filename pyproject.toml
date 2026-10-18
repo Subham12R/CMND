@@ -9,6 +9,7 @@ description = "Policy-driven local repository execution harness"
 requires-python = ">=3.11"
 dependencies = [
     "psycopg[binary]>=3.2,<4",
+    "sqlite-vec>=0.1.9,<0.2",
 ]
 
 [project.scripts]
