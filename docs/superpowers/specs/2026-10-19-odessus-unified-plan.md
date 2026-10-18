@@ -15,11 +15,18 @@ Odessus becomes a **local daemon (`odessusd`, Python)** that owns plans,
 threads, runs, worktrees, checkpoints, a codebase index, and sandboxed agent
 processes. A **SwiftUI app** is a thin client over a Unix-socket RPC, laid out
 like T3 Code. A **generative model writes plans**; a **local decision model
-(Kev) makes typed routing decisions**. **Deterministic policy and OS
-sandboxes hold all authority**; models only advise. Agents run inside a
-**Seatbelt sandbox by default**, in Docker or an Apple VM when policy requires
-it, and on the bare host only with an explicit opt-in. The Wasmtime tier is
-removed.
+(Kev on MLX via mlx-lm) makes typed routing decisions**. **Deterministic
+policy and the OS sandbox hold all authority**; models only advise.
+
+**Odessus never runs agents in its own VMs.** It launches the agent CLIs you
+already have installed and signed in (Claude Code, Codex, Antigravity `agy`,
+Cursor `cursor-agent`, OpenCode, Pi, Gemini) with *your* subscriptions,
+drives them through their own protocols, and shows their conversations
+natively in the app. Each agent runs inside a **Seatbelt sandbox** on your Mac,
+confined to a **local git worktree**. Sandbox enforcement and sensitivity
+checks are always on. Docker and the Apple VM are retained but deferred, and
+the Wasmtime tier is removed. Before anything leaves the machine, Odessus asks
+whether to **raise a PR** or **merge into your local main branch**.
 
 ---
 
@@ -109,12 +116,24 @@ lifecycle (fixes H10).
 
 | Target | Enforced by | Use | Default? |
 | --- | --- | --- | --- |
-| `seatbelt` | macOS Seatbelt profile (`sandbox-exec`) | agent runs on your subscriptions | **Yes** |
-| `docker` (OrbStack) | container, internal network + egress proxy | native toolchains, untrusted dependencies | policy-selected |
-| `apple_virtualization` | per-session ARM64 Linux VM | high-sensitivity steps | policy-selected |
+| `seatbelt` | macOS Seatbelt profile (`sandbox-exec`) | **every agent run**, on your own signed-in CLIs | **Yes** |
+| `seatbelt_strict` | same, plus: network limited to the provider's API hosts, no extra allowlist, Supervised permission mode forced | high-sensitivity steps | policy-selected |
 | `trusted_host` | nothing | explicit, per-launch opt-in; always shown as a warning | No |
+| `docker` (OrbStack) | container | **retained, deferred**: later, only for one-off untrusted *commands* an agent asks for via `request_capability` (e.g. installing an unknown package), never for the agent itself | — |
+| `apple_virtualization` | per-session ARM64 Linux VM | **retained, deferred** (same as Docker) | — |
 | `firecracker` | retained, deferred | future Linux/KVM host | — |
 | ~~`wasmtime`~~ | removed (H13) | — | — |
+
+**Why no virtualization for agents.** Your agents authenticate with your
+subscriptions through the macOS Keychain and their own state directories.
+Inside a Linux VM or container those logins don't exist, so you'd have to
+switch to API keys. Running agents on the host under Seatbelt keeps every
+subscription working, and it's what makes Antigravity, Cursor, and the rest
+usable. **The one correction:** "we don't run them in our VMs" doesn't mean
+"they don't need a sandbox". The agent still runs shell commands on your Mac,
+so Seatbelt is the boundary that stops it writing outside the worktree,
+reading `~/.ssh`, or reaching arbitrary hosts. That is why sandboxing stays
+mandatory.
 
 ### 3.1 Main-checkout guard (fixes P15)
 
@@ -144,15 +163,26 @@ A generated, per-run profile. It is deny-default, then allows:
   provider's sandbox option to "none" *inside* ours. **This must be verified
   per CLI before Phase 3 ships** (§11).
 - **Risk:** Apple marks `sandbox-exec` deprecated but still ships it. If it
-  breaks, policy routes to Docker/Apple VM and blocks; it never falls back to
-  `trusted_host`.
+  breaks, policy blocks agent runs and says why; it never falls back to
+  `trusted_host` silently (you can still opt in explicitly).
 
 ### 3.3 Provider credentials per target (fixes P7)
 
-| Target | Credential path |
-| --- | --- |
-| `seatbelt`, `trusted_host` | the user's own login (Keychain/state dir). Subscriptions work. |
-| `docker`, `apple_virtualization` | **API keys only**, injected from Keychain per session, never written to image, rootfs, or evidence. Subscription OAuth is **not** supported inside these targets. The UI says so before launch, and steps that require subscription-only providers can't be routed there. |
+- Agents always use **their own sign-in** (Keychain or their state
+  directory), read in place. Odessus never copies, stores, or proxies provider
+  credentials.
+- Each adapter declares the state directories, Keychain/mach services, and API
+  hosts its CLI needs, and the Seatbelt profile allows exactly those.
+- Agents are reached through their **CLIs/SDKs**, not their IDEs. The Cursor
+  and Antigravity GUI apps can't be embedded; `cursor-agent` and `agy` can.
+  T3 Code already has adapters for both.
+- **What "embedding their chats" means:** Odessus starts the CLI, speaks its
+  protocol, and turns its events into our timeline. The provider keeps its own
+  transcript too (e.g. Claude's local session files), so a session can later be
+  resumed in the provider's own UI. Importing *existing* provider sessions into
+  Odessus is a later, optional feature.
+- If Docker/VM targets are revived later, they get API keys only, and only for
+  commands, never for agents.
 
 ---
 
@@ -270,10 +300,21 @@ You do three things: **Plan**, **Run/approve**, **Land**.
    `stale`, and the UI offers "re-run stale steps" or "discard". Provider
    conversations that can't roll back are restarted with a handoff summary.
    Nothing is silently kept on top of reverted code.
-7. **Landing never touches a dirty checkout (fixes P14).** *Apply* merges
-   `odessus/<plan>` into your branch **only if your main checkout is clean and
-   on that branch**. Otherwise it leaves the branch for you and says why. *PR*
-   pushes the branch. *Discard* drops worktree and refs. Each is an operator
+7. **Landing always asks first, and never touches a dirty checkout
+   (fixes P14).** When a plan is done, Odessus first brings it up to date in
+   the plan worktree: it merges your current local `main` into
+   `odessus/<plan>` there, lets an agent resolve any conflicts, and re-runs the
+   acceptance checks. Your main checkout stays untouched during all of this.
+   Then it asks:
+   - **Raise PR**: push `odessus/<plan>` and open a PR. This is the only path
+     that sends anything off the machine, and it needs this explicit choice.
+   - **Merge into local main**: fast-forward your local `main` to the plan
+     branch. Allowed only if your main checkout is clean and on `main`;
+     otherwise Odessus refuses, says why, and leaves the branch for you. It
+     never stashes or resets your work.
+   - **Keep branch** (decide later) or **Discard** (drop worktree, branch, and
+     refs).
+   Nothing is pushed without this prompt, and each choice is an operator
    command with evidence.
 8. **Cleanup by leases.** A worktree is held while any run, unlanded accepted
    step, or open PR needs it. Settle removes unleased worktrees and prunes
@@ -406,7 +447,7 @@ role**, loaded lazily and unloaded after idle (LRU). Target budget on 24 GB:
 
 | Role | Model | Approx. resident |
 | --- | --- | --- |
-| Router | Kev-4B (MLX) → Kev-0.8B once fine-tuned | ~8 GB → ~2 GB |
+| Router | Kev-4B on MLX (via mlx-lm) → Kev-0.8B once fine-tuned | ~8 GB → ~2 GB |
 | Embeddings | a small code embedding model (to be picked) | ≤ 1 GB |
 | Planner | LM Studio model **or** a connected agent in plan mode | 0 GB when an agent plans |
 
@@ -424,6 +465,22 @@ never download or load models.
 | Kev-0.8B | Yes | new-source 0.648–0.697; trained-source ~0.83 | Yes, cheap |
 | laya-mlx | Yes, ~0.9 GB, 13 ms (M3 Max) | near-chance zero-shot; 512-token English context | GPU recipe |
 | Strands Decider 2B | Yes, ~153 ms (M3) | JevBench 0.723 | Yes |
+
+**Runtime: Kev on MLX through mlx-lm.** Kev's server (`kev.serve`, extras
+`serve`/`mlx`) runs on mlx-lm (`>=0.31.3,<0.32`) on Apple Silicon. Two
+caveats:
+
+1. Kev answers through its own pointer head on top of the Qwen3.5 base plus a
+   LoRA adapter. That's why it returns typed probabilities instead of text,
+   and why plain `mlx_lm.server` (an OpenAI-style chat server) **can't** serve
+   it. We run Kev's server, which uses mlx-lm underneath.
+2. Kev still installs `torch`, `transformers`, and `peft` as core
+   dependencies, and needs Python 3.12–3.13 (Odessus allows ≥ 3.11). So it
+   runs as a **separate uv environment and child process** on 127.0.0.1,
+   supervised by the daemon. A later slim option is a small Odessus-owned
+   loader: mlx-lm loads base + adapter, and we reimplement only the pointer-head
+   readout, which drops torch. That's worth doing only if the bake-off picks
+   Kev.
 
 **Recommendation:** start with Kev-4B; fine-tune toward Kev-0.8B; laya-mlx only
 as an optional yes/no pre-gate if latency is a measured problem; cloud decision
@@ -481,20 +538,21 @@ This requires model downloads, so it waits for your go-ahead.
 
 | Phase | Scope | Fixes | Acceptance check |
 | --- | --- | --- | --- |
-| **0. Decisions + hygiene** | Approve this doc; remove Wasmtime (executor, CLI, tests, dependency, enum; Tier 1 re-targeted); untrack `graphify-out/`; `contracts/` skeleton; glossary in CONTEXT.md; mark `docs/AGENTS.md` as pending rewrite | H13, H15 | `uv run pytest` green; no `wasmtime` import; glossary merged |
+| **0. Decisions + hygiene** | Approve this doc; mark Docker/Apple VM executors deferred (code and tests kept, removed from default routing); remove Wasmtime (executor, CLI, tests, dependency, enum; Tier 1 re-targeted); untrack `graphify-out/`; `contracts/` skeleton; glossary in CONTEXT.md; mark `docs/AGENTS.md` as pending rewrite | H13, H15 | `uv run pytest` green; no `wasmtime` import; glossary merged |
 | **1. Daemon + store + protocol** | `odessusd` under launchd; `control.sqlite` event log, receipts, outbox, recovery; JSON-RPC snapshot/subscribe; operator-capability split; Keychain secrets; env allowlist; incremental evidence; resource scheduler skeleton; current headless launch re-expressed as a Run | H5–H10, H12, H14, P1, P5, P17 | Client killed mid-run → run continues; reconnect has no gaps/dupes; `kill -9` daemon → every `running` row reconciled; a non-operator client can't approve; child env contains only allowlisted keys |
-| **2. Plans, worktrees, checkpoints** | Plan/Step/Thread/Run model; plan worktree outside the repo; checkpoint refs with hygiene; accept / revert-cascade / land rules; leases; `worktree.toml`; APFS clones; main-checkout guard | H1, H2, P4, P10, P13–P15 | Agent edit reviewable as a diff; revert of step 2 marks step 3 stale; Apply refuses on a dirty main checkout; no `.env` in any checkpoint object |
-| **3. Adapters + Seatbelt + approvals** | Capability-flagged adapters: Claude stream-JSON, Codex app-server; headless template as weak tier; prompt via protocol; approval bridging + permission modes; generated Seatbelt profile + proxy allowlist per provider; `odessus-mcp` stdio shim with limits | H3, H4, P3, P6 | Follow-up and interrupt work; a Supervised command waits for operator approval; under Seatbelt, writing outside the worktree, opening the daemon socket, and a direct network connect all fail while provider API calls succeed; delegation beyond depth 2 is refused |
+| **2. Plans, worktrees, checkpoints** | Plan/Step/Thread/Run model; local plan worktree outside the repo; checkpoint refs with hygiene; accept / revert-cascade; land prompt (Raise PR / Merge into local main / Keep / Discard); leases; `worktree.toml`; APFS clones; main-checkout guard | H1, H2, P4, P10, P13–P15 | Agent edit reviewable as a diff; revert of step 2 marks step 3 stale; nothing is pushed without the land prompt; Merge into local main refuses on a dirty main checkout; no `.env` in any checkpoint object |
+| **3. Adapters + Seatbelt + approvals** | Capability-flagged adapters for your own signed-in CLIs: Claude stream-JSON, Codex app-server, then Antigravity (`agy`) and Cursor (`cursor-agent`); headless template as weak tier; `seatbelt` / `seatbelt_strict` profiles; prompt via protocol; approval bridging + permission modes; generated Seatbelt profile + proxy allowlist per provider; `odessus-mcp` stdio shim with limits | H3, H4, P3, P6 | Follow-up and interrupt work; a Supervised command waits for operator approval; under Seatbelt, writing outside the worktree, opening the daemon socket, and a direct network connect all fail while provider API calls succeed; delegation beyond depth 2 is refused |
 | **4. SwiftUI MVP** | OdessusKit + app: sidebar, timeline, composer, approvals, diff, menu bar, notifications, SMAppService | — | Full loop from the app: plan → run → approve → diff → revert → land; idle CPU ≈ 0 |
 | **5. Index** | `index.sqlite`; git-based Merkle views; tree-sitter chunks; FTS5 + ripgrep; embeddings in sqlite-vec; view-filtered hybrid query; FSEvents; exclusions; readiness | P9 | New worktree lexically searchable < 1 s on this repo; an edit re-embeds only that file; plan A never sees plan B's unlanded code; secrets never indexed |
 | **6. Planner + router** | Generative planner with validation; Kev router via model host; sensitivity floor; deterministic-first step results; bake-off (after download approval); label capture | H11, P2, P8, P16, P18 | A goal yields an editable plan; routing evidence records probabilities; a model can't lower sensitivity; a failing test can't be passed by the model |
 | **7. Parallel + best-of-N** | Sibling worktrees; file-set + hot-file gate; ordered 3-way replay; integrated re-check | P12 | Disjoint steps run concurrently; a conflicting replay returns to review; integrated check runs every time |
-| **8. Isolated targets for agents** | Run adapters in Docker / Apple VM with API-key injection; subscription-only providers blocked there with an explanation | P7 | A high-sensitivity step runs Codex/Claude in the Apple VM, labeled `apple_virtualization`; unavailable target blocks and never downgrades |
+| **8. Deferred: isolated command targets** | Only if needed: Docker / Apple VM for one-off untrusted *commands* requested via `request_capability`; never for agents | P7 | A requested command runs in the container with allowlisted egress and no provider credentials; the agent itself stays on the host under Seatbelt |
 | **9. Always-on remote clients** (post-MVP) | Daemon on an always-on Mac; authenticated remote transport; scheduled runs | — | A plan started from another device completes while the client is offline; reconnect replays from cursor |
 
 Dependencies: 0 → 1 → 2 → 3 → 4. Phase 4 UI work can start on fixture event
 streams once the Phase 1 contract is frozen. Phase 5 can start after Phase 2.
-Phase 6 needs 3 and 5. Phase 7 needs 5 and 6. Phase 8 needs 3.
+Phase 6 needs 3 and 5. Phase 7 needs 5 and 6. Phase 8 is deferred and
+optional.
 
 ---
 
@@ -504,11 +562,12 @@ Phase 6 needs 3 and 5. Phase 7 needs 5 and 6. Phase 8 needs 3.
 | --- | --- | --- |
 | D1 | Control plane language | Python daemon; Swift client only |
 | D2 | Store | SQLite (two files); Postgres optional |
-| D3 | Default target | `seatbelt`; `trusted_host` opt-in only |
+| D3 | Default target | **Decided:** `seatbelt` always on, `seatbelt_strict` for high sensitivity; `trusted_host` opt-in only; no VMs for agents |
 | D4 | Planner default | Pluggable; a connected agent in plan mode until a local planner model is chosen |
-| D5 | Router | Kev-4B now, Kev-0.8B after fine-tuning; bake-off first |
+| D5 | Router | **Decided:** Kev on MLX via mlx-lm (Kev's server in its own uv env); Kev-4B first, Kev-0.8B after fine-tuning; bake-off confirms |
 | D6 | TUI | Freeze at Phase 4 (keeping it means also giving it an operator key) |
-| D7 | Landing default | One commit per accepted step on the plan branch |
+| D7 | Landing | **Decided:** local worktrees; at land time always ask Raise PR / Merge into local main / Keep / Discard; one commit per accepted step on the plan branch |
+| D10 | Docker / Apple VM | **Decided:** retained but deferred; not used for agents (subscriptions only work on the host) |
 | D8 | Parallel steps in v1 | Off; enable in Phase 7 |
 | D9 | Embedding model | Pick in Phase 5 (≤ 1 GB resident) |
 
@@ -523,7 +582,8 @@ Phase 6 needs 3 and 5. Phase 7 needs 5 and 6. Phase 8 needs 3.
   each CLI's default permission mode.
 - **Phase 4:** Keychain access-group restriction works for an ad-hoc/dev-signed
   app, or a Developer ID signature is needed.
-- **Phase 6:** Kev-4B real memory and latency on this M5 alongside 2 agents.
+- **Phase 3:** `agy` and `cursor-agent` structured/headless protocols and the files, Keychain services, and hosts each needs under Seatbelt.
+- **Phase 6:** Kev-4B real memory and latency on this M5 (mlx-lm backend) alongside 2 agents.
 
 ## Sources
 
