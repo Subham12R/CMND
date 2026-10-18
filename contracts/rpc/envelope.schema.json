@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/rpc/envelope.schema.json",
+  "title": "RPC envelope",
+  "description": "JSON-RPC 2.0 frames on ~/.odessus/odessusd.sock. Operator methods also carry operator_proof.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/notification" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id", "method", "params"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "method": { "type": "string", "pattern": "^[a-z_]+(\\.[a-z_]+)*$" },
+        "params": {
+          "type": "object",
+          "properties": {
+            "command_id": {
+              "$ref": "../domain/common.schema.json#/$defs/id",
+              "description": "Idempotency key for command and operator methods; duplicates return the same receipt."
+            },
+            "operator_proof": {
+              "type": "string",
+              "description": "HMAC from the app-held operator key; required for operator methods."
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": "string" },
+        "result": {},
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "integer" },
+            "message": { "type": "string" },
+            "data": {}
+          }
+        }
+      },
+      "oneOf": [{ "required": ["result"] }, { "required": ["error"] }]
+    },
+    "notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "method", "params"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "method": { "const": "events" },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["subscription_id", "events"],
+          "properties": {
+            "subscription_id": { "type": "string" },
+            "events": {
+              "type": "array",
+              "items": { "$ref": "../events/event-envelope.schema.json" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

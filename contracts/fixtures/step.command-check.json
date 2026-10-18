@@ -1,0 +1,12 @@
+{
+  "id": "22222222-2222-4222-8222-222222222222",
+  "plan_id": "11111111-1111-4111-8111-111111111111",
+  "ordinal": 1,
+  "title": "Add the flag and a test",
+  "instructions": "Add --version to the argument parser and cover it with a unit test.",
+  "acceptance_check": { "kind": "command", "argv": ["uv", "run", "--with", "pytest", "python", "-m", "pytest", "tests", "-q"] },
+  "depends_on": [],
+  "file_set": ["server/odessus/cli.py", "tests/unit/test_cli.py"],
+  "sensitivity": "low",
+  "status": "running"
+}

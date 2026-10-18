@@ -485,16 +485,6 @@ class GuestCommandTests(unittest.TestCase):
     def request(self, argv=("bash", "-c", "echo hi")):
         return ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=argv)
 
-    def test_wasmtime_executor_never_accepts_run_command(self):
-        from odessus.wasmtime_executor import WasmtimeExecutor
-
-        with tempfile.TemporaryDirectory() as directory:
-            executor = WasmtimeExecutor(Path(directory))
-
-            report = executor.can_run(self.request())
-
-            self.assertFalse(report.supported)
-
     def test_guest_command_success_captures_output_and_exit_code(self):
         with tempfile.TemporaryDirectory() as directory:
             fake = FakeRunner(run_stdout="hi\n")

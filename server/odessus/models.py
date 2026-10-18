@@ -28,7 +28,6 @@ class ExecutionMode(StrEnum):
 
 class IsolationMode(StrEnum):
     NONE = "none"
-    WASMTIME = "wasmtime"
     DOCKER = "docker"
     FIRECRACKER = "firecracker"
     APPLE_VIRTUALIZATION = "apple_virtualization"
@@ -116,7 +115,6 @@ def transition_session_state(
 
 class ExecutionTier(StrEnum):
     TIER0 = "tier0"
-    TIER1 = "tier1"
     TIER2 = "tier2"
     TRUSTED_HOST = "trusted_host"
     BLOCKED = "blocked"
@@ -124,7 +122,6 @@ class ExecutionTier(StrEnum):
 
 class BackendKind(StrEnum):
     HOST = "host"
-    WASMTIME = "wasmtime"
     FIRECRACKER = "firecracker"
     APPLE_VIRTUALIZATION = "apple_virtualization"
     HYPERV = "hyperv"

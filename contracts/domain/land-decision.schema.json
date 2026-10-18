@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/land-decision.schema.json",
+  "title": "Land decision",
+  "description": "The operator's answer to the land prompt. Nothing is pushed or merged without one.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["plan_id", "choice", "acknowledged_execution_relevant_files"],
+  "properties": {
+    "plan_id": { "$ref": "common.schema.json#/$defs/id" },
+    "choice": { "enum": ["raise_pr", "merge_local_main", "keep_branch", "discard"] },
+    "acknowledged_execution_relevant_files": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Must equal the plan's flagged files for raise_pr and merge_local_main."
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "method": "events",
+  "params": {
+    "subscription_id": "sub-1",
+    "events": [
+      {
+        "sequence": 43,
+        "event_id": "88888888-8888-4888-8888-888888888888",
+        "type": "step.accepted",
+        "aggregate": { "kind": "step", "id": "22222222-2222-4222-8222-222222222222" },
+        "command_id": null,
+        "occurred_at": "2026-10-19T09:08:00Z",
+        "payload": {}
+      }
+    ]
+  }
+}

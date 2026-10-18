@@ -47,12 +47,15 @@ from odessus.session import SessionOutcome, SessionRunner
 from odessus.secrets import SecretsError, load_secrets
 from odessus.stdio import default_store, serve_stdio
 from odessus.tasks import TaskValidationError, load_task
-from odessus.wasmtime_executor import WasmtimeExecutor
 
 
 EXIT_OK = 0
 EXIT_BLOCKED = 2
 EXIT_FAILED = 3
+
+# Docker and the Apple VM are retained but deferred: agents run on the host
+# under their own sign-ins, so these backends are routable only on request.
+DEFERRED_BACKENDS_ENV = "ODESSUS_ENABLE_DEFERRED_BACKENDS"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,22 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
     decide_parser.add_argument("--approve-high", action="store_true")
     decide_parser.add_argument("--json", action="store_true")
 
-    wasm = commands.add_parser("wasm")
-    wasm_commands = wasm.add_subparsers(dest="wasm_command", required=True)
-
-    probe_parser = wasm_commands.add_parser("probe")
-    probe_parser.add_argument("--repository", type=Path, required=True)
-    probe_parser.add_argument("--task", type=Path, required=True)
-    probe_parser.add_argument("--path", default="package.json")
-    probe_parser.add_argument("--json", action="store_true")
-
     run_parser = commands.add_parser("run")
     run_parser.add_argument("--repository", type=Path, required=True)
     run_parser.add_argument("--task", type=Path, required=True)
     run_parser.add_argument(
         "--path",
         default="package.json",
-        help="file inspected when the policy selects the Wasmtime tier",
+        help="file inspected when no command is given",
     )
     run_parser.add_argument("--approve-high", action="store_true")
     run_parser.add_argument(
@@ -112,6 +106,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(".odessus/sessions"),
     )
     run_parser.add_argument("--json", action="store_true")
+    run_parser.add_argument(
+        "--enable-deferred-backends",
+        action="store_true",
+        help=(
+            "allow the deferred Docker and Apple VM backends "
+            f"(or set {DEFERRED_BACKENDS_ENV}=1)"
+        ),
+    )
     run_parser.add_argument(
         "--exec",
         dest="exec_command",
@@ -347,30 +349,6 @@ def run_decide(args) -> int:
     return EXIT_OK
 
 
-def run_wasm_probe(args) -> int:
-    requirements = load_task(args.task)
-    runner = SessionRunner(
-        executors={"wasmtime": lambda ws, req: WasmtimeExecutor(ws)}
-    )
-    outcome = runner.run(
-        args.repository,
-        requirements,
-        request=ExecutionRequest(OperationKind.INSPECT_FILE, args.path),
-    )
-
-    if args.json:
-        _print_json(_outcome_document(outcome))
-    else:
-        print(f"tier: {outcome.decision.selected_tier.value}")
-        print(f"status: {outcome.result.status}")
-        if outcome.result.value is not None:
-            print(f"value: {outcome.result.value}")
-        if outcome.result.error:
-            print(f"error: {outcome.result.error}")
-
-    return _exit_code_for_status(outcome.result.status)
-
-
 def _host_backend_document(report: HostBackendReport) -> dict[str, object]:
     return {
         "mode": report.mode.value if report.mode is not None else None,
@@ -597,24 +575,25 @@ def run_task(args) -> int:
     else:
         request = ExecutionRequest(OperationKind.INSPECT_FILE, args.path)
 
-    apple_config, apple_config_issues = load_apple_virtualization_config()
-    apple_report = apple_virtualization_doctor(
-        config=apple_config,
-        config_issues=apple_config_issues,
+    deferred_enabled = (
+        args.enable_deferred_backends
+        or os.environ.get(DEFERRED_BACKENDS_ENV) == "1"
     )
-    docker_options = _docker_options(args, secret_env)
-    executors = {
-        "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
-        "docker": lambda ws, req, options=docker_options: DockerExecutor(
-            ws, req, **options
-        ),
-    }
-    if apple_report.executor_available and apple_config is not None:
-        executors["apple_virtualization"] = lambda ws, req: AppleVirtualizationExecutor(
-            ws,
-            req,
-            apple_config,
+    executors = {}
+    if deferred_enabled:
+        apple_config, apple_config_issues = load_apple_virtualization_config()
+        apple_report = apple_virtualization_doctor(
+            config=apple_config,
+            config_issues=apple_config_issues,
         )
+        docker_options = _docker_options(args, secret_env)
+        executors["docker"] = lambda ws, req, options=docker_options: DockerExecutor(
+            ws, req, **options
+        )
+        if apple_report.executor_available and apple_config is not None:
+            executors["apple_virtualization"] = (
+                lambda ws, req: AppleVirtualizationExecutor(ws, req, apple_config)
+            )
 
     runner = SessionRunner(
         sessions_root=args.sessions_root,
@@ -623,6 +602,12 @@ def run_task(args) -> int:
         redact_secrets=tuple(secret_env.values()),
     )
     outcome = runner.run(args.repository, requirements, request=request)
+    if not deferred_enabled and outcome.result.status == "blocked":
+        print(
+            "odessus: Docker and Apple VM backends are deferred; pass "
+            "--enable-deferred-backends to route to them",
+            file=sys.stderr,
+        )
 
     if args.json:
         _print_json(_outcome_document(outcome))
@@ -1089,7 +1074,6 @@ def run_docker_doctor(args) -> int:
 HANDLERS = {
     ("profile",): run_profile,
     ("decide",): run_decide,
-    ("wasm", "probe"): run_wasm_probe,
     ("run",): run_task,
     ("agent", "discover"): run_agent_discover,
     ("agent", "run"): run_agent,
@@ -1110,7 +1094,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     command_key = (args.command,) + (
         (args.microvm_command,) if args.command == "microvm" else ()
-    ) + ((args.wasm_command,) if args.command == "wasm" else ()) + (
+    ) + (
         ((args.agent_command,) if args.command == "agent" else ())
     ) + (
         (args.docker_command,) if args.command == "docker" else ()

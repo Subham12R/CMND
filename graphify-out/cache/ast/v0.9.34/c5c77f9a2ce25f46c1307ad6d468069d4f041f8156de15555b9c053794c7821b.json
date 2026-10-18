@@ -1,1 +1,0 @@
-{"nodes": [{"id": "pkg_github_com_odessus_v2_guest_agent", "label": "github.com/odessus/v2/guest-agent", "file_type": "code", "type": "package", "ecosystem": "go", "source_file": "guest-agent/go.mod", "source_location": "L1"}], "edges": []}

@@ -82,17 +82,17 @@ class SessionRunnerTests(unittest.TestCase):
     def build_runner(self, executor, **kwargs):
         return SessionRunner(
             sessions_root=self.root / "sessions",
-            executors={"wasmtime": executor} if executor else {},
+            executors={"docker": executor} if executor else {},
             **kwargs,
         )
 
-    def test_tier1_happy_path_evidence_and_cleanup(self):
+    def test_bounded_analysis_happy_path_evidence_and_cleanup(self):
         fake = FakeExecutor()
         outcome = self.build_runner(fake).run(
             self.repo, TaskRequirements(), request=self.request
         )
 
-        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.TIER1)
+        self.assertEqual(outcome.decision.selected_tier, ExecutionTier.TIER2)
         self.assertEqual(outcome.result.status, "succeeded")
         self.assertTrue(outcome.original_unchanged)
         self.assertEqual(outcome.cleanup_status, "clean")
@@ -103,7 +103,7 @@ class SessionRunnerTests(unittest.TestCase):
         decision_doc = json.loads(
             (outcome.session_directory / "decision.json").read_text()
         )
-        self.assertEqual(decision_doc["selected_tier"], "tier1")
+        self.assertEqual(decision_doc["selected_tier"], "tier2")
 
         result_doc = json.loads(
             (outcome.session_directory / "result.json").read_text()
@@ -147,7 +147,7 @@ class SessionRunnerTests(unittest.TestCase):
         fake = FakeExecutor(
             report=CapabilityReport(
                 False,
-                ("file exceeds Wasmtime input limit",),
+                ("file exceeds the backend input limit",),
             )
         )
         outcome = self.build_runner(fake).run(
@@ -160,7 +160,7 @@ class SessionRunnerTests(unittest.TestCase):
         decision_doc = json.loads(
             (outcome.session_directory / "decision.json").read_text()
         )
-        self.assertEqual(decision_doc["selected_tier"], "tier1")
+        self.assertEqual(decision_doc["selected_tier"], "tier2")
         self.assertIn(
             "input limit",
             decision_doc["refusals"][0]["reasons"][0],

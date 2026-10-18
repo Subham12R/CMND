@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -11,7 +12,7 @@ from odessus.apple_virtualization import (
     AppleVirtualizationConfig,
     AppleVirtualizationReport,
 )
-from odessus.cli import main
+from odessus.cli import DEFERRED_BACKENDS_ENV, main
 from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
 from odessus.control_store import (
     AgentCliProfileResult,
@@ -257,49 +258,58 @@ class DecideCommandTests(unittest.TestCase):
         self.assertEqual(doc["isolation_mode"], "firecracker")
 
 
-class WasmProbeTests(unittest.TestCase):
-    def test_probe_read_only_task_succeeds_with_checksum(self):
-        code, out = run_cli(
-            [
-                "wasm",
-                "probe",
-                "--repository",
-                str(DEMO_REPO),
-                "--task",
-                str(TASKS / "read_only.json"),
-                "--path",
-                "package.json",
-                "--json",
-            ]
-        )
-
-        self.assertEqual(code, 0)
-        doc = json.loads(out)
-        self.assertEqual(doc["decision"]["selected_tier"], "tier1")
-        self.assertEqual(doc["result"]["status"], "succeeded")
-        self.assertTrue(doc["result"]["value"].startswith("sha256:"))
-
 class RunCommandTests(unittest.TestCase):
-    def test_run_read_only_task_end_to_end(self):
-        code, out = run_cli(
-            [
-                "run",
-                "--repository",
-                str(DEMO_REPO),
-                "--task",
-                str(TASKS / "read_only.json"),
-                "--path",
-                "package.json",
-                "--json",
-            ]
-        )
+    def test_run_read_only_task_is_blocked_while_backends_are_deferred(self):
+        with mock.patch.dict(os.environ, {DEFERRED_BACKENDS_ENV: ""}):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "read_only.json"),
+                    "--path",
+                    "package.json",
+                    "--json",
+                ]
+            )
 
-        self.assertEqual(code, 0)
+        # Rule 6: blocked with the decision visible, never silently downgraded.
+        self.assertEqual(code, 2)
         doc = json.loads(out)
-        self.assertEqual(doc["decision"]["selected_tier"], "tier1")
-        self.assertEqual(doc["result"]["status"], "succeeded")
+        self.assertEqual(doc["result"]["status"], "blocked")
         self.assertTrue(doc["original_unchanged"])
         self.assertEqual(doc["cleanup_status"], "clean")
+
+    def test_run_read_only_task_uses_docker_when_deferred_backends_enabled(self):
+        class _FakeFactory:
+            def __call__(self, workspace_root, requirements, **kwargs):
+                return self
+
+            def can_run(self, request):
+                return CapabilityReport(True, ())
+
+            def execute(self, request, evidence=None):
+                return ExecutionResult("succeeded", value="sha256:abc")
+
+        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+            code, out = run_cli(
+                [
+                    "run",
+                    "--repository",
+                    str(DEMO_REPO),
+                    "--task",
+                    str(TASKS / "read_only.json"),
+                    "--enable-deferred-backends",
+                    "--json",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        self.assertEqual(doc["decision"]["selected_tier"], "tier2")
+        self.assertEqual(doc["decision"]["selected_backend"], "docker")
+        self.assertEqual(doc["result"]["status"], "succeeded")
 
     def test_run_agent_cli_task_executes_in_docker_when_available(self):
         class _FakeFactory:
@@ -320,6 +330,7 @@ class RunCommandTests(unittest.TestCase):
                     str(DEMO_REPO),
                     "--task",
                     str(TASKS / "agent_cli.json"),
+                    "--enable-deferred-backends",
                     "--json",
                 ]
             )
@@ -352,6 +363,7 @@ class RunCommandTests(unittest.TestCase):
                     str(DEMO_REPO),
                     "--task",
                     str(TASKS / "agent_cli.json"),
+                    "--enable-deferred-backends",
                     "--image",
                     "ubuntu@sha256:" + "a" * 64,
                     "--allow-host",
@@ -395,6 +407,7 @@ class RunCommandTests(unittest.TestCase):
                     str(DEMO_REPO),
                     "--task",
                     str(TASKS / "agent_cli.json"),
+                    "--enable-deferred-backends",
                     "--json",
                 ]
             )
@@ -447,6 +460,7 @@ class ExecCommandTests(unittest.TestCase):
                     str(DEMO_REPO),
                     "--task",
                     str(TASKS / "native_test.json"),
+                    "--enable-deferred-backends",
                     "--exec",
                     "--",
                     "bash",
@@ -676,6 +690,7 @@ class AppleVirtualizationCliTests(unittest.TestCase):
                         "--task",
                         str(task),
                         "--approve-high",
+                        "--enable-deferred-backends",
                         "--exec",
                         "--json",
                         "--",

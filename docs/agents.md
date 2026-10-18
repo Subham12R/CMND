@@ -1,5 +1,11 @@
 # Odessus Agent Integration Contract
 
+> **Pending rewrite (Phase 0, 2026-10-19).** This contract predates the final
+> plan in `superpowers/specs/2026-10-19-odessus-unified-plan.md`. It will be
+> regenerated from `contracts/` once the daemon RPC exists. Current behavior:
+> the Wasmtime tier is removed, and Docker / Apple VM are deferred and only
+> routable with `--enable-deferred-backends`.
+
 Odessus is the execution plane for coding agents. Agent CLIs (Codex, Claude
 Code, OpenCode, or any process that can run a binary and read JSON) drive it
 through two stable commands. Odessus performs **no model inference, holds no
@@ -11,8 +17,8 @@ evidence.
 
 ```bash
 odessus schema task                      # machine-readable request schema
-odessus run --repository <path> --task <task.json> --json
-odessus run --repository <path> --task <task.json> --exec -- <command...>
+odessus run --repository <path> --task <task.json> --enable-deferred-backends --json
+odessus run --repository <path> --task <task.json> --enable-deferred-backends --exec -- <command...>
 ```
 
 Generate a task request with `odessus schema task`; validate it locally; submit
@@ -32,8 +38,8 @@ Exactly **one JSON object on stdout**; diagnostics go to stderr.
 {
   "session_id": "…",
   "decision": {
-    "selected_tier": "tier1",
-    "selected_backend": "wasmtime",
+    "selected_tier": "tier2",
+    "selected_backend": "docker",
     "reasons": ["…"],
     "denied_capabilities": [],
     "approval_required": false
@@ -74,7 +80,7 @@ evidence:
 mkdir -p ~/.odessus && printf 'ANTHROPIC_API_KEY=sk-ant-…\n' > ~/.odessus/secrets.env
 chmod 600 ~/.odessus/secrets.env
 
-odessus run … --secret ANTHROPIC_API_KEY --exec -- claude -p "fix the test"
+odessus run … --enable-deferred-backends --secret ANTHROPIC_API_KEY --exec -- claude -p "fix the test"
 ```
 
 `--secret KEY` (repeatable) pulls named keys from `~/.odessus/secrets.env`
@@ -85,7 +91,7 @@ secret value ever shows up in output, it is stored as `[REDACTED]`.
 ## Hard boundaries
 
 - Agents receive **no shell and no direct backend access**. Capabilities such
-  as `shell`, `agent_cli`, or `full_workspace` route to Tier 2 (Firecracker);
+  as `shell`, `agent_cli`, or `full_workspace` route to an isolated Tier 2 backend;
   if that backend is unavailable the result is `blocked` — the system never
   silently downgrades to a weaker sandbox.
 - High-sensitivity requests stay blocked until an operator re-runs with

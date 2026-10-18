@@ -9,7 +9,8 @@ selection separate from the agent CLI that proposes work.
 ```text
 server/odessus/       Production Python package
   control_store.py    PostgreSQL + pgvector readiness boundary
-  *_executor.py       Wasmtime, Docker, Apple VM, and Firecracker adapters
+  *_executor.py       Docker, Apple VM, and Firecracker adapters (deferred)
+contracts/            JSON Schema contracts for the daemon RPC, events, and domain
 apple-virtualization-helper/  Signed macOS Virtualization.framework helper
 guest-agent/            Linux arm64 AF_VSOCK guest agent
 tests/unit/           Fast deterministic tests; no real runtime required
@@ -22,10 +23,11 @@ docs/                 Specs, Phase 1 plan, roadmap, and integration contract
 
 | Area | Status | How to check |
 | --- | --- | --- |
-| Wasmtime bounded inspection | Ready | Run the Wasmtime probe below. |
+| Direction | Final plan signed off; Phase 0 hygiene in progress | `docs/superpowers/specs/2026-10-19-odessus-unified-plan.md` |
+| Wasmtime tier | Removed in Phase 0 | Read-only analysis now needs an isolated backend and is blocked when none is enabled. |
 | Container runtime | OrbStack preferred; probe locally | `uv run odessus docker doctor --json` |
-| Docker real isolated execution | Executor + enforced allowlisted path implemented; proof opt-in | Requires a locally materialized digest-pinned image and static egress proxy binary. |
-| Apple Virtualization.framework | Executor implemented; real proof opt-in | Signed helper and Linux arm64 guest assets are environment-owned; run the doctor before execution. |
+| Docker real isolated execution | **Deferred**: executor kept, routed only with `--enable-deferred-backends`; proof opt-in | Requires a locally materialized digest-pinned image and static egress proxy binary. |
+| Apple Virtualization.framework | **Deferred**: executor kept, routed only with `--enable-deferred-backends`; real proof opt-in | Signed helper and Linux arm64 guest assets are environment-owned; run the doctor before execution. |
 | Shared local backend probe | Ready | `odessus virtualization doctor --json` and the TUI overview report host readiness; Hyper-V/WSL2 execution is deferred. |
 | PostgreSQL + pgvector control store | Ready | Run the local-store check below. |
 | OpenTUI operator TUI | Phase 1 local operator surface | Bun/OpenTUI React shell wires profile discovery/probe/connect, explicit custom profiles, session launch/cancel, bounded output, approval decisions, and local skill/MCP manifest registration through versioned stdio; provider authentication and extension application remain unverified/adapter-gated. |
@@ -103,7 +105,7 @@ export ODESSUS_DOCKER_EGRESS_PROXY_BINARY="$PWD/dist/odessus-egress-proxy"
 ```
 
 For an allowlisted task that declares `shell` or `native_processes`, run with
-`--exec`. The task container uses an internal Docker network and can leave it
+`--enable-deferred-backends --exec`. The task container uses an internal Docker network and can leave it
 only through the per-session proxy; missing enforcement blocks the session.
 
 The real proof is opt-in and requires an image containing `sh` and `curl` plus
@@ -166,15 +168,19 @@ the prompt.
 
 ## Run Odessus now
 
-A Wasmtime proof uses the committed harmless fixture repository and does not
-need Docker:
+Policy decisions can be previewed against the committed harmless fixture
+repository without running anything:
 
 ```bash
-uv run odessus wasm probe \
+uv run odessus decide \
   --repository tests/fixtures/demo_repo \
   --task tests/fixtures/tasks/read_only.json \
   --json
 ```
+
+`odessus run` routes to Docker or the Apple VM only with
+`--enable-deferred-backends` (or `ODESSUS_ENABLE_DEFERRED_BACKENDS=1`).
+Without it, isolated tasks are blocked with a reason, never downgraded.
 
 The control-store health seam can be checked directly; the TUI presents an
 unavailable state when this boundary is not ready:

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/run.schema.json",
+  "title": "Run",
+  "description": "One user/agent turn on a thread. Only the root node completes it; it ends with a checkpoint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "thread_id", "ordinal", "status", "requested_at"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "thread_id": { "$ref": "common.schema.json#/$defs/id" },
+    "ordinal": { "type": "integer", "minimum": 1 },
+    "status": {
+      "enum": ["queued", "starting", "running", "waiting", "completed", "interrupted", "failed", "cancelled"]
+    },
+    "isolation_mode": {
+      "description": "What actually enforced the run, recorded after launch.",
+      "enum": ["seatbelt", "seatbelt_strict", "trusted_host", "none"]
+    },
+    "checkpoint_id": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }]
+    },
+    "requested_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "started_at": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" }]
+    },
+    "completed_at": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" }]
+    }
+  }
+}

@@ -10,3 +10,5 @@ build/
 dist/
 *.egg-info/
 apple-virtualization-helper/.build/
+graphify-out/
+.DS_Store

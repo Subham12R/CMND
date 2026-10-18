@@ -136,96 +136,77 @@ def decide(
     if requirements.agent_cli:
         tier2_reasons.append("agent CLI required")
 
-    if tier2_reasons:
-        # Prefer Docker for ordinary work. High-sensitivity work requires a
-        # strong local VM boundary and never falls back to a container.
-        backends = (
-            available_tier2_backends
-            if available_tier2_backends is not None
-            else (BackendKind.FIRECRACKER,)
+    if not tier2_reasons:
+        if metadata_only:
+            return PolicyDecision(
+                selected_tier=ExecutionTier.TIER0,
+                selected_backend=BackendKind.HOST,
+                reasons=("metadata-only request",),
+            )
+        # The Wasmtime tier was removed; bounded analysis needs an isolated
+        # backend like everything else and is blocked when none is available.
+        tier2_reasons.append("bounded analysis requires an isolated backend")
+
+    # Prefer Docker for ordinary work. High-sensitivity work requires a
+    # strong local VM boundary and never falls back to a container.
+    backends = (
+        available_tier2_backends
+        if available_tier2_backends is not None
+        else (BackendKind.FIRECRACKER,)
+    )
+    extra_reasons: list[str] = []
+
+    if requirements.sensitivity == Sensitivity.HIGH:
+        strong_vm_order = (
+            BackendKind.APPLE_VIRTUALIZATION,
+            BackendKind.FIRECRACKER,
+            BackendKind.HYPERV,
         )
-        extra_reasons: list[str] = []
-
-        if requirements.sensitivity == Sensitivity.HIGH:
-            strong_vm_order = (
-                BackendKind.APPLE_VIRTUALIZATION,
-                BackendKind.FIRECRACKER,
-                BackendKind.HYPERV,
-            )
-            selected_backend = next(
-                (backend for backend in strong_vm_order if backend in backends),
-                None,
-            )
-            if selected_backend is None:
-                return PolicyDecision(
-                    selected_tier=ExecutionTier.BLOCKED,
-                    selected_backend=BackendKind.NONE,
-                    reasons=(
-                        "strong isolation unavailable for high-sensitivity task",
-                    ),
-                    denied_capabilities=("strong VM isolation backend",),
-                )
-            extra_reasons.append(
-                f"{selected_backend.value} strong isolation selected"
-            )
-        elif BackendKind.DOCKER in backends:
-            selected_backend = BackendKind.DOCKER
-            extra_reasons.append("container isolation selected")
-        else:
-            vm_order = (
-                BackendKind.APPLE_VIRTUALIZATION,
-                BackendKind.FIRECRACKER,
-                BackendKind.HYPERV,
-                BackendKind.WSL2,
-            )
-            selected_backend = next(
-                (backend for backend in vm_order if backend in backends),
-                None,
-            )
-            if selected_backend is None:
-                return PolicyDecision(
-                    selected_tier=ExecutionTier.BLOCKED,
-                    selected_backend=BackendKind.NONE,
-                    reasons=("no local Tier 2 backend is available",),
-                    denied_capabilities=("local Tier 2 backend",),
-                )
-            extra_reasons.append("local VM isolation selected")
-
-        return PolicyDecision(
-            selected_tier=ExecutionTier.TIER2,
-            selected_backend=selected_backend,
-            execution_mode=ExecutionMode.ISOLATED,
-            isolation_mode=_isolation_mode_for(selected_backend),
-            reasons=tuple(tier2_reasons) + tuple(extra_reasons),
+        selected_backend = next(
+            (backend for backend in strong_vm_order if backend in backends),
+            None,
         )
-
-    if metadata_only:
-        return PolicyDecision(
-            selected_tier=ExecutionTier.TIER0,
-            selected_backend=BackendKind.HOST,
-            reasons=("metadata-only request",),
+        if selected_backend is None:
+            return PolicyDecision(
+                selected_tier=ExecutionTier.BLOCKED,
+                selected_backend=BackendKind.NONE,
+                reasons=(
+                    "strong isolation unavailable for high-sensitivity task",
+                ),
+                denied_capabilities=("strong VM isolation backend",),
+            )
+        extra_reasons.append(
+            f"{selected_backend.value} strong isolation selected"
         )
-
-    tier1_reasons = [
-        "filesystem access is read-only or scoped",
-        "network access is disabled",
-        "native execution is not required",
-    ]
-
-    if profile.native_dependencies:
-        tier1_reasons.append(
-            "native dependency signals detected but not required by this task"
+    elif BackendKind.DOCKER in backends:
+        selected_backend = BackendKind.DOCKER
+        extra_reasons.append("container isolation selected")
+    else:
+        vm_order = (
+            BackendKind.APPLE_VIRTUALIZATION,
+            BackendKind.FIRECRACKER,
+            BackendKind.HYPERV,
+            BackendKind.WSL2,
         )
-
-    if approval_granted and requirements.sensitivity == Sensitivity.HIGH:
-        tier1_reasons.append("high-sensitivity approval granted")
+        selected_backend = next(
+            (backend for backend in vm_order if backend in backends),
+            None,
+        )
+        if selected_backend is None:
+            return PolicyDecision(
+                selected_tier=ExecutionTier.BLOCKED,
+                selected_backend=BackendKind.NONE,
+                reasons=("no local Tier 2 backend is available",),
+                denied_capabilities=("local Tier 2 backend",),
+            )
+        extra_reasons.append("local VM isolation selected")
 
     return PolicyDecision(
-        selected_tier=ExecutionTier.TIER1,
-        selected_backend=BackendKind.WASMTIME,
+        selected_tier=ExecutionTier.TIER2,
+        selected_backend=selected_backend,
         execution_mode=ExecutionMode.ISOLATED,
-        isolation_mode=IsolationMode.WASMTIME,
-        reasons=tuple(tier1_reasons),
+        isolation_mode=_isolation_mode_for(selected_backend),
+        reasons=tuple(tier2_reasons) + tuple(extra_reasons),
     )
 
 

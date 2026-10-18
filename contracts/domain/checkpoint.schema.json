@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/checkpoint.schema.json",
+  "title": "Checkpoint",
+  "description": "Daemon-made snapshot commit after a run, stored under refs/odessus/cp/, never on a branch.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "run_id", "ref", "commit", "created_at"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "run_id": { "$ref": "common.schema.json#/$defs/id" },
+    "ref": {
+      "type": "string",
+      "pattern": "^refs/odessus/cp/[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}$"
+    },
+    "commit": { "$ref": "common.schema.json#/$defs/commit" },
+    "index_view_root": {
+      "type": ["string", "null"],
+      "description": "Merkle view root of the snapshot in the codebase index, when indexed."
+    },
+    "execution_relevant_files": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Changed files that can run code later (IDE tasks, CI, scripts); must be acknowledged at land."
+    },
+    "created_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  }
+}

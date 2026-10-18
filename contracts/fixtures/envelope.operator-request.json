@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": "req-7",
+  "method": "land.decide",
+  "params": {
+    "command_id": "99999999-9999-4999-8999-999999999999",
+    "operator_proof": "hmac-sha256:placeholder",
+    "plan_id": "11111111-1111-4111-8111-111111111111",
+    "choice": "merge_local_main",
+    "acknowledged_execution_relevant_files": []
+  }
+}

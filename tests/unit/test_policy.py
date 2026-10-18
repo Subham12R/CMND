@@ -27,17 +27,35 @@ def fixture_profile() -> RepositoryProfile:
 
 class PolicyTests(unittest.TestCase):
  
-    def test_safe_read_only_task_uses_wasmtime(self):
+    def test_safe_read_only_task_uses_an_isolated_backend(self):
         decision = decide(
             TaskRequirements(
                 filesystem=FileSystemAccess.READ_ONLY,
                 network=NetworkAccess.NONE,
             ),
             fixture_profile(),
+            available_tier2_backends=(BackendKind.DOCKER,),
         )
 
-        self.assertEqual(decision.selected_tier, ExecutionTier.TIER1)
-        self.assertEqual(decision.selected_backend, BackendKind.WASMTIME)
+        self.assertEqual(decision.selected_tier, ExecutionTier.TIER2)
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
+        self.assertIn(
+            "bounded analysis requires an isolated backend",
+            decision.reasons,
+        )
+
+    def test_safe_read_only_task_is_blocked_without_a_backend(self):
+        decision = decide(
+            TaskRequirements(
+                filesystem=FileSystemAccess.READ_ONLY,
+                network=NetworkAccess.NONE,
+            ),
+            fixture_profile(),
+            available_tier2_backends=(),
+        )
+
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+        self.assertEqual(decision.selected_backend, BackendKind.NONE)
 
     def test_shell_task_uses_firecracker(self):
         decision = decide(

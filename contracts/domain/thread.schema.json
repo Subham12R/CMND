@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/thread.schema.json",
+  "title": "Thread",
+  "description": "The conversation executing a step, on one of the user's own signed-in agents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "plan_id", "step_id", "agent_profile_id", "provider_ref", "permission_mode", "execution_target", "status"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "plan_id": { "$ref": "common.schema.json#/$defs/id" },
+    "step_id": { "$ref": "common.schema.json#/$defs/id" },
+    "agent_profile_id": { "$ref": "common.schema.json#/$defs/id" },
+    "provider_ref": { "$ref": "common.schema.json#/$defs/provider_ref" },
+    "permission_mode": { "$ref": "common.schema.json#/$defs/permission_mode" },
+    "execution_target": { "$ref": "common.schema.json#/$defs/execution_target" },
+    "status": { "enum": ["idle", "running", "waiting", "failed", "closed"] }
+  }
+}

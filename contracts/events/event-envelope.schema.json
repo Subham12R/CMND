@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/events/event-envelope.schema.json",
+  "title": "Event envelope",
+  "description": "A committed event. Clients read a snapshot at sequence N, then apply events with sequence > N in order.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sequence", "event_id", "type", "aggregate", "occurred_at", "payload"],
+  "properties": {
+    "sequence": { "type": "integer", "minimum": 1 },
+    "event_id": { "$ref": "../domain/common.schema.json#/$defs/id" },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z_]+\\.[a-z_]+$",
+      "description": "<aggregate>.<verb>, e.g. run.started, step.accepted."
+    },
+    "aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "enum": ["project", "plan", "step", "thread", "run", "checkpoint", "approval"] },
+        "id": { "$ref": "../domain/common.schema.json#/$defs/id" }
+      }
+    },
+    "command_id": {
+      "oneOf": [{ "$ref": "../domain/common.schema.json#/$defs/id" }, { "type": "null" }],
+      "description": "The command whose receipt produced this event, if any."
+    },
+    "occurred_at": { "$ref": "../domain/common.schema.json#/$defs/timestamp" },
+    "payload": { "type": "object" }
+  }
+}

@@ -36,15 +36,15 @@ from odessus.models import (
 
 
 class PolicyDecisionTests(unittest.TestCase):
-    def test_wasmtime_decision_is_explicit(self):
+    def test_isolated_decision_is_explicit(self):
         decision = PolicyDecision(
-            selected_tier=ExecutionTier.TIER1,
-            selected_backend=BackendKind.WASMTIME,
+            selected_tier=ExecutionTier.TIER2,
+            selected_backend=BackendKind.DOCKER,
             reasons=("read-only task", "no network"),
         )
 
-        self.assertEqual(decision.selected_tier, ExecutionTier.TIER1)
-        self.assertEqual(decision.selected_backend, BackendKind.WASMTIME)
+        self.assertEqual(decision.selected_tier, ExecutionTier.TIER2)
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
         self.assertEqual(
             decision.reasons,
             ("read-only task", "no network"),

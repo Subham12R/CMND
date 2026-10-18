@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/step.schema.json",
+  "title": "Step",
+  "description": "One unit of work in a plan. Passes on its deterministic acceptance check first.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "plan_id", "ordinal", "title", "instructions", "acceptance_check", "depends_on", "sensitivity", "status"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "plan_id": { "$ref": "common.schema.json#/$defs/id" },
+    "ordinal": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "instructions": { "type": "string", "minLength": 1, "maxLength": 20000 },
+    "acceptance_check": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "argv"],
+          "properties": {
+            "kind": { "const": "command" },
+            "argv": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "description"],
+          "properties": {
+            "kind": { "const": "manual" },
+            "description": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "depends_on": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/id" },
+      "uniqueItems": true
+    },
+    "file_set": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Index-resolved paths the step is expected to touch; used by the parallel gate."
+    },
+    "sensitivity": {
+      "$ref": "common.schema.json#/$defs/sensitivity",
+      "description": "Effective value: never below the deterministic floor."
+    },
+    "status": {
+      "enum": ["pending", "running", "needs_approval", "review", "accepted", "rejected", "stale", "needs_review"]
+    }
+  }
+}

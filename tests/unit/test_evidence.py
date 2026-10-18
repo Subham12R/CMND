@@ -19,7 +19,7 @@ class EvidenceWriterTests(unittest.TestCase):
             writer.record_event("session_created")
             writer.record_event(
                 "backend_started",
-                {"backend": "wasmtime"},
+                {"backend": "docker"},
             )
 
             lines = writer.events_path.read_text().splitlines()
@@ -33,16 +33,16 @@ class EvidenceWriterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             writer = EvidenceWriter(Path(directory))
             decision = PolicyDecision(
-                selected_tier=ExecutionTier.TIER1,
-                selected_backend=BackendKind.WASMTIME,
+                selected_tier=ExecutionTier.TIER2,
+                selected_backend=BackendKind.DOCKER,
                 reasons=("safe task",),
             )
 
             path = writer.write_json("decision.json", decision)
             saved = json.loads(path.read_text())
 
-            self.assertEqual(saved["selected_tier"], "tier1")
-            self.assertEqual(saved["selected_backend"], "wasmtime")
+            self.assertEqual(saved["selected_tier"], "tier2")
+            self.assertEqual(saved["selected_backend"], "docker")
             self.assertEqual(saved["reasons"], ["safe task"])
 
 class RedactionTests(unittest.TestCase):

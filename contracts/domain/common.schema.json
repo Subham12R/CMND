@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/common.schema.json",
+  "title": "Common definitions",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "absolute_path": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "sensitivity": {
+      "enum": ["low", "medium", "high"]
+    },
+    "execution_target": {
+      "description": "Where an agent runs. Docker and Apple VM are deferred and never host agents.",
+      "enum": ["seatbelt", "seatbelt_strict", "trusted_host"]
+    },
+    "permission_mode": {
+      "enum": ["supervised", "auto_accept_edits", "auto", "full_access"]
+    },
+    "provider_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver"],
+      "properties": {
+        "driver": {
+          "enum": ["claude", "codex", "agy", "pi", "opencode", "gemini", "cursor_agent", "custom"]
+        },
+        "native_session_id": {
+          "type": ["string", "null"],
+          "description": "Provider-owned conversation/session/thread id; a ref, never an app id."
+        }
+      }
+    }
+  }
+}
