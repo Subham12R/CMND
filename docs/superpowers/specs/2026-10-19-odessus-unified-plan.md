@@ -174,8 +174,10 @@ capabilities, never on agent names.
 
 ### 4.4 agy adapter: what the live probe showed
 
-**Probe:** one signed-in turn in a scratch git repo on 2026-10-19 (≈21k
-tokens). The prompt asked agy to write `probe.txt` and run `ls`.
+**Probes:** two signed-in turns in a scratch git repo on 2026-10-19
+(≈21k tokens each), with the same prompt both times: write `probe.txt`
+containing `ok`, then run `ls`. Probe 1 used the default mode; probe 2 used
+`--mode accept-edits`.
 
 **Wire format**
 
@@ -189,7 +191,7 @@ tokens). The prompt asked agy to write `probe.txt` and run `ls`.
 Two input mistakes are rejected with clear errors: a missing `event` field, and
 `message` sent as a string.
 
-**What happened**
+**What happened (probe 1, default mode)**
 
 1. agy read one of your own plugin skills
    (`~/.gemini/config/plugins/superpowers/.../SKILL.md`) before acting. Agents
@@ -202,6 +204,25 @@ Two input mistakes are rejected with clear errors: a missing `event` field, and
 3. The run still finished `status: SUCCESS`, exit 0, with
    `denied_actions: [{"action":"write_file"}]`. Nothing was written. The `ls`
    step never ran.
+
+**What happened (probe 2, `--mode accept-edits`)**
+
+1. `write_to_file` **succeeded**: `probe.txt` was created containing `ok`.
+2. `run_command ls` was **still auto-denied**:
+   `permission check failed for unsandboxed "ls": user denied permission…`.
+   The denial text also tells the model not to work around it with other
+   tools.
+3. The run again ended `status: SUCCESS`, exit 0, with
+   `denied_actions: [{"action":"command"}]`.
+4. `init.permission_mode` stayed `"request-review"` even with
+   `--mode accept-edits`, so that field doesn't reflect `--mode`. The adapter
+   records the mode it passed, not the one reported.
+5. `denied_actions` gives only the action type. **The exact target (e.g.
+   `CommandLine: "ls"`) is only in the failing `step_update`**, so the adapter
+   builds approval cards from step updates.
+6. The word **"unsandboxed"** suggests agy treats commands differently under
+   its own `--sandbox`. That flag likely conflicts with ours (as Codex's did)
+   and hasn't been tested.
 
 **Consequences for Odessus**
 
@@ -221,12 +242,24 @@ Two input mistakes are rejected with clear errors: a missing `event` field, and
   Where that rule can live without editing your global agy settings
   (a per-project or per-worktree settings file) is **not yet verified**. Until
   it is, Odessus never edits global agy settings silently.
-- **Edits are pre-allowed by the sandbox, not by agy's prompt.** Under Seatbelt
-  every write is already confined to the worktree, so the default agy mode for
-  Odessus is `--mode accept-edits`, and file writes don't trigger deny-retry
-  loops. Shell commands still go through deny → ask → retry in Supervised
-  threads, or `--mode auto` (agy's own review) when you choose Auto.
-  *(accept-edits behavior is the next thing to verify with one more turn.)*
+- **Default agy mode for Odessus: `--mode accept-edits` (verified).** File edits
+  go through without a deny-retry loop. That's safe because Seatbelt already
+  confines every write to the worktree, so agy's edit prompt adds nothing.
+- **Commands are where approvals matter.** In accept-edits mode every
+  `run_command` is denied unless an allow rule matches. So, by Odessus
+  permission mode:
+  - **Supervised:** deny → approval card (exact `CommandLine`) → narrow
+    `command(<exact command>)` allow rule → retry on the same
+    `--conversation`;
+  - **Auto:** `--mode auto` (agy's own review); anything it still denies falls
+    back to the Supervised flow;
+  - **Full access:** never `--dangerously-skip-permissions`. Instead, a broad
+    allow rule for commands is used *only while* Seatbelt is active, so the OS
+    sandbox stays the boundary.
+- **Cost of deny → retry:** every denied command costs one extra turn
+  (≈3k tokens of context reuse in probe 2, since the cache was hit). For
+  command-heavy steps, pre-approving the step's expected commands (e.g. the
+  test command from its acceptance check) at step start avoids most retries.
 - **Map `step_update` to execution nodes:** `tool` steps become tool nodes,
   `agent_response` steps become assistant messages, and usage is summed per
   run. The run ends when `result` arrives.
@@ -542,8 +575,10 @@ and 5. Phase 7 needs 5 and 6.
 - **Phase 3:** the exact Seatbelt operation names/precedence and the base
   import on macOS 27; that the probe suite passes outside this dev harness;
   each CLI's proxy behavior (including `NODE_USE_ENV_PROXY`); Claude's
-  Keychain mach services; agy's credential storage; agy `--mode accept-edits`
-  behavior and a per-project location for agy allow rules (§4.4);
+  Keychain mach services; agy's credential storage; a per-project
+  (non-global) location for agy `permissions.allow` rules, and whether the
+  denial→retry on `--conversation` picks up a newly added rule without a
+  restart; how agy `--sandbox` interacts with ours (§4.4);
   Codex app-server approval flow with `-s danger-full-access` inside ours.
 - **Phase 4:** Keychain access-group restriction for the app's signing
   identity (ad-hoc vs Developer ID).
