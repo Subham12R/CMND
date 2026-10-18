@@ -129,7 +129,7 @@ read repo text that could be hostile.
 | --- | --- | --- | --- | --- | --- | --- |
 | **Claude Code** | 2.1.302 (Homebrew cask) | `--print --input-format stream-json --output-format stream-json` | stdin NDJSON turns; `--session-id`, `--resume` | `--permission-mode` + **`--permission-prompt-tool`** routed to our MCP tool | **per session**: `--mcp-config <file> --strict-mcp-config` | opt-in; leave off inside ours |
 | **Codex** | 0.147.0 | **`codex app-server`** (JSON-RPC over stdio; `generate-json-schema` available) | native threads/turns, interrupt, rollback | **native approval requests** (`-a` policy) | **per session**: `-c mcp_servers.odessus...` | **must be OFF** (`-s danger-full-access` inside ours): Codex's Seatbelt fails when nested (probe: `sandbox_apply: Operation not permitted`) |
-| **Antigravity `agy`** | **1.4.0** | **`--print --input-format stream-json --output-format stream-json`** (one NDJSON message per turn on stdin) | `--conversation <id>`, `--continue` | `--mode accept-edits / auto / plan`; how a permission request appears in stream-json is **unverified**; `--dangerously-skip-permissions` is never used | **global only** (`agy mcp add` writes the user's config; no per-session flag) → one-time, consented, static `odessus` entry (§4.3) | `--sandbox` exists; leave off inside ours |
+| **Antigravity `agy`** | **1.4.0** | **Verified:** `--input-format stream-json --output-format stream-json --print=` (empty `--print=` value required); stdin line `{"event":"user","message":{"role":"user","content":"…"}}` | `--conversation <id>` (id from the `init` event), `--continue` | **Verified: no approval round-trip in headless mode.** A tool that needs permission is **auto-denied**: its `step_update` goes to `state: ERROR`, and `result.denied_actions` lists it, while the run still ends `status: SUCCESS`, exit 0. Allow rules live in `settings.json` `permissions.allow` (e.g. `write_file(<target>)`). `--dangerously-skip-permissions` is never used. See §4.4 | **global only** (`agy mcp add`) → one-time, consented static `odessus` entry (§4.3) | `--sandbox` exists; leave off inside ours |
 | **Pi** | 0.85.1 | RPC mode | native session files | via its own extension model | T3 uses a namespaced bridge | — |
 | **OpenCode** | 1.18.26 | server API | native | native | per-thread entry (T3 pattern) | — |
 | **Gemini CLI** | 0.46.0 | headless (weak tier until checked) | — | — | — | — |
@@ -171,6 +171,65 @@ capabilities, never on agent names.
   asks once** to add a single static entry (`agy mcp add odessus odessus-mcp`),
   shows exactly what it writes, and offers removal. agy sessions outside
   Odessus see an empty tool list.
+
+### 4.4 agy adapter: what the live probe showed
+
+**Probe:** one signed-in turn in a scratch git repo on 2026-10-19 (≈21k
+tokens). The prompt asked agy to write `probe.txt` and run `ls`.
+
+**Wire format**
+
+| Direction | Shape |
+| --- | --- |
+| stdin, one line per turn | `{"event":"user","message":{"role":"user","content":"<prompt>"}}` |
+| `init` | `conversation_id`, `cwd`, the full tool list (incl. `run_command`, `write_to_file`, `ask_permission`, `browser_*`, `invoke_subagent`, `schedule`, `call_mcp_tool`), `permission_mode: "request-review"` |
+| `step_update` | `step_index`, `state` (`ACTIVE` / `DONE` / `ERROR`), `step_type` (`user_input` / `agent_response` / `tool`), `tool_name`, `tool_info.parameters` / `output` / `error`, per-step `usage` |
+| `result` | `status`, `response`, `num_turns`, `usage`, **`denied_actions[]`** |
+
+Two input mistakes are rejected with clear errors: a missing `event` field, and
+`message` sent as a string.
+
+**What happened**
+
+1. agy read one of your own plugin skills
+   (`~/.gemini/config/plugins/superpowers/.../SKILL.md`) before acting. Agents
+   load user-global plugins and skills, so the Seatbelt read rules must allow
+   `~/.gemini/config` for agy.
+2. It tried `write_to_file` → **denied immediately**:
+   `permission check failed for write_file …`. stderr says headless mode
+   "cannot prompt", and suggests a `permissions.allow` rule or
+   `--dangerously-skip-permissions`.
+3. The run still finished `status: SUCCESS`, exit 0, with
+   `denied_actions: [{"action":"write_file"}]`. Nothing was written. The `ls`
+   step never ran.
+
+**Consequences for Odessus**
+
+- **agy can't be supervised live.** Unlike Claude (`--permission-prompt-tool`)
+  and Codex (app-server approval requests), agy can't pause a turn and ask us.
+  Its capability record is `approvals: deny_and_report`.
+- **Exit code and `status` are not success signals for agy.** The adapter
+  marks a run `needs_approval` whenever `denied_actions` is non-empty or any
+  tool step ends in `ERROR` with a permission error.
+- **Approval flow for agy = deny → ask → retry:**
+  1. a denied action becomes an Odessus approval card showing the tool and
+     its exact parameters;
+  2. on approval, Odessus adds a **narrow allow rule** (exact tool + target
+     inside the worktree) and re-sends the request on the same
+     `--conversation`;
+  3. denying ends the step `needs_review`.
+  Where that rule can live without editing your global agy settings
+  (a per-project or per-worktree settings file) is **not yet verified**. Until
+  it is, Odessus never edits global agy settings silently.
+- **Edits are pre-allowed by the sandbox, not by agy's prompt.** Under Seatbelt
+  every write is already confined to the worktree, so the default agy mode for
+  Odessus is `--mode accept-edits`, and file writes don't trigger deny-retry
+  loops. Shell commands still go through deny → ask → retry in Supervised
+  threads, or `--mode auto` (agy's own review) when you choose Auto.
+  *(accept-edits behavior is the next thing to verify with one more turn.)*
+- **Map `step_update` to execution nodes:** `tool` steps become tool nodes,
+  `agent_response` steps become assistant messages, and usage is summed per
+  run. The run ends when `result` arrives.
 
 ---
 
@@ -483,8 +542,8 @@ and 5. Phase 7 needs 5 and 6.
 - **Phase 3:** the exact Seatbelt operation names/precedence and the base
   import on macOS 27; that the probe suite passes outside this dev harness;
   each CLI's proxy behavior (including `NODE_USE_ENV_PROXY`); Claude's
-  Keychain mach services; agy's credential storage and how a permission request
-  appears in agy stream-json (needs one real signed-in turn, with your OK);
+  Keychain mach services; agy's credential storage; agy `--mode accept-edits`
+  behavior and a per-project location for agy allow rules (§4.4);
   Codex app-server approval flow with `-s danger-full-access` inside ours.
 - **Phase 4:** Keychain access-group restriction for the app's signing
   identity (ad-hoc vs Developer ID).
@@ -499,4 +558,4 @@ and 5. Phase 7 needs 5 and 6.
 - Kev: https://github.com/jaredpalmer/kev (pyproject: `mlx-lm>=0.31.3,<0.32` on darwin/arm64)
 - Laya: https://huggingface.co/convaiinnovations/laya · https://pyshine.com/Laya-Mlx-Apple-Silicon-Typed-Decisions/
 - Decision-model comparison: https://www.beri.net/article/cloudflare-clef-amazon-strands-decider-open-weight-decision-models-vs-jev-benchmarks-pricing
-- Local checks on this Mac: `agy --help` (1.4.0), `claude --help` (2.1.302), `codex app-server --help` / `codex sandbox --help` (0.147.0), Seatbelt probes (§5.6)
+- Local checks on this Mac: live agy 1.4.0 stream-json turn (§4.4), `agy --help`, `claude --help` (2.1.302), `codex app-server --help` / `codex sandbox --help` (0.147.0), Seatbelt probes (§5.6)
