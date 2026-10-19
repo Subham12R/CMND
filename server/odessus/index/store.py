@@ -21,6 +21,7 @@ from typing import Callable
 
 from odessus.index.chunks import chunk_blob, language_for_path
 from odessus.index.embeddings import EmbeddingBackend, EmbeddingModel, EmbeddingUnavailable, truncate_and_normalize
+from odessus.index.postings import decode_postings, encode_postings
 from odessus.index.regex_index import ANY, index_grams, plan_regex
 from odessus.index.merkle import SIMHASH_BITS, MerkleView, git_blob_id, simhash, simhash_similarity
 
@@ -148,11 +149,10 @@ class IndexStore:
                     PRIMARY KEY (blob, ordinal)
                 );
                 CREATE INDEX IF NOT EXISTS blob_chunks_chunk ON blob_chunks(chunk_id);
-                CREATE TABLE IF NOT EXISTS regex_grams (
-                    gram INTEGER NOT NULL,
-                    blob_no INTEGER NOT NULL,
-                    PRIMARY KEY (gram, blob_no)
-                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS regex_postings (
+                    gram INTEGER PRIMARY KEY,
+                    blobs BLOB NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS chunk_vectors (
                     chunk_id TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
                     model_key TEXT NOT NULL,
@@ -176,6 +176,7 @@ class IndexStore:
         new_blobs = reused = unverified = new_chunks = 0
         indexed_entries: list[tuple[str, str, str]] = []
         seen_in_this_sync: set[str] = set()
+        pending: dict[int, list[int]] = {}
         with self._db:
             for path, blob in view.leaves.items():
                 if blob in known or blob in seen_in_this_sync:
@@ -186,11 +187,12 @@ class IndexStore:
                 if git_blob_id(content) != blob:
                     unverified += 1
                     continue
-                new_chunks += self._insert_blob(path, blob, content)
+                new_chunks += self._insert_blob(path, blob, content, pending)
                 seen_in_this_sync.add(blob)
                 new_blobs += 1
                 indexed_entries.append((view.root, path, blob))
 
+            self._merge_postings(pending)
             self._db.execute(
                 "INSERT OR REPLACE INTO views(root, rules_digest, simhash) VALUES (?, ?, ?)",
                 (view.root, view.rules_digest, format(simhash(view), "x")),
@@ -216,7 +218,38 @@ class IndexStore:
             )
         return known
 
-    def _insert_blob(self, path: str, blob: str, content: bytes) -> int:
+    def _merge_postings(self, additions: dict[int, list[int]], removals: dict[int, set[int]] | None = None) -> None:
+        """Read-modify-write each touched posting list once per sync or GC."""
+        grams = sorted(set(additions) | set(removals or ()))
+        for start in range(0, len(grams), _LOOKUP_BATCH):
+            batch = grams[start : start + _LOOKUP_BATCH]
+            existing = dict(
+                self._db.execute(
+                    f"SELECT gram, blobs FROM regex_postings WHERE gram IN ({','.join('?' * len(batch))})",
+                    batch,
+                )
+            )
+            writes, deletes = [], []
+            for gram in batch:
+                numbers = set(decode_postings(existing[gram])) if gram in existing else set()
+                numbers.update(additions.get(gram, ()))
+                numbers.difference_update((removals or {}).get(gram, ()))
+                if numbers:
+                    writes.append((gram, encode_postings(numbers)))
+                elif gram in existing:
+                    deletes.append((gram,))
+            self._db.executemany("INSERT OR REPLACE INTO regex_postings(gram, blobs) VALUES (?, ?)", writes)
+            self._db.executemany("DELETE FROM regex_postings WHERE gram = ?", deletes)
+
+    def posting_stats(self) -> tuple[int, int]:
+        """(distinct grams, total postings) across the regex index."""
+        grams = postings = 0
+        for (data,) in self._db.execute("SELECT blobs FROM regex_postings"):
+            grams += 1
+            postings += len(decode_postings(data))
+        return grams, postings
+
+    def _insert_blob(self, path: str, blob: str, content: bytes, pending: dict[int, list[int]]) -> int:
         chunks = chunk_blob(path, content)
         self._db.execute(
             "INSERT OR IGNORE INTO blobs(blob, language, chunk_count) VALUES (?, ?, ?)",
@@ -224,10 +257,8 @@ class IndexStore:
         )
         if chunks:
             (blob_no,) = self._db.execute("SELECT blob_no FROM blobs WHERE blob = ?", (blob,)).fetchone()
-            self._db.executemany(
-                "INSERT OR IGNORE INTO regex_grams(gram, blob_no) VALUES (?, ?)",
-                ((gram, blob_no) for gram in index_grams(content)),
-            )
+            for gram in index_grams(content):
+                pending.setdefault(gram, []).append(blob_no)
         inserted = 0
         for ordinal, chunk in enumerate(chunks):
             cursor = self._db.execute(
@@ -390,11 +421,16 @@ class IndexStore:
         ).fetchall()
         return "".join(row[0] for row in rows) if rows else None
 
-    def _gram_blobs(self, gram: int) -> set[int]:
-        return {row[0] for row in self._db.execute("SELECT blob_no FROM regex_grams WHERE gram = ?", (gram,))}
+    def _gram_postings(self, gram: int) -> bytes:
+        row = self._db.execute("SELECT blobs FROM regex_postings WHERE gram = ?", (gram,)).fetchone()
+        return row[0] if row else b""
 
-    def _gram_count(self, gram: int) -> int:
-        return self._db.execute("SELECT COUNT(*) FROM regex_grams WHERE gram = ?", (gram,)).fetchone()[0]
+    def _gram_blobs(self, gram: int) -> set[int]:
+        return set(decode_postings(self._gram_postings(gram)))
+
+    def _gram_cost(self, gram: int) -> int:
+        # Encoded length tracks list length closely and avoids decoding to sort.
+        return len(self._gram_postings(gram))
 
     def _evaluate(self, query) -> set[int] | None:
         """Blobs that may match ``query``; None means "all blobs" (no pruning)."""
@@ -412,7 +448,7 @@ class IndexStore:
                 result |= part_result
             return result
         # AND: most selective terms first; stop as soon as nothing is left.
-        ordered = sorted(query[1], key=lambda part: self._gram_count(part[1]) if part[0] == "gram" else 1 << 62)
+        ordered = sorted(query[1], key=lambda part: self._gram_cost(part[1]) if part[0] == "gram" else 1 << 62)
         result = None
         for part in ordered:
             part_result = self._evaluate(part)
@@ -490,16 +526,16 @@ class IndexStore:
             doomed = self._db.execute(
                 "SELECT blob, blob_no FROM blobs WHERE blob NOT IN (SELECT DISTINCT blob FROM view_entries)"
             ).fetchall()
+            removals: dict[int, set[int]] = {}
             for blob, blob_no in doomed:
-                # Postings are keyed (gram, blob_no); recompute this blob's grams to
-                # delete them by key. Any postings left behind (e.g. undecodable bytes)
-                # only widen candidates, and AUTOINCREMENT never reuses blob_no.
+                # Recompute this blob's grams to find its posting lists. Any postings
+                # left behind (e.g. undecodable bytes) only widen candidates, and
+                # AUTOINCREMENT never reuses a blob_no.
                 text = self.blob_text(blob)
                 if text is not None:
-                    self._db.executemany(
-                        "DELETE FROM regex_grams WHERE gram = ? AND blob_no = ?",
-                        ((gram, blob_no) for gram in index_grams(text.encode("utf-8"))),
-                    )
+                    for gram in index_grams(text.encode("utf-8")):
+                        removals.setdefault(gram, set()).add(blob_no)
+            self._merge_postings({}, removals)
             blobs = self._db.execute(
                 "DELETE FROM blobs WHERE blob NOT IN (SELECT DISTINCT blob FROM view_entries)"
             ).rowcount

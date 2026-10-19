@@ -118,7 +118,7 @@ class IndexStoreTests(unittest.TestCase):
 
     def test_drop_view_and_gc_remove_unreferenced_content(self):
         main_view, _ = self.sync_worktree(self.repo)
-        postings_before = self.store._db.execute("SELECT COUNT(*) FROM regex_grams").fetchone()[0]
+        postings_before = self.store.posting_stats()
         worktree = self.add_worktree("plan-c")
         write(worktree, "only_here.py", "ONLY_HERE = 1\n")
         plan_view, _ = self.sync_worktree(worktree)
@@ -130,7 +130,7 @@ class IndexStoreTests(unittest.TestCase):
         self.assertEqual(removed.blobs, 1)
         self.assertGreaterEqual(removed.chunks, 1)
         self.assertTrue(self.store.search_literal(main_view.root, "return 1"))
-        postings_after = self.store._db.execute("SELECT COUNT(*) FROM regex_grams").fetchone()[0]
+        postings_after = self.store.posting_stats()
         self.assertEqual(postings_after, postings_before)
 
     def test_views_larger_than_one_lookup_batch_sync(self):

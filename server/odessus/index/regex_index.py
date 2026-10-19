@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - older interpreters
     import sre_parse as _sre_parser  # type: ignore[no-redef]
 
 
-GRAM_VERSION = "1"
+GRAM_VERSION = "2"
 MAX_GRAM_LEN = 32
 MIN_GRAM_LEN = 3
 _MAX_SET = 32
@@ -85,9 +85,13 @@ def gram_spans(data: bytes) -> Iterator[tuple[int, int]]:
     return sparse_gram_spans(crc32_weights(data), MAX_GRAM_LEN)
 
 
+_GRAM_HASH_BITS = 47  # non-negative and < 2**47, so SQLite stores each key in 6 bytes
+
+
 def gram_hash(gram: bytes) -> int:
-    """64-bit signed hash so it fits a SQLite INTEGER. Collisions only widen results."""
-    return int.from_bytes(hashlib.blake2b(gram, digest_size=8).digest(), "little", signed=True)
+    """Hash used as the posting-list key. Collisions only widen results."""
+    digest = int.from_bytes(hashlib.blake2b(gram, digest_size=6).digest(), "little")
+    return digest & ((1 << _GRAM_HASH_BITS) - 1)
 
 
 def index_grams(content: bytes) -> set[int]:
