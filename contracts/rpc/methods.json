@@ -16,9 +16,9 @@
     { "name": "plan.approve", "kind": "operator", "summary": "Approve a plan; creates the worktree and branch." },
     { "name": "step.accept", "kind": "operator", "summary": "Accept a step's checkpoint onto the plan branch." },
     { "name": "step.revert", "kind": "operator", "summary": "Revert to a step's predecessor; later steps become stale." },
-    { "name": "approval.decide", "kind": "operator", "summary": "Grant or deny a pending approval or capability request." },
+    { "name": "approval.decide", "kind": "operator", "summary": "Grant or deny a pending approval (e.g. a trusted_host launch) or capability request." },
     { "name": "land.decide", "kind": "operator", "summary": "Answer the land prompt.", "params_schema": "../domain/land-decision.schema.json" },
-    { "name": "profile.connect", "kind": "operator", "summary": "Connect a discovered agent CLI profile." },
+    { "name": "profile.connect", "kind": "operator", "summary": "Connect a local agent CLI profile (credential-free)." },
     { "name": "policy.update", "kind": "operator", "summary": "Change the sensitivity floor or execution policy." },
     { "name": "router.promote", "kind": "operator", "summary": "Promote or roll back a router checkpoint." }
   ]

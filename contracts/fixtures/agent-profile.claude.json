@@ -1,0 +1,9 @@
+{
+  "id": "77777777-7777-4777-8777-777777777777",
+  "display_name": "claude",
+  "driver": "claude",
+  "executable": "/opt/homebrew/bin/claude",
+  "launch_args": null,
+  "readiness": "connected",
+  "connected_at": "2026-10-28T09:00:00Z"
+}

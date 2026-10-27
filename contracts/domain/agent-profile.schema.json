@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/agent-profile.schema.json",
+  "title": "AgentProfile",
+  "description": "An operator-connected local agent CLI. Credential-free: the CLI keeps its own sign-in.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "display_name", "driver", "executable", "launch_args", "readiness", "connected_at"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "display_name": { "type": "string", "minLength": 1 },
+    "driver": { "$ref": "common.schema.json#/$defs/provider_ref/properties/driver" },
+    "executable": { "$ref": "common.schema.json#/$defs/absolute_path" },
+    "launch_args": {
+      "description": "Tokenized argv template for the custom driver ({prompt}, {workspace}); null for known drivers.",
+      "oneOf": [
+        { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        { "type": "null" }
+      ]
+    },
+    "readiness": { "enum": ["connected"] },
+    "connected_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  }
+}

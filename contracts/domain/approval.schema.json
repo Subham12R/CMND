@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odessus.invalid/contracts/domain/approval.schema.json",
+  "title": "Approval",
+  "description": "A decision only the operator can make. A trusted_host launch needs one per run.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "kind", "run_id", "thread_id", "status", "warning", "launch", "requested_at", "decided_at"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "kind": { "enum": ["trusted_host_launch"] },
+    "run_id": { "$ref": "common.schema.json#/$defs/id" },
+    "thread_id": { "$ref": "common.schema.json#/$defs/id" },
+    "status": { "enum": ["pending", "granted", "denied", "withdrawn"] },
+    "warning": { "type": "string", "minLength": 1 },
+    "requested_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "launch": {
+      "description": "The provider.turn.start payload that a grant releases.",
+      "type": "object"
+    },
+    "decided_at": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" }]
+    }
+  }
+}

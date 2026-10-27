@@ -320,6 +320,19 @@ class RunningHostProcess:
         return True
 
 
+def _feed_stdin(pipe: BinaryIO, data: bytes) -> None:
+    try:
+        pipe.write(data)
+        pipe.flush()
+    except (BrokenPipeError, OSError, ValueError):
+        pass  # the child exited or closed stdin early; its exit status says why
+    finally:
+        try:
+            pipe.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+
 class HostProcessSupervisor:
     """Runs argv-only host children in owned process groups with hard bounds."""
 
@@ -342,16 +355,24 @@ class HostProcessSupervisor:
         *,
         cwd: Path,
         env: Mapping[str, str] | None = None,
+        inherit_environment: bool = True,
+        stdin: bytes | None = None,
     ) -> RunningHostProcess:
+        """Start ``argv`` in its own process group.
+
+        ``inherit_environment=False`` gives the child exactly ``env`` and
+        nothing else. ``stdin`` bytes are written from a thread and the pipe
+        is then closed, so a prompt larger than the pipe buffer can't block.
+        """
         self._validate_start(argv, cwd)
-        child_env = os.environ.copy()
+        child_env = os.environ.copy() if inherit_environment else {}
         if env is not None:
             child_env.update(env)
 
         process = subprocess.Popen(
             list(argv),
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=child_env,
@@ -362,6 +383,13 @@ class HostProcessSupervisor:
             process.kill()
             process.wait()
             raise RuntimeError("process output pipes were not created")
+        if stdin is not None and process.stdin is not None:
+            threading.Thread(
+                target=_feed_stdin,
+                args=(process.stdin, stdin),
+                name=f"odessus-stdin-{process.pid}",
+                daemon=True,
+            ).start()
 
         return RunningHostProcess(
             process=process,

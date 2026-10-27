@@ -1,0 +1,18 @@
+{
+  "id": "88888888-8888-4888-8888-888888888888",
+  "kind": "trusted_host_launch",
+  "run_id": "44444444-4444-4444-8444-444444444444",
+  "thread_id": "33333333-3333-4333-8333-333333333333",
+  "status": "pending",
+  "warning": "trusted_host: claude runs unsandboxed with your user's full access to this Mac and the network.",
+  "launch": {
+    "run_id": "44444444-4444-4444-8444-444444444444",
+    "thread_id": "33333333-3333-4333-8333-333333333333",
+    "agent_profile_id": "77777777-7777-4777-8777-777777777777",
+    "execution_target": "trusted_host",
+    "permission_mode": "supervised",
+    "text": "Add a --version flag"
+  },
+  "requested_at": "2026-10-28T09:00:01Z",
+  "decided_at": null
+}

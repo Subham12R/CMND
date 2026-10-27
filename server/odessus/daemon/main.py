@@ -9,7 +9,7 @@ import sys
 import threading
 from dataclasses import asdict
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from odessus.daemon.auth import load_or_create_operator_key
 from odessus.daemon.bus import CommandBus
@@ -17,6 +17,10 @@ from odessus.daemon.effects import EffectWorker, TurnRunner
 from odessus.daemon.recovery import recover
 from odessus.daemon.rpc import DaemonServer
 from odessus.daemon.store import ControlStore
+from odessus.daemon.trusted_host import TrustedHostRunner
+
+
+RunnerFactory = Callable[[ControlStore, Path], Mapping[str, TurnRunner]]
 
 
 DEFAULT_STATE_DIR = Path.home() / ".odessus"
@@ -35,7 +39,7 @@ def serve(
     state_dir: Path,
     *,
     socket_path: Path | None = None,
-    runners: Mapping[str, TurnRunner] | None = None,
+    runners: Mapping[str, TurnRunner] | RunnerFactory | None = None,
     stop: threading.Event | None = None,
 ) -> int:
     state_dir = state_dir.expanduser()
@@ -49,7 +53,8 @@ def serve(
     report = recover(store, bus)
     _log({"event": "recovered", **asdict(report)})
 
-    worker = EffectWorker(store, bus, dict(runners or {}))
+    runners = dict(runners(store, state_dir) if callable(runners) else runners or {})
+    worker = EffectWorker(store, bus, runners)
     server = DaemonServer(socket_path, store=store, bus=bus, operator_key=key)
     server.start()
     worker.start()
@@ -58,7 +63,7 @@ def serve(
             "event": "ready",
             "pid": os.getpid(),
             "socket": str(socket_path),
-            "execution_targets": sorted((runners or {}).keys()),
+            "execution_targets": sorted(runners),
             "last_sequence": store.last_sequence(),
         }
     )
@@ -76,6 +81,15 @@ def run_from_cli(state_dir: Path, socket_path: Path | None) -> int:
     stop = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
-    # No execution targets are wired yet: seatbelt and the agent adapters arrive
-    # in Phase 3, so runs fail with "not available yet" instead of falling back.
-    return serve(state_dir, socket_path=socket_path, runners={}, stop=stop)
+    return serve(state_dir, socket_path=socket_path, runners=default_runners, stop=stop)
+
+
+def default_runners(store: ControlStore, state_dir: Path) -> dict[str, TurnRunner]:
+    # Seatbelt and the agent adapters arrive in Phase 3; until then seatbelt
+    # runs fail with "not available yet" and never fall back to trusted_host.
+    # trusted_host runs only threads that chose it, after a per-run approval.
+    return {
+        "trusted_host": TrustedHostRunner(
+            store, workspaces_root=state_dir / "workspaces", runs_root=state_dir / "runs"
+        )
+    }
