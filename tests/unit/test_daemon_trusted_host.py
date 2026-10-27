@@ -108,7 +108,20 @@ class TrustedHostDomainTests(unittest.TestCase):
             set(self.profile),
             {"id", "display_name", "driver", "executable", "launch_args", "readiness", "connected_at"},
         )
-        self.assertEqual(self.profile["executable"], str(self.agent.resolve()))
+        self.assertEqual(self.profile["executable"], str(self.agent))
+
+    def test_profile_keeps_the_stable_path_not_the_versioned_target(self):
+        versioned = self.root / "Caskroom" / "1.0"
+        versioned.mkdir(parents=True)
+        target = write_fake_agent(versioned)
+        link = self.root / "bin" / "claude"
+        link.parent.mkdir()
+        link.symlink_to(target)
+
+        profile = self.h.connect(self.root / "bin" / ".." / "bin" / "claude")
+        self.assertEqual(profile["executable"], str(link))
+        self.assertEqual(profile["display_name"], "claude")
+        self.assertEqual(self.h.connect(link)["id"], profile["id"])
 
     def test_trusted_host_send_waits_for_approval_and_queues_nothing(self):
         _, step = self.h.approved_step()
@@ -382,6 +395,38 @@ class TrustedHostRunnerTests(unittest.TestCase):
             self.runner.start(payload)  # still pending
         with self.assertRaises(RunnerUnavailable):
             self.runner.start({**payload, "approval_id": None})
+
+    def test_profile_survives_a_package_upgrade(self):
+        # Homebrew-style layout: a stable link into a versioned directory.
+        (self.root / "Caskroom" / "1.0").mkdir(parents=True)
+        old = write_fake_agent(self.root / "Caskroom" / "1.0")
+        link = self.bin / "claude-link"
+        link.symlink_to(old)
+        self.profile = self.h.connect(link, display_name="claude")
+
+        (self.root / "Caskroom" / "2.0").mkdir()
+        new = write_fake_agent(self.root / "Caskroom" / "2.0")
+        shutil.rmtree(old.parent)  # the upgrade removes the old version
+        link.unlink()
+        link.symlink_to(new)
+
+        sent = self.granted_run()
+        self.worker.drain()
+        self.assertEqual(self.h.store.projection("run", sent["run"]["id"])["status"], "completed")
+        self.assertEqual(self.report(sent["run"]["id"])["argv"][0], str(link))
+        started = [e for e in self.h.store.events_after(0) if e.type == "run.started"][0].payload["process"]
+        self.assertEqual(started["executable"], str(new.resolve()))
+
+    def test_a_dangling_link_fails_the_run_honestly(self):
+        target = write_fake_agent(self.root, "agent-target")
+        link = self.bin / "claude-link"
+        link.symlink_to(target)
+        self.profile = self.h.connect(link)
+        target.unlink()
+
+        sent = self.granted_run()
+        self.worker.drain()
+        self.assertEqual(self.h.store.projection("run", sent["run"]["id"])["status"], "failed")
 
     def test_a_removed_executable_fails_the_run_honestly(self):
         sent = self.granted_run()

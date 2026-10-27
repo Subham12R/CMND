@@ -133,7 +133,11 @@ class TrustedHostRunner:
         if profile is None:
             raise RunnerUnavailable("agent profile is not connected")
         executable = Path(str(profile["executable"]))
-        if not executable.is_file() or not os.access(executable, os.X_OK):
+        try:
+            resolved = executable.resolve(strict=True)  # follows the current install
+        except OSError:
+            resolved = None
+        if resolved is None or not resolved.is_file() or not os.access(resolved, os.X_OK):
             raise RunnerUnavailable(f"agent executable is no longer runnable: {executable}")
 
         workspace = self._workspace(str(payload["thread_id"]))
@@ -154,7 +158,7 @@ class TrustedHostRunner:
             "pid": running.process_id,
             "pgid": running.process_id,  # start_new_session: the child leads its group
             "started_at": self._start_time(running.process_id),
-            "executable": str(executable),
+            "executable": str(resolved),  # what actually ran, for the record
             "workspace": str(workspace),
             "prompt_transport": launch.prompt_transport,
         }

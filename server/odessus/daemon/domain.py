@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Callable, Mapping, Protocol
 
 from odessus.daemon.store import NewEffect, NewEvent
-from odessus.profiles import profile_id_for_executable
 
 
 PROJECT_NAMESPACE = uuid.UUID("6f1d8a3e-2c4b-4c8e-9a51-6d2f0e7b9c13")
@@ -208,12 +207,16 @@ def profile_connect(reader: ProjectionReader, params: Params, ctx: Context) -> D
         raise DomainError("invalid_params", "executable does not exist") from error
     if not resolved.is_file() or not os.access(resolved, os.X_OK):
         raise DomainError("invalid_params", "executable must be a runnable file")
-    profile_id = str(profile_id_for_executable(resolved))
+    # Keep the path the operator chose (e.g. /opt/homebrew/bin/claude), not its
+    # versioned target, so the profile survives package upgrades. The runner
+    # resolves it again at every launch.
+    stable = Path(os.path.abspath(executable))
+    profile_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"odessus/profile/{stable}"))
     profile = {
         "id": profile_id,
-        "display_name": _string(params, "display_name", max_length=200, required=False) or resolved.name,
+        "display_name": _string(params, "display_name", max_length=200, required=False) or stable.name,
         "driver": driver,
-        "executable": str(resolved),
+        "executable": str(stable),
         "launch_args": _launch_args(params, driver),
         "readiness": "connected",
         "connected_at": ctx.now,
