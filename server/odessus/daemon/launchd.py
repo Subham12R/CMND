@@ -32,7 +32,7 @@ AGENTS_DIR_ENV = "ODESSUS_LAUNCH_AGENTS_DIR"  # test hook: where the plist goes
 CAPTURED_ENV = ("PATH", "LANG")
 LOG_NAME = "odessusd.log"
 _BOOTSTRAP_BUSY = 5  # launchctl's EIO: the previous instance is still being torn down
-_FIELD = re.compile(r"^\t(state|pid|last exit code) = (.+)$", re.MULTILINE)
+_FIELD = re.compile(r"^\t(state|pid|last exit code|last terminating signal) = (.+)$", re.MULTILINE)
 
 
 class LaunchdError(RuntimeError):
@@ -83,6 +83,7 @@ class LaunchAgentStatus:
     state: str | None
     pid: int | None
     last_exit_code: str | None
+    last_signal: str | None  # launchd prints this instead of an exit code after a signal death
     plist: str
 
     def as_dict(self) -> dict[str, object]:
@@ -92,6 +93,7 @@ class LaunchAgentStatus:
             "state": self.state,
             "pid": self.pid,
             "last_exit_code": self.last_exit_code,
+            "last_signal": self.last_signal,
             "plist": self.plist,
         }
 
@@ -157,6 +159,7 @@ class LaunchAgentManager:
             state=fields.get("state"),
             pid=int(pid) if pid and pid.isdigit() else None,
             last_exit_code=fields.get("last exit code"),
+            last_signal=fields.get("last terminating signal"),
             plist=str(self.plist_path),
         )
 

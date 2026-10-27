@@ -179,6 +179,15 @@ class LaunchAgentManagerTests(unittest.TestCase):
         status = manager.status()
         self.assertEqual((status.state, status.pid, status.last_exit_code), ("running", 731, "0"))
 
+    def test_status_reports_a_signal_death(self):
+        # Real launchctl output after `kill -9`: no exit code line, a signal line instead.
+        output = "gui/501/dev.odessus.daemon = {\n\tstate = running\n\truns = 2\n\tpid = 44918\n\tlast terminating signal = Killed: 9\n}\n"
+        manager = LaunchAgentManager(
+            agents_dir=self.agents, uid=501, runner=lambda argv, **_: subprocess.CompletedProcess(argv, 0, output, "")
+        )
+        status = manager.status()
+        self.assertEqual((status.pid, status.last_exit_code, status.last_signal), (44918, None, "Killed: 9"))
+
     def test_a_busy_bootstrap_is_retried(self):
         codes = iter([113, 5, 5, 0, 0])  # print (not loaded), busy, busy, ok, print
 

@@ -1159,7 +1159,8 @@ def _describe_launch_agent(launchd: dict | None) -> str:
         return "LaunchAgent: not installed"
     if not launchd["loaded"]:
         return "LaunchAgent: installed, not loaded"
-    return f"LaunchAgent: {launchd['state']} (pid {launchd['pid']}, last exit {launchd['last_exit_code']})"
+    last = f"killed by {launchd['last_signal']}" if launchd.get("last_signal") else f"last exit {launchd['last_exit_code']}"
+    return f"LaunchAgent: {launchd['state']} (pid {launchd['pid']}, {last})"
 
 
 def _wait_for_daemon(socket_path: Path, seconds: float) -> bool:
