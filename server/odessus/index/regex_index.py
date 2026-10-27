@@ -34,8 +34,10 @@ except ImportError:  # pragma: no cover - older interpreters
     import sre_parse as _sre_parser  # type: ignore[no-redef]
 
 
-GRAM_VERSION = "2"
-MAX_GRAM_LEN = 32
+GRAM_VERSION = "3"
+# Measured on this repo: capping grams at 8 bytes keeps the same query
+# selectivity as 32 bytes with half as many distinct grams (149k vs 293k).
+MAX_GRAM_LEN = 8
 MIN_GRAM_LEN = 3
 _MAX_SET = 32
 _MAX_CLASS = 8

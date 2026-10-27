@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
@@ -9,6 +10,15 @@ from odessus.router import LocalRouter, RouterCandidate, RouterUnavailable
 
 
 class RouterTests(unittest.TestCase):
+    def setUp(self):
+        # Keep tests independent of the operator's shell (e.g. ODESSUS_ROUTER_MODEL in ~/.zshrc).
+        ambient = {key: "" for key in os.environ if key.startswith("ODESSUS_ROUTER_")}
+        patcher = mock.patch.dict(os.environ, ambient)
+        patcher.start()
+        for key in ambient:
+            del os.environ[key]
+        self.addCleanup(patcher.stop)
+
     def test_routes_to_a_connected_candidate_with_a_structured_local_request(self):
         calls = []
 
