@@ -15,6 +15,7 @@ from odessus.daemon.domain import DomainError
 from odessus.daemon.effects import EffectWorker, RunnerUnavailable
 from odessus.daemon.environment import agent_environment
 from odessus.daemon.rpc import OPERATOR_PROOF_REQUIRED, DaemonServer
+from odessus.daemon.secret_store import FileSecretStore
 from odessus.daemon.trusted_host import TrustedHostRunner, build_launch
 from odessus.host_process import HostProcessSupervisor
 
@@ -511,7 +512,7 @@ class TrustedHostRpcTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.h = TrustedHostHarness(self.root)
         self.addCleanup(self.h.store.close)
-        self.key = load_or_create_operator_key(self.root / "operator.key")
+        self.key = load_or_create_operator_key(FileSecretStore(self.root / "secrets"))
         self.socket_path = self.root / "run" / "d.sock"
         server = DaemonServer(self.socket_path, store=self.h.store, bus=self.h.bus, operator_key=self.key)
         server.start()

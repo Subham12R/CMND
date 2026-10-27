@@ -10,6 +10,7 @@ from odessus.daemon.auth import load_or_create_operator_key
 from odessus.daemon.bus import CommandBus
 from odessus.daemon.client import DaemonClient, RpcCallError
 from odessus.daemon.rpc import OPERATOR_PROOF_REQUIRED, DaemonServer
+from odessus.daemon.secret_store import FileSecretStore
 from odessus.daemon.store import ControlStore
 
 
@@ -27,7 +28,7 @@ class RpcTests(unittest.TestCase):
         self.store = ControlStore(self.root / "state" / "control.sqlite")
         self.addCleanup(self.store.close)
         self.bus = CommandBus(self.store)
-        self.key = load_or_create_operator_key(self.root / "state" / "operator.key")
+        self.key = load_or_create_operator_key(FileSecretStore(self.root / "state" / "secrets"))
         self.socket_path = self.root / "run" / "d.sock"
         self.server = DaemonServer(self.socket_path, store=self.store, bus=self.bus, operator_key=self.key)
         self.server.start()

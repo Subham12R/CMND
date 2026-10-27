@@ -12,8 +12,9 @@ import unittest
 import uuid
 from pathlib import Path
 
-from odessus.daemon.auth import load_or_create_operator_key
+from odessus.daemon.auth import load_operator_key
 from odessus.daemon.client import DaemonClient
+from odessus.daemon.secret_store import FileSecretStore
 
 
 def short_tempdir() -> Path:
@@ -29,7 +30,8 @@ class DaemonProcess:
     def start(self, timeout: float = 15.0) -> None:
         self.process = subprocess.Popen(
             [sys.executable, "-m", "odessus", "daemon", "serve",
-             "--state-dir", str(self.state_dir), "--socket", str(self.socket_path)],
+             "--state-dir", str(self.state_dir), "--socket", str(self.socket_path),
+             "--secret-store", "file"],  # tests never touch the login Keychain
             stderr=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             text=True,
@@ -70,7 +72,7 @@ class DaemonProcessTests(unittest.TestCase):
         self.daemon = DaemonProcess(self.state, self.socket_path)
         self.addCleanup(self.daemon.cleanup)
         self.daemon.start()
-        self.key = load_or_create_operator_key(self.state / "operator.key")
+        self.key = load_operator_key(FileSecretStore(self.state / "secrets"))
 
     def client(self):
         client = DaemonClient(self.socket_path, operator_key=self.key)
@@ -145,7 +147,7 @@ class DaemonProcessTests(unittest.TestCase):
         self.assertEqual(json.loads(stopped.stdout)["status"], "unavailable")
 
     def test_state_files_are_owner_only(self):
-        for path in (self.state / "control.sqlite", self.state / "operator.key"):
+        for path in (self.state / "control.sqlite", self.state / "secrets" / "operator-key"):
             with self.subTest(path=path.name):
                 self.assertEqual(path.stat().st_mode & 0o077, 0)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)

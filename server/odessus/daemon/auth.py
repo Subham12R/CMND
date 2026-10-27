@@ -9,9 +9,10 @@ Two checks apply:
    method, command id, and params, made with the operator key. Each proof is
    bound to a single command id, so replaying it only replays the receipt.
 
-Phase 1 keeps the key in an owner-only file under ``~/.odessus`` (which the
-Seatbelt profile denies to agents). Phase 4 moves it into a Keychain item
-whose access list contains only the signed Odessus app.
+The key lives in the daemon's secret store: the macOS Keychain by default
+(see ``secret_store``). A key left in the older ``operator.key`` file is
+moved into the store once, then the file is removed. Phase 4 restricts the
+Keychain item's access list to the signed Odessus app.
 """
 
 from __future__ import annotations
@@ -26,8 +27,11 @@ import struct
 from pathlib import Path
 from typing import Mapping
 
+from odessus.daemon.secret_store import SecretStore
 
-DEFAULT_OPERATOR_KEY_PATH = Path.home() / ".odessus" / "operator.key"
+
+OPERATOR_KEY_NAME = "operator-key"
+LEGACY_OPERATOR_KEY_FILE = "operator.key"
 _SOL_LOCAL = 0
 _LOCAL_PEERCRED = 0x001
 _LOCAL_PEERPID = 0x002
@@ -52,23 +56,49 @@ def peer_pid(connection: socket.socket) -> int | None:
         return None
 
 
-def load_or_create_operator_key(path: Path = DEFAULT_OPERATOR_KEY_PATH) -> bytes:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        key = secrets.token_bytes(32)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(key.hex().encode("ascii"))
-        return key
-    if stat.st_mode & 0o077:
+def _read_legacy_key(path: Path) -> bytes:
+    info = path.stat()
+    if info.st_mode & 0o077:
         raise AuthError(f"{path} must be readable only by its owner (chmod 600)")
-    if stat.st_uid != os.getuid():
+    if info.st_uid != os.getuid():
         raise AuthError(f"{path} must be owned by the daemon's user")
-    key = bytes.fromhex(path.read_text(encoding="ascii").strip())
+    return _decode_key(path.read_text(encoding="ascii"), str(path))
+
+
+def _decode_key(value: str, where: str) -> bytes:
+    try:
+        key = bytes.fromhex(value.strip())
+    except ValueError as error:
+        raise AuthError(f"{where} does not hold a hex key") from error
     if len(key) != 32:
-        raise AuthError(f"{path} does not hold a 32-byte key")
+        raise AuthError(f"{where} does not hold a 32-byte key")
+    return key
+
+
+def load_operator_key(store: SecretStore) -> bytes:
+    """The existing operator key, for clients. Never creates one."""
+    value = store.get(OPERATOR_KEY_NAME)
+    if value is None:
+        raise AuthError(f"no operator key in the {store.kind} secret store; start the daemon first")
+    return _decode_key(value, f"{store.kind} {OPERATOR_KEY_NAME}")
+
+
+def load_or_create_operator_key(store: SecretStore, *, legacy_path: Path | None = None) -> bytes:
+    """The daemon's operator key, created on first start.
+
+    A key found in ``legacy_path`` (the Phase 1 file) is moved into the store,
+    and the file is removed only after the store hands the same key back.
+    """
+    value = store.get(OPERATOR_KEY_NAME)
+    if value is not None:
+        return _decode_key(value, f"{store.kind} {OPERATOR_KEY_NAME}")
+    legacy = legacy_path if legacy_path is not None and legacy_path.exists() else None
+    key = _read_legacy_key(legacy) if legacy else secrets.token_bytes(32)
+    store.set(OPERATOR_KEY_NAME, key.hex())
+    if load_operator_key(store) != key:
+        raise AuthError(f"the {store.kind} secret store did not keep the operator key")
+    if legacy:
+        legacy.unlink()
     return key
 
 

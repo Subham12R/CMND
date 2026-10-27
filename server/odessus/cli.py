@@ -263,10 +263,24 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_sub = daemon.add_subparsers(dest="daemon_command", required=True)
     daemon_serve = daemon_sub.add_parser("serve", help="run odessusd in the foreground")
     daemon_status = daemon_sub.add_parser("status", help="ping the daemon and summarize its state")
-    for daemon_parser in (daemon_serve, daemon_status):
+    daemon_secret = daemon_sub.add_parser(
+        "secret", help="store or remove a daemon secret (macOS Keychain by default)"
+    )
+    daemon_secret.add_argument("secret_action", choices=["set", "delete", "status"])
+    daemon_secret.add_argument("name", help="secret name, e.g. github-token")
+    for daemon_parser in (daemon_serve, daemon_status, daemon_secret):
         daemon_parser.add_argument("--state-dir", type=Path, default=Path.home() / ".odessus")
+    for daemon_parser in (daemon_serve, daemon_status):
         daemon_parser.add_argument("--socket", type=Path, default=None)
+    for daemon_parser in (daemon_serve, daemon_secret):
+        daemon_parser.add_argument(
+            "--secret-store",
+            choices=["keychain", "file"],
+            default=None,
+            help="where secrets live (default: keychain on macOS, or $ODESSUS_SECRET_STORE)",
+        )
     daemon_status.add_argument("--json", action="store_true")
+    daemon_secret.add_argument("--json", action="store_true")
 
     return parser
 
@@ -1083,7 +1097,39 @@ def run_docker_doctor(args) -> int:
 def run_daemon_serve(args) -> int:
     from odessus.daemon.main import run_from_cli
 
-    return run_from_cli(args.state_dir, args.socket)
+    return run_from_cli(args.state_dir, args.socket, args.secret_store)
+
+
+def run_daemon_secret(args) -> int:
+    """Secret values are read from stdin, never argv, and never printed."""
+    from odessus.daemon.auth import OPERATOR_KEY_NAME
+    from odessus.daemon.secret_store import SecretStoreError, default_secret_store
+
+    try:
+        store = default_secret_store(args.state_dir.expanduser(), args.secret_store)
+        if args.secret_action != "status" and args.name == OPERATOR_KEY_NAME:
+            raise SecretStoreError("the operator key is managed by the daemon")
+        if args.secret_action == "set":
+            if sys.stdin.isatty():
+                import getpass
+
+                value = getpass.getpass(f"{args.name}: ")
+            else:
+                value = sys.stdin.read().strip()
+            store.set(args.name, value)
+            document = {"status": "stored", "name": args.name, "store": store.kind}
+        elif args.secret_action == "delete":
+            removed = store.delete(args.name)
+            document = {"status": "deleted" if removed else "absent", "name": args.name, "store": store.kind}
+        else:
+            present = store.get(args.name) is not None
+            document = {"status": "present" if present else "absent", "name": args.name, "store": store.kind}
+    except SecretStoreError as error:
+        document = {"status": "error", "name": args.name, "reason": str(error)}
+        _print_json(document) if args.json else print(f"error: {error}", file=sys.stderr)
+        return EXIT_BLOCKED
+    _print_json(document) if args.json else print(f"{args.name}: {document['status']} ({document['store']})")
+    return EXIT_OK
 
 
 def run_daemon_status(args) -> int:
@@ -1132,6 +1178,7 @@ HANDLERS = {
     ("tui-adapter",): run_tui_adapter,
     ("daemon", "serve"): run_daemon_serve,
     ("daemon", "status"): run_daemon_status,
+    ("daemon", "secret"): run_daemon_secret,
 }
 
 
