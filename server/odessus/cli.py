@@ -259,6 +259,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
 
+    daemon = commands.add_parser("daemon", help="run or query the odessusd control-plane daemon")
+    daemon_sub = daemon.add_subparsers(dest="daemon_command", required=True)
+    daemon_serve = daemon_sub.add_parser("serve", help="run odessusd in the foreground")
+    daemon_status = daemon_sub.add_parser("status", help="ping the daemon and summarize its state")
+    for daemon_parser in (daemon_serve, daemon_status):
+        daemon_parser.add_argument("--state-dir", type=Path, default=Path.home() / ".odessus")
+        daemon_parser.add_argument("--socket", type=Path, default=None)
+    daemon_status.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -1071,6 +1080,41 @@ def run_docker_doctor(args) -> int:
     return EXIT_OK if report.available else EXIT_BLOCKED
 
 
+def run_daemon_serve(args) -> int:
+    from odessus.daemon.main import run_from_cli
+
+    return run_from_cli(args.state_dir, args.socket)
+
+
+def run_daemon_status(args) -> int:
+    from odessus.daemon.client import DaemonClient
+    from odessus.daemon.main import default_socket_path
+
+    socket_path = args.socket or default_socket_path(args.state_dir.expanduser())
+    try:
+        with DaemonClient(socket_path, timeout=5.0) as client:
+            ping = client.request("ping")
+            snapshot = client.request("snapshot")
+    except (OSError, TimeoutError) as error:
+        document = {"status": "unavailable", "socket": str(socket_path), "reason": type(error).__name__}
+        _print_json(document) if args.json else print(f"odessusd is not reachable at {socket_path}")
+        return EXIT_BLOCKED
+    runs = snapshot["projections"].get("run", {}).values()
+    document = {
+        "status": "running",
+        "socket": str(socket_path),
+        "protocol_version": ping["protocol_version"],
+        "last_sequence": snapshot["snapshot_sequence"],
+        "counts": {kind: len(docs) for kind, docs in snapshot["projections"].items()},
+        "active_runs": sum(1 for run in runs if run["status"] in {"queued", "starting", "running", "waiting"}),
+    }
+    if args.json:
+        _print_json(document)
+    else:
+        print(f"odessusd running at {socket_path} (sequence {document['last_sequence']}, active runs {document['active_runs']})")
+    return EXIT_OK
+
+
 HANDLERS = {
     ("profile",): run_profile,
     ("decide",): run_decide,
@@ -1086,6 +1130,8 @@ HANDLERS = {
     ("virtualization", "doctor"): run_apple_virtualization_doctor,
     ("tui",): run_tui,
     ("tui-adapter",): run_tui_adapter,
+    ("daemon", "serve"): run_daemon_serve,
+    ("daemon", "status"): run_daemon_status,
 }
 
 
@@ -1106,6 +1152,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         (args.backends_command,)
         if args.command == "backends"
         else ()
+    ) + (
+        (args.daemon_command,) if args.command == "daemon" else ()
     )
 
     handler = HANDLERS.get(command_key)

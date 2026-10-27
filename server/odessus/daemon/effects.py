@@ -1,0 +1,226 @@
+"""Effect worker: performs outbox effects after their intent has committed.
+
+Each execution target has a ``TurnRunner``. Starting a turn records
+``run.started`` (with the process identity recovery needs), a waiter thread
+records ``run.finished`` when the turn ends, and both results use command ids
+derived from the effect id, so a retried effect can't record them twice. An
+execution target with no runner yet fails the run with a clear reason; it
+never falls back to another target.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from typing import Callable, Mapping, Protocol
+
+from odessus.daemon.bus import CommandBus, effect_result_command_id, utc_now
+from odessus.daemon.domain import TERMINAL_RUN_STATES
+from odessus.daemon.store import ControlStore, Effect
+
+
+DEFAULT_MAX_ACTIVE_TURNS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class TurnOutcome:
+    status: str  # completed | failed | interrupted
+    exit_code: int | None = None
+    reason: str | None = None
+
+
+class RunningTurn(Protocol):
+    isolation_mode: str
+    process: Mapping[str, object] | None
+
+    def wait(self) -> TurnOutcome: ...
+
+    def interrupt(self) -> None: ...
+
+
+class TurnRunner(Protocol):
+    def start(self, payload: Mapping[str, object]) -> RunningTurn: ...
+
+
+class RunnerUnavailable(RuntimeError):
+    pass
+
+
+class EffectWorker:
+    def __init__(
+        self,
+        store: ControlStore,
+        bus: CommandBus,
+        runners: Mapping[str, TurnRunner],
+        *,
+        clock: Callable[[], str] = utc_now,
+        max_active_turns: int = DEFAULT_MAX_ACTIVE_TURNS,
+    ) -> None:
+        if max_active_turns <= 0:
+            raise ValueError("max_active_turns must be positive")
+        self._store = store
+        self._bus = bus
+        self._runners = dict(runners)
+        self._clock = clock
+        self._max_active = max_active_turns
+        self._active: dict[str, RunningTurn] = {}
+        self._waiters: dict[str, threading.Thread] = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._loop: threading.Thread | None = None
+        bus.subscribe(lambda events: self._wake.set())
+
+    # --- lifecycle ------------------------------------------------------
+
+    def start(self) -> None:
+        self._loop = threading.Thread(target=self._run_forever, name="odessus-effects", daemon=True)
+        self._loop.start()
+
+    def stop(self, *, interrupt_running: bool = True) -> None:
+        self._stopping.set()
+        self._wake.set()
+        if interrupt_running:
+            with self._lock:
+                turns = list(self._active.values())
+            for turn in turns:
+                try:
+                    turn.interrupt()
+                except Exception:
+                    pass
+        if self._loop is not None:
+            self._loop.join(timeout=5)
+        for waiter in list(self._waiters.values()):
+            waiter.join(timeout=5)
+
+    def _run_forever(self) -> None:
+        while not self._stopping.is_set():
+            if not self.run_once():
+                self._wake.wait(timeout=1.0)
+                self._wake.clear()
+
+    def active_run_ids(self) -> set[str]:
+        with self._lock:
+            return set(self._active)
+
+    # --- work -----------------------------------------------------------
+
+    def run_once(self) -> bool:
+        """Handle one pending effect. Returns False when there was nothing to do."""
+        effect = self._store.claim_effect(self._clock(), kinds=("provider.turn.interrupt",))
+        if effect is None:
+            with self._lock:
+                has_capacity = len(self._active) < self._max_active
+            if not has_capacity:
+                return False
+            effect = self._store.claim_effect(self._clock(), kinds=("provider.turn.start",))
+        if effect is None:
+            return False
+        try:
+            if effect.kind == "provider.turn.start":
+                self._start_turn(effect)
+            elif effect.kind == "provider.turn.interrupt":
+                self._interrupt_turn(effect)
+            else:
+                self._store.finish_effect(effect.effect_id, status="failed", now=self._clock(), error="unknown effect kind")
+        except Exception as error:  # observable failure, never a crashed worker
+            self._store.finish_effect(
+                effect.effect_id, status="failed", now=self._clock(), error=f"{type(error).__name__}: {error}"
+            )
+        return True
+
+    def drain(self, *, timeout: float = 10.0) -> None:
+        """Run effects until none are pending and no turn is active (for tests and shutdown)."""
+        deadline = threading.Event()
+        timer = threading.Timer(timeout, deadline.set)
+        timer.start()
+        try:
+            while not deadline.is_set():
+                worked = self.run_once()
+                with self._lock:
+                    waiters = list(self._waiters.values())
+                for waiter in waiters:
+                    waiter.join(timeout=0.05)
+                with self._lock:
+                    busy = bool(self._waiters)
+                if not worked and not busy and not self._store.effects("pending"):
+                    return
+            raise TimeoutError("effects did not drain in time")
+        finally:
+            timer.cancel()
+
+    def _finish_run(self, effect: Effect, outcome: TurnOutcome) -> None:
+        self._bus.dispatch_internal(
+            "run.finished",
+            {
+                "run_id": effect.payload["run_id"],
+                "status": outcome.status,
+                "exit_code": outcome.exit_code,
+                "reason": outcome.reason,
+            },
+            effect_result_command_id(effect.effect_id, "finished"),
+        )
+
+    def _start_turn(self, effect: Effect) -> None:
+        run_id = str(effect.payload["run_id"])
+        run = self._store.projection("run", run_id)
+        if run is None or run["status"] in TERMINAL_RUN_STATES:
+            self._store.finish_effect(effect.effect_id, status="completed", now=self._clock(), error="run already finished")
+            return
+        target = str(effect.payload.get("execution_target"))
+        runner = self._runners.get(target)
+        if runner is None:
+            reason = f"execution target {target!r} is not available yet"
+            self._finish_run(effect, TurnOutcome("failed", reason=reason))
+            self._store.finish_effect(effect.effect_id, status="failed", now=self._clock(), error=reason)
+            return
+        try:
+            turn = runner.start(effect.payload)
+        except RunnerUnavailable as error:
+            self._finish_run(effect, TurnOutcome("failed", reason=str(error)))
+            self._store.finish_effect(effect.effect_id, status="failed", now=self._clock(), error=str(error))
+            return
+
+        with self._lock:
+            self._active[run_id] = turn
+        self._bus.dispatch_internal(
+            "run.started",
+            {"run_id": run_id, "isolation_mode": turn.isolation_mode, "process": dict(turn.process or {})},
+            effect_result_command_id(effect.effect_id, "started"),
+        )
+        waiter = threading.Thread(
+            target=self._await_turn, args=(effect, turn), name=f"odessus-turn-{run_id}", daemon=True
+        )
+        with self._lock:
+            self._waiters[run_id] = waiter
+        waiter.start()
+
+    def _await_turn(self, effect: Effect, turn: RunningTurn) -> None:
+        run_id = str(effect.payload["run_id"])
+        try:
+            try:
+                outcome = turn.wait()
+            except Exception as error:
+                outcome = TurnOutcome("failed", reason=f"{type(error).__name__}: {error}")
+            self._finish_run(effect, outcome)
+            self._store.finish_effect(effect.effect_id, status="completed", now=self._clock())
+        finally:
+            with self._lock:
+                self._active.pop(run_id, None)
+                self._waiters.pop(run_id, None)
+            self._wake.set()
+
+    def _interrupt_turn(self, effect: Effect) -> None:
+        run_id = str(effect.payload["run_id"])
+        with self._lock:
+            turn = self._active.get(run_id)
+        if turn is not None:
+            turn.interrupt()
+            self._store.finish_effect(effect.effect_id, status="completed", now=self._clock())
+            return
+        # Not started yet: retire its start effect and record the interruption.
+        for pending in self._store.effects("pending"):
+            if pending.kind == "provider.turn.start" and pending.payload.get("run_id") == run_id:
+                self._store.finish_effect(pending.effect_id, status="retired", now=self._clock(), error="interrupted before start")
+                self._finish_run(pending, TurnOutcome("interrupted", reason="interrupted before start"))
+        self._store.finish_effect(effect.effect_id, status="completed", now=self._clock())

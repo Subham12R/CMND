@@ -8,6 +8,7 @@
   "methods": [
     { "name": "snapshot", "kind": "read", "summary": "Projection snapshot plus its snapshot_sequence cursor." },
     { "name": "subscribe", "kind": "read", "summary": "Stream committed events with sequence > cursor, scoped to a project or thread." },
+    { "name": "project.register", "kind": "command", "summary": "Register a repository directory as a project (idempotent by path)." },
     { "name": "plan.create", "kind": "command", "summary": "Draft a plan from a goal (planner runs as an effect)." },
     { "name": "plan.update", "kind": "command", "summary": "Edit a draft plan's goal or steps." },
     { "name": "thread.send", "kind": "command", "summary": "Send a user message; starts, queues, or steers a run." },
