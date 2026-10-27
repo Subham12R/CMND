@@ -16,6 +16,7 @@ from odessus.daemon.bus import CommandBus
 from odessus.daemon.effects import EffectWorker, TurnRunner
 from odessus.daemon.recovery import recover
 from odessus.daemon.rpc import DaemonServer
+from odessus.daemon.scheduler import Scheduler, SchedulerLimits, system_memory_pressure
 from odessus.daemon.secret_store import SecretStore, default_secret_store
 from odessus.daemon.store import ControlStore
 from odessus.daemon.trusted_host import TrustedHostRunner
@@ -43,6 +44,7 @@ def serve(
     runners: Mapping[str, TurnRunner] | RunnerFactory | None = None,
     stop: threading.Event | None = None,
     secret_store: SecretStore | None = None,
+    limits: SchedulerLimits | None = None,
 ) -> int:
     state_dir = state_dir.expanduser()
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -57,8 +59,11 @@ def serve(
     _log({"event": "recovered", **asdict(report)})
 
     runners = dict(runners(store, state_dir) if callable(runners) else runners or {})
-    worker = EffectWorker(store, bus, runners)
-    server = DaemonServer(socket_path, store=store, bus=bus, operator_key=key)
+    scheduler = Scheduler(store, limits, pressure=system_memory_pressure)
+    worker = EffectWorker(store, bus, runners, scheduler=scheduler)
+    server = DaemonServer(
+        socket_path, store=store, bus=bus, operator_key=key, scheduler_state=worker.scheduler_state
+    )
     server.start()
     worker.start()
     _log(
@@ -68,6 +73,7 @@ def serve(
             "socket": str(socket_path),
             "execution_targets": sorted(runners),
             "secret_store": secret_store.kind,
+            "limits": scheduler.limits.as_dict(),
             "last_sequence": store.last_sequence(),
         }
     )

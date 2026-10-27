@@ -7,6 +7,7 @@
   },
   "methods": [
     { "name": "snapshot", "kind": "read", "summary": "Projection snapshot plus its snapshot_sequence cursor." },
+    { "name": "scheduler", "kind": "read", "summary": "Admission limits, memory pressure, running turns, and the queue with what each turn waits on." },
     { "name": "subscribe", "kind": "read", "summary": "Stream committed events with sequence > cursor, scoped to a project or thread." },
     { "name": "project.register", "kind": "command", "summary": "Register a repository directory as a project (idempotent by path)." },
     { "name": "plan.create", "kind": "command", "summary": "Draft a plan from a goal (planner runs as an effect)." },

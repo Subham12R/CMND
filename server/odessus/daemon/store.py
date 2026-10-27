@@ -307,6 +307,18 @@ class ControlStore:
             )
             return self.effect(row[0])
 
+    def claim_effect_by_id(self, effect_id: str, now: str) -> Effect | None:
+        """Mark one specific effect running, only if it is still pending."""
+        with self._lock:
+            cursor = self._db.execute(
+                "UPDATE outbox SET status = 'running', attempts = attempts + 1, updated_at = ? "
+                "WHERE effect_id = ? AND status = 'pending'",
+                (now, effect_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+            return self.effect(effect_id)
+
     def effect(self, effect_id: str) -> Effect | None:
         with self._lock:
             row = self._db.execute(

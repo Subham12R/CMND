@@ -146,6 +146,12 @@ class DaemonProcessTests(unittest.TestCase):
         self.assertEqual(stopped.returncode, 2)
         self.assertEqual(json.loads(stopped.stdout)["status"], "unavailable")
 
+    def test_scheduler_reports_limits_and_real_memory_pressure(self):
+        state = self.client().request("scheduler")
+        self.assertEqual(state["limits"]["plan"], 1)
+        self.assertIn(state["pressure"], {"normal", "warn", "critical"})
+        self.assertEqual((state["active"], state["queued"]), ([], []))
+
     def test_state_files_are_owner_only(self):
         for path in (self.state / "control.sqlite", self.state / "secrets" / "operator-key"):
             with self.subTest(path=path.name):

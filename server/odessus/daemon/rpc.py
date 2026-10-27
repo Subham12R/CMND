@@ -4,6 +4,8 @@ Methods:
 
 - ``ping``: protocol version.
 - ``snapshot``: every projection plus ``snapshot_sequence``.
+- ``scheduler``: admission limits, memory pressure, running turns, and the
+  queue in order with what each turn is waiting on.
 - ``subscribe {cursor}``: stream ``events`` notifications for every event with
   sequence > cursor. A commit only *wakes* the subscription; the sender then
   reads ``events_after(last_sent)`` from the store, so delivery is ordered,
@@ -21,7 +23,7 @@ import socket
 import threading
 import uuid
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from odessus.daemon.auth import peer_uid, verify_operator_proof
 from odessus.daemon.bus import CommandBus
@@ -112,8 +114,10 @@ class DaemonServer:
         store: ControlStore,
         bus: CommandBus,
         operator_key: bytes,
+        scheduler_state: Callable[[], Mapping[str, object]] | None = None,
     ) -> None:
         self.socket_path = socket_path
+        self._scheduler_state = scheduler_state
         self._store = store
         self._bus = bus
         self._operator_key = operator_key
@@ -222,6 +226,10 @@ class DaemonServer:
             return self._store.snapshot().to_document()
         if method == "subscribe":
             return self._subscribe(connection, params)
+        if method == "scheduler":
+            if self._scheduler_state is None:
+                raise _RpcError(METHOD_NOT_FOUND, "this daemon has no scheduler")
+            return dict(self._scheduler_state())
         kind = self._bus.method_kinds.get(method)
         if kind not in {"command", "operator"} or method not in PUBLIC_COMMANDS:
             raise _RpcError(METHOD_NOT_FOUND, f"unknown method: {method}")

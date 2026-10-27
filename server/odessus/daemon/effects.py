@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Protocol
 
 from odessus.daemon.evidence import OutputReport, Stream
+from odessus.daemon.scheduler import ActiveTurn, Scheduler, SchedulerLimits
 
 from odessus.daemon.bus import CommandBus, effect_result_command_id, utc_now
 from odessus.daemon.domain import TERMINAL_RUN_STATES
@@ -86,6 +87,7 @@ class EffectWorker:
         *,
         clock: Callable[[], str] = utc_now,
         max_active_turns: int = DEFAULT_MAX_ACTIVE_TURNS,
+        scheduler: Scheduler | None = None,
     ) -> None:
         if max_active_turns <= 0:
             raise ValueError("max_active_turns must be positive")
@@ -93,8 +95,9 @@ class EffectWorker:
         self._bus = bus
         self._runners = dict(runners)
         self._clock = clock
-        self._max_active = max_active_turns
+        self.scheduler = scheduler or Scheduler(store, SchedulerLimits(global_limit=max_active_turns))
         self._active: dict[str, RunningTurn] = {}
+        self._active_meta: dict[str, ActiveTurn] = {}
         self._waiters: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -134,17 +137,25 @@ class EffectWorker:
         with self._lock:
             return set(self._active)
 
+    def _active_turns(self) -> list[ActiveTurn]:
+        with self._lock:
+            return list(self._active_meta.values())
+
+    def scheduler_state(self) -> dict[str, object]:
+        return self.scheduler.state(self._active_turns(), self._runners)
+
     # --- work -----------------------------------------------------------
 
     def run_once(self) -> bool:
         """Handle one pending effect. Returns False when there was nothing to do."""
         effect = self._store.claim_effect(self._clock(), kinds=("provider.turn.interrupt",))
         if effect is None:
-            with self._lock:
-                has_capacity = len(self._active) < self._max_active
-            if not has_capacity:
-                return False
-            effect = self._store.claim_effect(self._clock(), kinds=("provider.turn.start",))
+            admitted = self.scheduler.next(self._active_turns(), self._runners)
+            if admitted is None:
+                return False  # nothing queued, or everything queued is waiting on a limit
+            effect = self._store.claim_effect_by_id(admitted.effect_id, self._clock())
+            if effect is None:
+                return True  # retired or claimed meanwhile; look again
         if effect is None:
             return False
         try:
@@ -215,6 +226,7 @@ class EffectWorker:
 
         with self._lock:
             self._active[run_id] = turn
+            self._active_meta[run_id] = ActiveTurn(run_id, target, self.scheduler.plan_of(effect.payload))
         self._bus.dispatch_internal(
             "run.started",
             {"run_id": run_id, "isolation_mode": turn.isolation_mode, "process": dict(turn.process or {})},
@@ -240,6 +252,7 @@ class EffectWorker:
         finally:
             with self._lock:
                 self._active.pop(run_id, None)
+                self._active_meta.pop(run_id, None)
                 self._waiters.pop(run_id, None)
             self._wake.set()
 
