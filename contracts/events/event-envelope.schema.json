@@ -19,7 +19,7 @@
       "additionalProperties": false,
       "required": ["kind", "id"],
       "properties": {
-        "kind": { "enum": ["project", "plan", "step", "thread", "run", "checkpoint", "approval"] },
+        "kind": { "enum": ["project", "plan", "step", "thread", "run", "checkpoint", "approval", "agent_profile"] },
         "id": { "$ref": "../domain/common.schema.json#/$defs/id" }
       }
     },

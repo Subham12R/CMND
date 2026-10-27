@@ -12,8 +12,8 @@ so it only starts after the operator grants that run's approval
   records which happened;
 - high-sensitivity steps never get here; the domain blocks them.
 
-Output is written to ``runs/<run_id>/stdout.log`` and ``stderr.log`` when the
-turn ends.
+Output is appended to ``runs/<run_id>/stdout.log`` and ``stderr.log`` as it
+arrives and reported as ``run.output`` events (see ``evidence``).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import Callable, Mapping
 from odessus.daemon.domain import ProjectionReader
 from odessus.daemon.effects import RunnerUnavailable, TurnOutcome
 from odessus.daemon.environment import agent_environment
+from odessus.daemon.evidence import OutputReport, RunEvidence
 from odessus.daemon.recovery import SystemProcessInspector
 from odessus.host_process import HostProcessSupervisor, RunningHostProcess
 from odessus.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
@@ -79,21 +80,19 @@ class TrustedHostTurn:
     isolation_mode = "trusted_host"
 
     def __init__(
-        self, running: RunningHostProcess, process: Mapping[str, object], run_directory: Path, timeout: float
+        self, running: RunningHostProcess, process: Mapping[str, object], evidence: RunEvidence, timeout: float
     ) -> None:
         self._running = running
         self.process = dict(process)
-        self._run_directory = run_directory
+        self._evidence = evidence
         self._timeout = timeout
         self._interrupted = False
 
     def wait(self) -> TurnOutcome:
-        result = self._running.wait(timeout_seconds=self._timeout)
-        for name, text in (("stdout.log", result.stdout), ("stderr.log", result.stderr)):
-            path = self._run_directory / name
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(text)
+        try:
+            result = self._running.wait(timeout_seconds=self._timeout)
+        finally:
+            self._evidence.close()  # the last output is reported before run.finished
         if result.status == "completed":
             return TurnOutcome("completed", exit_code=0)
         if result.status == "cancelled":
@@ -116,7 +115,9 @@ class TrustedHostRunner:
         timeout_seconds: float = DEFAULT_TURN_TIMEOUT_SECONDS,
         environ: Mapping[str, str] | None = None,
         start_time: Callable[[int], str | None] = SystemProcessInspector.start_time,
+        evidence_options: Mapping[str, object] | None = None,
     ) -> None:
+        self._evidence_options = dict(evidence_options or {})
         self._reader = reader
         self._workspaces_root = workspaces_root
         self._runs_root = runs_root
@@ -125,7 +126,7 @@ class TrustedHostRunner:
         self._environ = environ
         self._start_time = start_time
 
-    def start(self, payload: Mapping[str, object]) -> TrustedHostTurn:
+    def start(self, payload: Mapping[str, object], *, output: OutputReport | None = None) -> TrustedHostTurn:
         approval = self._reader.projection("approval", str(payload.get("approval_id")))
         if approval is None or approval["status"] != "granted" or approval["run_id"] != payload.get("run_id"):
             raise RunnerUnavailable("trusted_host launch has no granted operator approval")
@@ -142,8 +143,7 @@ class TrustedHostRunner:
 
         workspace = self._workspace(str(payload["thread_id"]))
         launch = build_launch(profile, str(payload["text"]), workspace)
-        run_directory = self._runs_root / str(payload["run_id"])
-        run_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        evidence = RunEvidence(self._runs_root / str(payload["run_id"]), output, **self._evidence_options)
         try:
             running = self._supervisor.start(
                 launch.argv,
@@ -151,8 +151,10 @@ class TrustedHostRunner:
                 env=agent_environment(str(profile["driver"]), source=self._environ),
                 inherit_environment=False,
                 stdin=launch.stdin,
+                on_output=evidence.write,
             )
         except OSError as error:
+            evidence.close()
             raise RunnerUnavailable(f"agent launch failed: {error}") from error
         process = {
             "pid": running.process_id,
@@ -162,7 +164,7 @@ class TrustedHostRunner:
             "workspace": str(workspace),
             "prompt_transport": launch.prompt_transport,
         }
-        return TrustedHostTurn(running, process, run_directory, self._timeout)
+        return TrustedHostTurn(running, process, evidence, self._timeout)
 
     def _workspace(self, thread_id: str) -> Path:
         thread = self._reader.projection("thread", thread_id)

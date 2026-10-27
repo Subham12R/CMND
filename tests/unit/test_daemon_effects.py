@@ -41,7 +41,7 @@ class FakeRunner:
         self.unavailable = unavailable
         self.turns: list[FakeTurn] = []
 
-    def start(self, payload):
+    def start(self, payload, *, output=None):
         if self.unavailable:
             raise RunnerUnavailable(self.unavailable)
         turn = FakeTurn(payload, outcome=self.outcome, block=self.block)

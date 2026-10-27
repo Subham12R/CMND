@@ -28,6 +28,10 @@ prompt = sys.stdin.read()
 seen_before = os.path.exists("agent-wrote.txt")
 if "SLEEP" in prompt:
     time.sleep(30)
+if "STREAM" in prompt:
+    print("first", flush=True)
+    time.sleep(1.5)
+    print("second", flush=True)
 with open("agent-wrote.txt", "w") as handle:
     handle.write("ok")
 print(json.dumps({{
@@ -386,6 +390,29 @@ class TrustedHostRunnerTests(unittest.TestCase):
         self.worker.drain()
         run = self.h.store.projection("run", sent["run"]["id"])
         self.assertEqual(run["status"], "interrupted")
+
+    def test_output_streams_as_events_while_the_turn_runs(self):
+        sent = self.granted_run("STREAM please")
+        run_id = sent["run"]["id"]
+        self.assertTrue(self.worker.run_once())
+
+        deadline = time.monotonic() + 5
+        while True:
+            outputs = [e for e in self.h.store.events_after(0) if e.type == "run.output"]
+            if any("first" in e.payload["text"] for e in outputs):
+                break
+            self.assertLess(time.monotonic(), deadline, "no live output event")
+            time.sleep(0.02)
+        self.assertEqual(self.h.store.projection("run", run_id)["status"], "running")
+        self.assertIn(b"first", (self.state / "runs" / run_id / "stdout.log").read_bytes())
+
+        self.worker.drain()
+        events = [e for e in self.h.store.events_after(0) if e.aggregate_id == run_id]
+        types = [e.type for e in events]
+        self.assertLess(types.index("run.started"), types.index("run.output"))
+        self.assertEqual(types[-1], "run.completed")
+        stdout = "".join(e.payload["text"] for e in events if e.type == "run.output" and e.payload["stream"] == "stdout")
+        self.assertEqual(stdout, (self.state / "runs" / run_id / "stdout.log").read_text())
 
     def test_no_launch_without_a_granted_approval(self):
         _, step = self.h.approved_step()

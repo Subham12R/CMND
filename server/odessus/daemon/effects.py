@@ -1,9 +1,10 @@
 """Effect worker: performs outbox effects after their intent has committed.
 
 Each execution target has a ``TurnRunner``. Starting a turn records
-``run.started`` (with the process identity recovery needs), a waiter thread
-records ``run.finished`` when the turn ends, and both results use command ids
-derived from the effect id, so a retried effect can't record them twice. An
+``run.started`` (with the process identity recovery needs), the runner reports
+output as ``run.output`` while the turn runs, and a waiter thread records
+``run.finished`` when it ends. All of them use command ids derived from the
+effect id, so a retried effect can't record them twice. An
 execution target with no runner yet fails the run with a clear reason; it
 never falls back to another target.
 """
@@ -13,6 +14,8 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from typing import Callable, Mapping, Protocol
+
+from odessus.daemon.evidence import OutputReport, Stream
 
 from odessus.daemon.bus import CommandBus, effect_result_command_id, utc_now
 from odessus.daemon.domain import TERMINAL_RUN_STATES
@@ -39,7 +42,35 @@ class RunningTurn(Protocol):
 
 
 class TurnRunner(Protocol):
-    def start(self, payload: Mapping[str, object]) -> RunningTurn: ...
+    def start(self, payload: Mapping[str, object], *, output: OutputReport | None = None) -> RunningTurn: ...
+
+
+class _OutputReporter:
+    """Records ``run.output`` events, never before the run's ``run.started``."""
+
+    def __init__(self, bus: CommandBus, effect_id: str, run_id: str) -> None:
+        self._bus = bus
+        self._effect_id = effect_id
+        self._run_id = run_id
+        self.started = threading.Event()
+
+    def __call__(self, stream: Stream, offset: int, length: int, text: str, truncated: bool) -> None:
+        self.started.wait(timeout=10)
+        try:
+            self._bus.dispatch_internal(
+                "run.output",
+                {
+                    "run_id": self._run_id,
+                    "stream": stream,
+                    "offset": offset,
+                    "length": length,
+                    "text": text,
+                    "truncated": truncated,
+                },
+                effect_result_command_id(self._effect_id, f"output:{stream}:{offset}"),
+            )
+        except Exception:  # evidence is also on disk; a failed event must not stop the turn
+            pass
 
 
 class RunnerUnavailable(RuntimeError):
@@ -174,8 +205,9 @@ class EffectWorker:
             self._finish_run(effect, TurnOutcome("failed", reason=reason))
             self._store.finish_effect(effect.effect_id, status="failed", now=self._clock(), error=reason)
             return
+        reporter = _OutputReporter(self._bus, effect.effect_id, run_id)
         try:
-            turn = runner.start(effect.payload)
+            turn = runner.start(effect.payload, output=reporter)
         except RunnerUnavailable as error:
             self._finish_run(effect, TurnOutcome("failed", reason=str(error)))
             self._store.finish_effect(effect.effect_id, status="failed", now=self._clock(), error=str(error))
@@ -188,6 +220,7 @@ class EffectWorker:
             {"run_id": run_id, "isolation_mode": turn.isolation_mode, "process": dict(turn.process or {})},
             effect_result_command_id(effect.effect_id, "started"),
         )
+        reporter.started.set()
         waiter = threading.Thread(
             target=self._await_turn, args=(effect, turn), name=f"odessus-turn-{run_id}", daemon=True
         )

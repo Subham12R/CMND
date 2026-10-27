@@ -431,6 +431,34 @@ def run_finished(reader: ProjectionReader, params: Params, ctx: Context) -> Deci
     return decision
 
 
+def run_output(reader: ProjectionReader, params: Params, ctx: Context) -> Decision:
+    run = _require(reader, "run", _string(params, "run_id"))
+    if run["status"] != "running":
+        return Decision({"run_id": run["id"]})  # late output: the log file has it
+    offset, length = params.get("offset"), params.get("length")
+    if not all(isinstance(value, int) and value >= 0 for value in (offset, length)):
+        raise DomainError("invalid_params", "offset and length must be non-negative integers")
+    text = params.get("text")
+    if not isinstance(text, str):
+        raise DomainError("invalid_params", "text must be a string")
+    decision = Decision({"run_id": run["id"]})
+    decision.event(
+        ctx,
+        "run.output",
+        "run",
+        str(run["id"]),
+        {
+            "run_id": run["id"],
+            "stream": _choice(params, "stream", frozenset({"stdout", "stderr"}), ""),
+            "offset": offset,
+            "length": length,
+            "text": text,
+            "truncated": params.get("truncated") is True,
+        },
+    )
+    return decision
+
+
 Handler = Callable[[ProjectionReader, Params, Context], Decision]
 
 PUBLIC_COMMANDS: Mapping[str, Handler] = {
@@ -446,4 +474,5 @@ PUBLIC_COMMANDS: Mapping[str, Handler] = {
 INTERNAL_COMMANDS: Mapping[str, Handler] = {
     "run.started": run_started,
     "run.finished": run_finished,
+    "run.output": run_output,
 }

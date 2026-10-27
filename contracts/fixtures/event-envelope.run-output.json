@@ -1,0 +1,16 @@
+{
+  "sequence": 43,
+  "event_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "type": "run.output",
+  "aggregate": { "kind": "run", "id": "44444444-4444-4444-8444-444444444444" },
+  "command_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "occurred_at": "2026-10-19T09:06:02Z",
+  "payload": {
+    "run_id": "44444444-4444-4444-8444-444444444444",
+    "stream": "stdout",
+    "offset": 0,
+    "length": 15,
+    "text": "Reading cli.py\n",
+    "truncated": false
+  }
+}

@@ -8,7 +8,10 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Literal, Mapping, Sequence
+from typing import BinaryIO, Callable, Literal, Mapping, Sequence
+
+
+OutputSink = Callable[[Literal["stdout", "stderr"], bytes], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,8 +158,10 @@ class RunningHostProcess:
         stderr_pipe: BinaryIO,
         output: _BoundedOutput,
         supervisor: HostProcessSupervisor,
+        on_output: OutputSink | None = None,
     ) -> None:
         self._process = process
+        self._on_output = on_output
         self._stdout_pipe = stdout_pipe
         self._stderr_pipe = stderr_pipe
         self._output = output
@@ -284,6 +289,8 @@ class RunningHostProcess:
                 if not chunk:
                     return
                 self._output.append(channel, chunk)
+                if self._on_output is not None:
+                    self._on_output(channel, chunk)
         except (OSError, ValueError):
             return
         finally:
@@ -357,12 +364,14 @@ class HostProcessSupervisor:
         env: Mapping[str, str] | None = None,
         inherit_environment: bool = True,
         stdin: bytes | None = None,
+        on_output: OutputSink | None = None,
     ) -> RunningHostProcess:
         """Start ``argv`` in its own process group.
 
         ``inherit_environment=False`` gives the child exactly ``env`` and
         nothing else. ``stdin`` bytes are written from a thread and the pipe
         is then closed, so a prompt larger than the pipe buffer can't block.
+        ``on_output`` receives each chunk from the drain threads as it arrives.
         """
         self._validate_start(argv, cwd)
         child_env = os.environ.copy() if inherit_environment else {}
@@ -397,6 +406,7 @@ class HostProcessSupervisor:
             stderr_pipe=process.stderr,
             output=_BoundedOutput(self.max_output_bytes),
             supervisor=self,
+            on_output=on_output,
         )
 
     def run(
