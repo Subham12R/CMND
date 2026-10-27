@@ -268,19 +268,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     daemon_secret.add_argument("secret_action", choices=["set", "delete", "status"])
     daemon_secret.add_argument("name", help="secret name, e.g. github-token")
-    for daemon_parser in (daemon_serve, daemon_status, daemon_secret):
+    daemon_install = daemon_sub.add_parser(
+        "install", help="register odessusd as a LaunchAgent that starts at login"
+    )
+    daemon_install.add_argument(
+        "--wait", type=float, default=10.0, help="seconds to wait for the daemon to answer (0: don't wait)"
+    )
+    daemon_uninstall = daemon_sub.add_parser(
+        "uninstall", help="stop odessusd and remove its LaunchAgent (state is kept)"
+    )
+    for daemon_parser in (daemon_serve, daemon_status, daemon_secret, daemon_install):
         daemon_parser.add_argument("--state-dir", type=Path, default=Path.home() / ".odessus")
-    for daemon_parser in (daemon_serve, daemon_status):
+    for daemon_parser in (daemon_serve, daemon_status, daemon_install):
         daemon_parser.add_argument("--socket", type=Path, default=None)
-    for daemon_parser in (daemon_serve, daemon_secret):
+    for daemon_parser in (daemon_serve, daemon_secret, daemon_install):
         daemon_parser.add_argument(
             "--secret-store",
             choices=["keychain", "file"],
             default=None,
             help="where secrets live (default: keychain on macOS, or $ODESSUS_SECRET_STORE)",
         )
-    daemon_status.add_argument("--json", action="store_true")
-    daemon_secret.add_argument("--json", action="store_true")
+    for daemon_parser in (daemon_status, daemon_secret, daemon_install, daemon_uninstall):
+        daemon_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -1132,18 +1141,117 @@ def run_daemon_secret(args) -> int:
     return EXIT_OK
 
 
+def _launch_agent_status() -> dict | None:
+    if sys.platform != "darwin":
+        return None
+    from odessus.daemon.launchd import LaunchAgentManager, LaunchdError
+
+    try:
+        return LaunchAgentManager().status().as_dict()
+    except LaunchdError as error:
+        return {"error": str(error)}
+
+
+def _describe_launch_agent(launchd: dict | None) -> str:
+    if launchd is None or "error" in launchd:
+        return "LaunchAgent: unknown"
+    if not launchd["installed"]:
+        return "LaunchAgent: not installed"
+    if not launchd["loaded"]:
+        return "LaunchAgent: installed, not loaded"
+    return f"LaunchAgent: {launchd['state']} (pid {launchd['pid']}, last exit {launchd['last_exit_code']})"
+
+
+def _wait_for_daemon(socket_path: Path, seconds: float) -> bool:
+    from odessus.daemon.client import DaemonClient
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            with DaemonClient(socket_path, timeout=2.0) as client:
+                client.request("ping")
+            return True
+        except (OSError, TimeoutError):
+            time.sleep(0.2)
+    return False
+
+
+def run_daemon_install(args) -> int:
+    from odessus.daemon.launchd import LaunchAgentManager, LaunchdError, launch_agent_plist
+    from odessus.daemon.main import default_socket_path
+
+    if sys.platform != "darwin":
+        document = {"status": "unsupported", "reason": "LaunchAgents need macOS"}
+        _print_json(document) if args.json else print(document["reason"], file=sys.stderr)
+        return EXIT_BLOCKED
+    state_dir = args.state_dir.expanduser()
+    plist = launch_agent_plist(state_dir=state_dir, socket_path=args.socket, secret_store=args.secret_store)
+    try:
+        status = LaunchAgentManager().install(plist)
+    except LaunchdError as error:
+        document = {"status": "error", "reason": str(error)}
+        _print_json(document) if args.json else print(f"error: {error}", file=sys.stderr)
+        return EXIT_BLOCKED
+    socket_path = args.socket or default_socket_path(state_dir.resolve())
+    answering = _wait_for_daemon(socket_path, args.wait) if args.wait > 0 else None
+    document = {
+        "status": "installed",
+        "launchd": status.as_dict(),
+        "socket": str(socket_path),
+        "answering": answering,
+        "log": plist["StandardErrorPath"],
+    }
+    if args.json:
+        _print_json(document)
+    else:
+        print(f"installed {status.plist}")
+        print(_describe_launch_agent(document["launchd"]))
+        if answering is False:
+            print(f"odessusd did not answer within {args.wait:g}s; see {document['log']}")
+    return EXIT_BLOCKED if answering is False else EXIT_OK
+
+
+def run_daemon_uninstall(args) -> int:
+    from odessus.daemon.launchd import LaunchAgentManager, LaunchdError
+
+    if sys.platform != "darwin":
+        document = {"status": "unsupported", "reason": "LaunchAgents need macOS"}
+        _print_json(document) if args.json else print(document["reason"], file=sys.stderr)
+        return EXIT_BLOCKED
+    try:
+        result = LaunchAgentManager().uninstall()
+    except LaunchdError as error:
+        document = {"status": "error", "reason": str(error)}
+        _print_json(document) if args.json else print(f"error: {error}", file=sys.stderr)
+        return EXIT_BLOCKED
+    document = {"status": "uninstalled" if any(result.values()) else "absent", **result}
+    if args.json:
+        _print_json(document)
+    else:
+        print("odessusd LaunchAgent removed (state kept)" if any(result.values()) else "no LaunchAgent was installed")
+    return EXIT_OK
+
+
 def run_daemon_status(args) -> int:
     from odessus.daemon.client import DaemonClient
     from odessus.daemon.main import default_socket_path
 
     socket_path = args.socket or default_socket_path(args.state_dir.expanduser())
+    launchd = _launch_agent_status()
     try:
         with DaemonClient(socket_path, timeout=5.0) as client:
             ping = client.request("ping")
             snapshot = client.request("snapshot")
     except (OSError, TimeoutError) as error:
         document = {"status": "unavailable", "socket": str(socket_path), "reason": type(error).__name__}
-        _print_json(document) if args.json else print(f"odessusd is not reachable at {socket_path}")
+        if launchd is not None:
+            document["launchd"] = launchd
+        if args.json:
+            _print_json(document)
+        else:
+            print(f"odessusd is not reachable at {socket_path}")
+            if launchd is not None:
+                print(_describe_launch_agent(launchd))
         return EXIT_BLOCKED
     runs = snapshot["projections"].get("run", {}).values()
     document = {
@@ -1154,10 +1262,14 @@ def run_daemon_status(args) -> int:
         "counts": {kind: len(docs) for kind, docs in snapshot["projections"].items()},
         "active_runs": sum(1 for run in runs if run["status"] in {"queued", "starting", "running", "waiting"}),
     }
+    if launchd is not None:
+        document["launchd"] = launchd
     if args.json:
         _print_json(document)
     else:
         print(f"odessusd running at {socket_path} (sequence {document['last_sequence']}, active runs {document['active_runs']})")
+        if launchd is not None:
+            print(_describe_launch_agent(launchd))
     return EXIT_OK
 
 
@@ -1179,6 +1291,8 @@ HANDLERS = {
     ("daemon", "serve"): run_daemon_serve,
     ("daemon", "status"): run_daemon_status,
     ("daemon", "secret"): run_daemon_secret,
+    ("daemon", "install"): run_daemon_install,
+    ("daemon", "uninstall"): run_daemon_uninstall,
 }
 
 
