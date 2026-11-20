@@ -43,6 +43,8 @@ final class AppModel {
     /// Prompts launched from this app run. The control plane stores only a
     /// digest, so older sessions honestly show no prompt.
     var launchedPrompts: [String: String] = [:]
+    /// Terminal sessions launched in this app run (evidence covers older ones).
+    var terminalSessions: Set<String> = []
 
     var selection: Selection = .newSession {
         didSet {
@@ -212,6 +214,8 @@ struct SessionDraft: Equatable {
     var repository: String?
     var profileId: String?
     var prompt = ""
+    /// Agent's own terminal UI (default) or a headless streamed run.
+    var terminal = true
 }
 
 enum Selection: Hashable {

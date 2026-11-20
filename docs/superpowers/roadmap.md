@@ -19,7 +19,7 @@ command/evidence in its implementing phase.
 
 Order of work until the proof point ships; nothing else starts before it:
 
-1. **Prove one slice:** a real agent CLI inside the Docker allowlisted-egress
+1. **Prove one slice (done 2026-11-20, `docs/proof/`):** a real agent CLI inside the Docker allowlisted-egress
    path, only its provider endpoint allowed, its key injected from the secret
    store, evidence captured and verified, demo recorded.
 2. **Fix the leaks (done 2026-11-20):** structured redaction before

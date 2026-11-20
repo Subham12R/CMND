@@ -102,3 +102,39 @@ final class ActionTests: XCTestCase {
         await client.close()
     }
 }
+
+final class TerminalClientTests: XCTestCase {
+    func testWritesAreChunkedAndBase64Encoded() async throws {
+        let box = ChunkBox()
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            if method == "terminal_write", case .string(let encoded)? = params?["data"] {
+                box.append(Data(base64Encoded: encoded)!.count)
+                return [ok(id, #"{"status":"ready","written":1}"#)]
+            }
+            return [ok(id, #"{"status":"ready","data":"G1sxbWhp","cursor":6,"ended":false}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+        _ = try await client.terminalWrite(sessionId: "s", data: Data(repeating: 65, count: 20_000))
+        XCTAssertEqual(box.sizes, [8192, 8192, 3616])
+        let page = try await client.terminalRead(sessionId: "s", cursor: 0)
+        XCTAssertEqual(page.bytes, Data([0x1b, 0x5b, 0x31, 0x6d, 0x68, 0x69]))
+        XCTAssertEqual(page.cursor, 6)
+        await client.close()
+    }
+
+    func testInteractiveLaunchSendsPtyFieldsAndNoStream() {
+        let request = LaunchRequest(profileId: "p", repository: "/r", prompt: "", interactive: true, cols: 90, rows: 28)
+        XCTAssertFalse(request.stream)
+        XCTAssertTrue(request.interactive)
+        XCTAssertEqual(LaunchRequest(profileId: "p", repository: "/r", prompt: "x").stream, true)
+    }
+}
+
+final class ChunkBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Int] = []
+    func append(_ size: Int) { lock.withLock { stored.append(size) } }
+    var sizes: [Int] { lock.withLock { stored } }
+}

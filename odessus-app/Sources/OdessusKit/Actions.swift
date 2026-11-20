@@ -66,12 +66,20 @@ public struct LaunchRequest: Sendable, Equatable {
     public var prompt: String
     /// Ask for the agent's JSON-lines output so it can be rendered live.
     public var stream: Bool
+    /// Run the agent's own terminal UI under a PTY instead of headless.
+    public var interactive: Bool
+    public var cols: Int
+    public var rows: Int
 
-    public init(profileId: String, repository: String, prompt: String, stream: Bool = true) {
+    public init(profileId: String, repository: String, prompt: String,
+                interactive: Bool = false, cols: Int = 120, rows: Int = 32) {
         self.profileId = profileId
         self.repository = repository
         self.prompt = prompt
-        self.stream = stream
+        self.interactive = interactive
+        self.stream = !interactive
+        self.cols = cols
+        self.rows = rows
     }
 }
 
@@ -109,6 +117,9 @@ extension AdapterClient {
             "prompt": .string(launch.prompt),
             "trusted_host_confirmation": .bool(trustedHostConfirmed),
             "stream": .bool(launch.stream),
+            "interactive": .bool(launch.interactive),
+            "cols": .number(Double(launch.cols)),
+            "rows": .number(Double(launch.rows)),
         ]), timeout: .seconds(30)).decode()
     }
 

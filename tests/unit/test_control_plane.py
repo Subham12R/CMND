@@ -386,3 +386,62 @@ class OriginalRepositoryTripwireTests(unittest.TestCase):
         self.assertEqual(source["meaningful"], [".git/hooks/pre-commit"])
         events = (evidence / "events.jsonl").read_text(encoding="utf-8")
         self.assertIn("original_repository_changed", events)
+
+
+class TerminalSessionTests(unittest.TestCase):
+    setUp = ControlPlaneTests.setUp
+
+    def test_interactive_launch_runs_under_a_pty_and_records_evidence(self):
+        profile = replace(
+            self.profile,
+            display_name="sh",
+            executable=Path("/bin/sh"),
+            launch_argv_template=("{prompt}",),
+        )
+        store = _Store(profile)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            sessions_root=self.root / "sessions",
+        )
+        request = replace(self.request, prompt="", interactive=True, cols=100, rows=30)
+
+        result = control_plane.launch_session(request, trusted_host_confirmation=True)
+        self.assertEqual(result.status, "running", result.reason)
+        session_id = result.session.id
+
+        control_plane.terminal_resize(session_id, 90, 25)
+        control_plane.terminal_write(session_id, b"stty size; echo DONE-$((40+2)); exit\r")
+        self.assertTrue(store.finished.wait(5))
+
+        data, cursor, ended = control_plane.read_terminal(session_id, 0, 1 << 20)
+        text = data.decode("utf-8", "replace")
+        self.assertIn("25 90", text)
+        self.assertIn("DONE-42", text)
+        self.assertTrue(ended)
+        self.assertEqual(cursor, len(data))
+        self.assertEqual(store.sessions[session_id].state, ManagedSessionState.COMPLETED)
+
+        evidence = result.session.evidence_directory
+        terminal = json.loads((evidence / "terminal.json").read_text())
+        self.assertEqual(terminal, {"cols": 100, "interactive": True, "rows": 30})
+        events = [json.loads(line) for line in (evidence / "events.jsonl").read_text().splitlines()]
+        typed = [e for e in events if e["kind"] == "terminal_input"]
+        self.assertEqual(typed[0]["payload"]["bytes_written"], len(b"stty size; echo DONE-$((40+2)); exit\r"))
+        from odessus.evidence import verify_evidence
+        self.assertTrue(verify_evidence(evidence)["valid"])
+
+        with self.assertRaises(ValueError):
+            control_plane.terminal_write(session_id, b"late")
+
+    def test_headless_sessions_reject_terminal_io(self):
+        store = _Store(self.profile)
+        control_plane = ControlPlane(
+            store=store, profile_service=None,
+            supervisor=_Supervisor(initially_complete=False),
+            sessions_root=self.root / "sessions",
+        )
+        result = control_plane.launch_session(self.request, trusted_host_confirmation=True)
+        with self.assertRaisesRegex(ValueError, "not a terminal session"):
+            control_plane.terminal_write(result.session.id, b"x")
+        control_plane.cancel_session(result.session.id, "done")

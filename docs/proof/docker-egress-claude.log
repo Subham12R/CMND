@@ -1,0 +1,26 @@
+^D
+[1m▸ Policy decision for this task[0m
+backend=docker  isolation=docker
+  - allowlisted network requires Tier 2
+  - native processes required
+  - agent CLI required
+  - container isolation selected
+
+[1m▸ 1. Egress: only the provider is reachable[0m
+REACHED  api.anthropic.com (HTTP/1.1 404 Not Found, TLS cert api.anthropic.com)
+REFUSED  example.com (proxy said 403)
+REFUSED  registry.npmjs.org (proxy said 403)
+REFUSED  github.com (proxy said 403)
+DIRECT BLOCKED api.anthropic.com (EAI_AGAIN)
+
+[1m▸ 2. Claude Code inside the container, token injected from the secret store[0m
+agent said:
+  Hello from Claude Code inside the Odessus container.
+token value in evidence: no (checked every file)
+
+[1m▸ 3. Evidence: decision, network enforcement, integrity[0m
+isolation label: docker  backend: docker
+network: allowlisted via internal_proxy  allowlist: ['api.anthropic.com:443']
+image: sha256:343d01f1aedb8a9deb264341536cbedbd76d4bace9d8eca62cb4470d174ef429
+Evidence intact: 15 events, 6 artifacts
+chain head df04e3df91e3f998120d32db5dea83ee1ae8668c27dfc37d47d2b61d74a2bf79

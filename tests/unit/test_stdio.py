@@ -962,3 +962,54 @@ class StreamLaunchTests(unittest.TestCase):
         request, confirmation = control_plane.launch_requests[0]
         self.assertTrue(request.stream)
         self.assertTrue(confirmation)
+
+
+class _TerminalControlPlane:
+    def __init__(self):
+        self.writes = []
+        self.resizes = []
+
+    def shutdown(self):
+        pass
+
+    def read_terminal(self, session_id, offset, max_bytes):
+        data = b"\x1b[1mhello\x1b[0m"[offset:]
+        return data, offset + len(data), False
+
+    def terminal_write(self, session_id, data):
+        self.writes.append(data)
+        return len(data)
+
+    def terminal_resize(self, session_id, cols, rows):
+        if cols < 20:
+            raise ValueError("terminal size is out of range")
+        self.resizes.append((cols, rows))
+
+
+class TerminalMethodTests(unittest.TestCase):
+    SESSION = "6f3e4b7d-1f65-47f1-8d99-1c7b8a1d0a11"
+
+    def call(self, adapter, method, params):
+        return adapter.handle({"version": PROTOCOL_VERSION, "id": "t", "method": method, "params": params})["result"]
+
+    def test_read_write_resize_round_trip_as_base64(self):
+        import base64
+        plane = _TerminalControlPlane()
+        adapter = StdioAdapter(_Store(), control_plane=plane)
+
+        page = self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": 0})
+        self.assertEqual(base64.b64decode(page["data"]), b"\x1b[1mhello\x1b[0m")
+        self.assertEqual(page["cursor"], 13)
+
+        written = self.call(adapter, "terminal_write", {"session_id": self.SESSION, "data": base64.b64encode(b"ls\r").decode()})
+        self.assertEqual(written, {"status": "ready", "written": 3})
+        self.assertEqual(plane.writes, [b"ls\r"])
+
+        self.assertEqual(self.call(adapter, "terminal_resize", {"session_id": self.SESSION, "cols": 100, "rows": 30}), {"status": "ready"})
+        self.assertEqual(self.call(adapter, "terminal_resize", {"session_id": self.SESSION, "cols": 5, "rows": 30})["status"], "blocked")
+
+    def test_bad_input_is_blocked(self):
+        adapter = StdioAdapter(_Store(), control_plane=_TerminalControlPlane())
+        self.assertEqual(self.call(adapter, "terminal_write", {"session_id": self.SESSION, "data": "%%%"})["status"], "blocked")
+        self.assertEqual(self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": -1})["status"], "blocked")
+        self.assertEqual(self.call(adapter, "terminal_read", {"session_id": "nope", "cursor": 0})["status"], "blocked")

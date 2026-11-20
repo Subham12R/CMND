@@ -138,6 +138,8 @@ public struct SessionEvidence: Decodable, Sendable, Equatable {
     public let sourceChanges: [String]?
     /// Hash-chain verification of events.jsonl and recorded artifacts.
     public let integrity: EvidenceIntegrity?
+    /// The session ran the agent's own terminal UI (replayable transcript).
+    public let terminal: Bool?
 
     public var isReady: Bool { status == "ready" }
 }

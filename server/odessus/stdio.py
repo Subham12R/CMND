@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import sys
@@ -136,6 +138,8 @@ _GIT_CONTEXT_FIELDS = (
     "dirty",
 )
 _MAX_EVIDENCE_FILE_BYTES = 256 * 1024
+# Base64 inflates by 4/3; stays well inside the 64 KiB response bound.
+_TERMINAL_PAGE_BYTES = 24 * 1024
 _MAX_EVIDENCE_PATHS = 100
 _MAX_EVIDENCE_PATH = 160
 
@@ -257,6 +261,12 @@ class StdioAdapter:
                 result = self._session_launch(params)
             elif method == "session_cancel":
                 result = self._session_cancel(params)
+            elif method == "terminal_read":
+                result = self._terminal_read(params)
+            elif method == "terminal_write":
+                result = self._terminal_write(params)
+            elif method == "terminal_resize":
+                result = self._terminal_resize(params)
             elif method == "session_evidence":
                 result = self._session_evidence(params)
             elif method == "read_session_output":
@@ -780,7 +790,8 @@ class StdioAdapter:
 
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
-        if not required.issubset(params) or set(params) - required - {"router_decision", "stream"}:
+        optional = {"router_decision", "stream", "interactive", "cols", "rows"}
+        if not required.issubset(params) or set(params) - required - optional:
             return {
                 "status": "blocked",
                 "reason": "profile_id, repository, prompt, and trusted_host_confirmation are required",
@@ -793,6 +804,12 @@ class StdioAdapter:
         stream = params.get("stream", False)
         if not isinstance(stream, bool):
             return {"status": "blocked", "reason": "stream must be boolean"}
+        interactive = params.get("interactive", False)
+        if not isinstance(interactive, bool):
+            return {"status": "blocked", "reason": "interactive must be boolean"}
+        cols, rows = params.get("cols", 120), params.get("rows", 32)
+        if not isinstance(cols, int) or not isinstance(rows, int) or isinstance(cols, bool) or isinstance(rows, bool):
+            return {"status": "blocked", "reason": "cols and rows must be integers"}
         if raw_router_decision is not None and not isinstance(raw_router_decision, Mapping):
             return {"status": "blocked", "reason": "router_decision must be an object"}
         if not isinstance(raw_profile_id, str):
@@ -827,6 +844,11 @@ class StdioAdapter:
                         else None
                     ),
                     stream=stream,
+                    interactive=interactive,
+                    cols=cols,
+                    rows=rows,
+                    # A person at a terminal works longer than a headless run.
+                    **({"timeout_seconds": 8 * 3600.0} if interactive else {}),
                 ),
                 trusted_host_confirmation=confirmation,
             )
@@ -841,6 +863,70 @@ class StdioAdapter:
         if launched.decision is not None:
             document["decision"] = self._decision_document(launched.decision)
         return document
+
+    def _terminal_session_id(self, params: Mapping[str, object]) -> UUID | dict[str, object]:
+        raw = params.get("session_id")
+        if not isinstance(raw, str):
+            return {"status": "blocked", "reason": "session_id must be a UUID"}
+        try:
+            return UUID(raw)
+        except ValueError:
+            return {"status": "blocked", "reason": "session_id must be a UUID"}
+
+    def _terminal_read(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id", "cursor"}:
+            return {"status": "blocked", "reason": "session_id and cursor are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        cursor = params["cursor"]
+        if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
+            return {"status": "blocked", "reason": "cursor must be a non-negative integer"}
+        try:
+            data, next_cursor, ended = self._control_plane.read_terminal(
+                session_id, cursor, _TERMINAL_PAGE_BYTES
+            )
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {
+            "status": "ready",
+            "data": base64.b64encode(data).decode("ascii"),
+            "cursor": next_cursor,
+            "ended": ended,
+        }
+
+    def _terminal_write(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id", "data"}:
+            return {"status": "blocked", "reason": "session_id and data are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        raw = params["data"]
+        if not isinstance(raw, str):
+            return {"status": "blocked", "reason": "data must be base64"}
+        try:
+            data = base64.b64decode(raw, validate=True)
+            written = self._control_plane.terminal_write(session_id, data)
+        except (binascii.Error, ValueError) as error:
+            return {"status": "blocked", "reason": str(error) or "data must be base64"}
+        return {"status": "ready", "written": written}
+
+    def _terminal_resize(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id", "cols", "rows"}:
+            return {"status": "blocked", "reason": "session_id, cols and rows are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        cols, rows = params["cols"], params["rows"]
+        if not isinstance(cols, int) or not isinstance(rows, int) or isinstance(cols, bool) or isinstance(rows, bool):
+            return {"status": "blocked", "reason": "cols and rows must be integers"}
+        try:
+            self._control_plane.terminal_resize(session_id, cols, rows)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready"}
 
     def _session_evidence(self, params: Mapping[str, object]) -> dict[str, object]:
         """Read-only view of a session's git binding and changed paths.
@@ -905,6 +991,7 @@ class StdioAdapter:
             "git_context": git_context,
             "changes": changes,
             "source_changes": source_changes,
+            "terminal": (directory / "terminal.json").exists(),
             "integrity": None if integrity is None else {
                 "valid": integrity["valid"],
                 "events": integrity["events"],

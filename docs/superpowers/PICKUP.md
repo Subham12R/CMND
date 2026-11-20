@@ -38,6 +38,22 @@ Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
   .git/hooks and .git/config; `profiles` reports connected-but-missing
   executables as unavailable. Open question: headless agents auto-deny tool
   permissions (agy did); a per-launch permission mode needs a policy decision.
+- 2026-11-20 (scope freeze): leaks fixed (structured redaction, secret-named
+  files kept out of workspaces, trusted-host env allowlist +
+  ODESSUS_TRUSTED_HOST_ENV_ALLOW); events.jsonl hash-chained with artifact
+  digests (`odessus evidence verify`); `odessus doctor`; Firecracker removed
+  from routing (default unprobed backend is Docker); README pitch; router
+  wording "Router suggests … policy decides where it runs". Interactive
+  terminals: control-plane PTY (`pty_process.py`, `terminal_read/write/resize`,
+  `interactive: true` launches, `terminal.json` evidence), SwiftTerm pane in
+  the app; trusted host only.
+- Docker proof: image `odessus-claude-agent:proof` (docker/claude-agent),
+  proxy built; egress proven (api.anthropic.com reachable via CONNECT, others
+  403, direct blocked). **Proven 2026-11-20:** Claude Code ran inside the
+  container with only api.anthropic.com:443 allowed and the OAuth token
+  injected from the secret store; the token value appears in no evidence file;
+  evidence verifies intact. Recording: `docs/proof/docker-egress-claude.typescript`
+  (replay with `script -p`), plain log alongside.
 - Next human action: install `sbx` and run Phase 0 of the plan; the policy
   parser and exec wrapper are guesses until then and fail closed.
 - Deliberately not done: no vendor binary was decompiled (Cursor's Merkle

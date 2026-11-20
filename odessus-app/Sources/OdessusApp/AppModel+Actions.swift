@@ -161,7 +161,8 @@ extension AppModel {
             return false
         }
         pendingLaunch = nil
-        launchedPrompts[session.id] = request.prompt
+        if !request.prompt.isEmpty { launchedPrompts[session.id] = request.prompt }
+        if request.interactive { terminalSessions.insert(session.id) }
         remember(repository: request.repository)
         await refresh()
         withAnimation(.snappy) { selection = .session(session.id) }
@@ -183,6 +184,10 @@ extension AppModel {
             return
         }
         _ = await launch(request)
+    }
+
+    func isTerminal(_ sessionId: String) -> Bool {
+        terminalSessions.contains(sessionId) || evidence[sessionId]?.terminal == true
     }
 
     func revokeTrustedHost() {

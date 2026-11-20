@@ -38,6 +38,14 @@ AGENT_STREAM_ARGV_TEMPLATES = {
     "agy": ("--print", "--output-format", "stream-json", "{prompt}"),
     "gemini": ("--output-format", "stream-json", "--prompt", "{prompt}"),
 }
+# Interactive (terminal UI) launches. An initial prompt is passed only where the
+# CLI's --help documents it starts the interactive UI with that prompt.
+AGENT_INTERACTIVE_PROMPT_ARGV = {
+    "claude": ("{prompt}",),
+    "codex": ("{prompt}",),
+    "pi": ("{prompt}",),
+    "gemini": ("--prompt-interactive", "{prompt}"),
+}
 DEFAULT_VERSION_ARGV = ("--version",)
 DEFAULT_LAUNCH_ARGV_TEMPLATE = ("{prompt}",)
 
@@ -202,6 +210,21 @@ class ProfileService:
                 for argument in template
             ),
         )
+
+    @staticmethod
+    def render_interactive_argv(
+        profile: AgentCliProfile,
+        *,
+        prompt: str,
+    ) -> tuple[str, ...]:
+        """The agent's own terminal UI, optionally seeded with a prompt."""
+        profile.validate()
+        if profile.readiness != AgentProfileReadiness.CONNECTED:
+            raise ValueError("profile must be connected")
+        template = AGENT_INTERACTIVE_PROMPT_ARGV.get(profile.display_name.lower())
+        if not prompt.strip() or template is None:
+            return (str(profile.executable),)
+        return (str(profile.executable), *(argument.replace("{prompt}", prompt) for argument in template))
 
     @staticmethod
     def _validate_executable(path: Path) -> Path:

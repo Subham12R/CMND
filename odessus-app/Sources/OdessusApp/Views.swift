@@ -671,9 +671,13 @@ struct SessionView: View {
 
     var body: some View {
         if let session = model.session(sessionId) {
-            VStack(spacing: 0) {
-                Transcript(session: session, output: model.outputs[session.id], evidence: model.evidence[session.id])
-                Composer(session: session)
+            if model.isTerminal(session.id) {
+                TerminalSessionView(session: session)
+            } else {
+                VStack(spacing: 0) {
+                    Transcript(session: session, output: model.outputs[session.id], evidence: model.evidence[session.id])
+                    Composer(session: session)
+                }
             }
         } else {
             EmptyState(symbol: "questionmark.circle", title: "Session not found",

@@ -30,10 +30,17 @@ common=(
   --sessions-root "$sessions"
 )
 
-latest() { ls -td "$sessions"/*/ | head -1; }
+latest() { ls -td "$sessions"/*/ | sed -n 1p; }
 
 say "Policy decision for this task"
-uv run odessus decide --repository docker/claude-agent --task docker/claude-agent/task.json --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"backend={d[\"selected_backend\"]}  isolation={d[\"isolation_mode\"]}"); [print("  -", r) for r in d["reasons"]]' || true
+uv run odessus decide --repository docker/claude-agent --task docker/claude-agent/task.json --json 2>/dev/null \
+  | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print("backend=" + d["selected_backend"] + "  isolation=" + d["isolation_mode"])
+for reason in d["reasons"]:
+    print("  -", reason)
+' || true
 
 say "1. Egress: only the provider is reachable"
 uv run odessus run "${common[@]}" --json -- node /workspace/egress-check.js >/dev/null 2>&1 || true
@@ -41,14 +48,22 @@ cat "$(latest)stdout.txt"
 
 say "2. Claude Code inside the container, token injected from the secret store"
 uv run odessus run "${common[@]}" --secret CLAUDE_CODE_OAUTH_TOKEN --json -- \
-  claude --print "Reply with exactly one short sentence confirming you are running inside a container, then stop." \
+  claude --print "Reply with exactly this sentence and nothing else: Hello from Claude Code inside the Odessus container." \
   >/dev/null 2>&1 || true
 session="$(latest)"
 echo "agent said:"; sed 's/^/  /' "$session/stdout.txt"
-if grep -q "CLAUDE_CODE_OAUTH_TOKEN=" "$session"/*.json "$session/events.jsonl" 2>/dev/null; then
-  echo "LEAK: token name/value pair found in evidence" >&2; exit 1
-fi
-echo "token in evidence: no"
+# Search every evidence file for the token value itself, without printing it.
+leak=$(uv run python - "$session" <<'PY'
+import pathlib, sys
+from odessus.secrets import load_secrets
+token = load_secrets().get("CLAUDE_CODE_OAUTH_TOKEN", "")
+hits = [p.name for p in pathlib.Path(sys.argv[1]).iterdir()
+        if p.is_file() and token and token in p.read_text(errors="replace")]
+print(",".join(hits))
+PY
+)
+if [ -n "$leak" ]; then echo "LEAK: token value found in $leak" >&2; exit 1; fi
+echo "token value in evidence: no (checked every file)"
 
 say "3. Evidence: decision, network enforcement, integrity"
 python3 - "$session" <<'PY'

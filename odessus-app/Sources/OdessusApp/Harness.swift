@@ -186,8 +186,11 @@ struct NewSessionView: View {
                 repository: $model.draft.repository,
                 profileId: $model.draft.profileId,
                 prompt: $model.draft.prompt,
-                placeholder: "Describe a task for the agent…",
+                placeholder: model.draft.terminal
+                    ? "Optional first message — the agent's own terminal opens either way…"
+                    : "Describe a task for a headless run…",
                 showsProject: true,
+                terminal: $model.draft.terminal,
                 onSubmit: submit
             )
             .focused($focused)
@@ -216,7 +219,8 @@ struct NewSessionView: View {
     private func submit() async {
         guard let repository = model.draft.repository, let profileId = model.draft.profileId else { return }
         let prompt = model.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let request = LaunchRequest(profileId: profileId, repository: repository, prompt: prompt)
+        let request = LaunchRequest(profileId: profileId, repository: repository, prompt: prompt,
+                                    interactive: model.draft.terminal)
         if await model.launch(request) { model.draft.prompt = "" }
     }
 }
@@ -230,6 +234,8 @@ struct HarnessComposer: View {
     var placeholder: String
     var showsProject: Bool
     var evidenceDirectory: String?
+    /// When bound, shows the Terminal / Headless switch.
+    var terminal: Binding<Bool>? = nil
     var onSubmit: () async -> Void
     @FocusState private var editorFocused: Bool
 
@@ -276,6 +282,7 @@ struct HarnessComposer: View {
                     .help(evidenceDirectory)
                 }
                 AgentMenu(profileId: $profileId)
+                if let terminal { RunStyleSwitch(terminal: terminal) }
                 ModeMenu()
                 Spacer()
                 if prompt.count > maxPromptCharacters / 2 {
@@ -305,12 +312,46 @@ struct HarnessComposer: View {
     private var canSubmit: Bool {
         repository != nil && repositoryIssue == nil
             && profileId.flatMap { model.profile($0) }?.isConnected == true
-            && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (terminal?.wrappedValue == true || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && prompt.count <= maxPromptCharacters && !model.isLaunching
     }
 
     private func submit() {
         guard canSubmit else { return }
         Task { await onSubmit() }
+    }
+}
+
+/// Terminal (the agent's own UI, interactive) or Headless (streamed, one-shot).
+struct RunStyleSwitch: View {
+    @Binding var terminal: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            option("Terminal", symbol: "terminal", on: terminal) { terminal = true }
+            option("Headless", symbol: "text.alignleft", on: !terminal) { terminal = false }
+        }
+        .padding(2)
+        .background(Capsule().fill(Theme.pill))
+        .overlay(Capsule().strokeBorder(Theme.pillBorder))
+        .help(terminal
+              ? "Opens the agent's own interactive terminal: sign in, approve tools, chat"
+              : "Runs once without a terminal and streams the output")
+    }
+
+    private func option(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(Motion.snappy) { action() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+                Text(title).font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(on ? Theme.foreground : Theme.muted)
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(Capsule().fill(on ? Theme.selected : .clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

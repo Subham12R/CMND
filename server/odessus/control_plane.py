@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import threading
 import uuid
@@ -17,7 +18,13 @@ from odessus.control_store import (
 )
 from odessus.evidence import EvidenceWriter
 from odessus.host_capabilities import HostBackendReport, host_backend as detect_host_backend
-from odessus.host_process import HostProcessOutput, HostProcessResult, HostProcessSupervisor
+from odessus.host_process import (
+    HostProcessOutput,
+    HostProcessResult,
+    HostProcessSupervisor,
+    trusted_host_environment,
+)
+from odessus.pty_process import PtyHostProcess
 from odessus.models import (
     AgentCliProfile,
     ExecutionMode,
@@ -59,13 +66,19 @@ class LaunchRequest:
     router_decision: Mapping[str, object] | None = None
     # Ask the agent CLI for JSON-lines output so clients can render it live.
     stream: bool = False
+    # Run the agent's own terminal UI under a PTY the operator drives.
+    interactive: bool = False
+    cols: int = 120
+    rows: int = 32
 
     def validate(self) -> None:
         self.requirements.validate()
         if not self.repository.expanduser().resolve().is_dir():
             raise ValueError("repository must be an existing directory")
-        if not self.prompt.strip():
+        if not self.interactive and not self.prompt.strip():
             raise ValueError("prompt must not be blank")
+        if self.interactive and self.stream:
+            raise ValueError("a terminal session cannot also be a streamed headless run")
         if self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if self.router_decision is not None:
@@ -391,13 +404,27 @@ class ControlPlane:
                         else None,
                     },
                 )
-            argv = self._profiles.render_launch_argv(
-                profile,
-                prompt=request.prompt,
-                workspace=session.workspace,
-                stream=request.stream,
-            )
-            process = self._supervisor.start(argv, cwd=session.workspace, env=None)
+            if request.interactive:
+                argv = self._profiles.render_interactive_argv(profile, prompt=request.prompt)
+                evidence.write_json(
+                    "terminal.json",
+                    {"interactive": True, "cols": request.cols, "rows": request.rows},
+                )
+                process = PtyHostProcess(
+                    argv,
+                    cwd=session.workspace,
+                    env=trusted_host_environment(os.environ),
+                    cols=request.cols,
+                    rows=request.rows,
+                )
+            else:
+                argv = self._profiles.render_launch_argv(
+                    profile,
+                    prompt=request.prompt,
+                    workspace=session.workspace,
+                    stream=request.stream,
+                )
+                process = self._supervisor.start(argv, cwd=session.workspace, env=None)
         except Exception:
             self._finish_failed_launch(session)
             return LaunchSessionResult(
@@ -463,6 +490,61 @@ class ControlPlane:
                     runtime = self._runtime_sessions.get(session_id)
                 if runtime is not None:
                     runtime.process.cancel()
+
+    # MARK: terminal sessions
+
+    def _terminal_runtime(self, session_id: UUID) -> PtyHostProcess:
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+        if runtime is None:
+            raise ValueError("terminal session is not running")
+        if not isinstance(runtime.process, PtyHostProcess):
+            raise ValueError("session is not a terminal session")
+        return runtime.process
+
+    def terminal_write(self, session_id: UUID, data: bytes) -> int:
+        return self._terminal_runtime(session_id).write(data)
+
+    def terminal_resize(self, session_id: UUID, cols: int, rows: int) -> None:
+        self._terminal_runtime(session_id).resize(cols, rows)
+
+    def read_terminal(
+        self,
+        session_id: UUID,
+        offset: int,
+        max_bytes: int,
+    ) -> tuple[bytes, int, bool]:
+        """Raw terminal bytes from ``offset``; ``(data, next_offset, ended)``.
+
+        A finished session replays its recorded transcript from evidence.
+        """
+        if offset < 0 or max_bytes <= 0:
+            raise ValueError("invalid terminal read")
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+        if runtime is not None and isinstance(runtime.process, PtyHostProcess):
+            page = runtime.process.read_output(
+                stdout_offset=offset, stderr_offset=0, max_bytes=max_bytes
+            )
+            return page.stdout, page.stdout_cursor, runtime.process.exited
+
+        session = next((item for item in self.list_sessions() if item.id == session_id), None)
+        if session is None:
+            raise ValueError("managed session not found")
+        if not (session.evidence_directory / "terminal.json").exists():
+            raise ValueError("session is not a terminal session")
+        try:
+            transcript = (session.evidence_directory / "stdout.txt").read_bytes()
+        except OSError:
+            transcript = b""
+        ended = session.state in {
+            ManagedSessionState.COMPLETED,
+            ManagedSessionState.FAILED,
+            ManagedSessionState.CANCELLED,
+            ManagedSessionState.EXPIRED,
+        }
+        chunk = transcript[offset : offset + max_bytes]
+        return chunk, offset + len(chunk), ended and offset + len(chunk) >= len(transcript)
 
     def cancel_session(self, session_id: UUID, reason: str) -> ManagedSession:
         if not reason.strip() or len(reason) > 500:
@@ -675,6 +757,12 @@ class ControlPlane:
         evidence = runtime.evidence
         try:
             result = runtime.process.wait(timeout_seconds=runtime.timeout_seconds)
+            if isinstance(runtime.process, PtyHostProcess):
+                # Input is not logged separately, only its size. Echoed typing
+                # is part of the screen transcript like any other output.
+                evidence.record_event(
+                    "terminal_input", {"bytes_written": runtime.process.input_bytes}
+                )
             evidence.write_text_file("stdout.txt", result.stdout)
             evidence.write_text_file("stderr.txt", result.stderr)
             source_changes = self._record_tree_changes(runtime, evidence)
