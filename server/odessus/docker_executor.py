@@ -43,6 +43,9 @@ EGRESS_PROXY_CONTAINER_PATH = "/odessus-egress-proxy"
 EGRESS_PROXY_MEMORY_MB = 128
 EGRESS_PROXY_PIDS_LIMIT = 32
 _DOCKER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
+DEFAULT_CPUS = 1.0
+TMPFS_FLAGS = ("--tmpfs", "/tmp:rw,nosuid,size=64m")
+_USER_RE = re.compile(r"^[0-9]{1,10}(:[0-9]{1,10})?$")
 _PROXY_ENV_KEYS = frozenset(
     {
         "HTTP_PROXY",
@@ -125,6 +128,8 @@ class DockerExecutor:
         memory_mb: int = DEFAULT_MEMORY_MB,
         pids_limit: int = DEFAULT_PIDS_LIMIT,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        cpus: float = DEFAULT_CPUS,
+        user: str | None = None,
         env: Mapping[str, str] | None = None,
         allowlist: EgressAllowlist | None = None,
         egress_proxy_binary: Path | None = None,
@@ -138,6 +143,12 @@ class DockerExecutor:
         self.memory_mb = memory_mb
         self.pids_limit = pids_limit
         self.timeout_seconds = timeout_seconds
+        if not cpus > 0:
+            raise ValueError("cpus must be positive")
+        if user is not None and not _USER_RE.fullmatch(user):
+            raise ValueError("user must be a numeric uid or uid:gid")
+        self.cpus = cpus
+        self.user = user
         self.env: dict[str, str] = dict(env or {})
         self.allowlist = allowlist or EgressAllowlist()
         self.egress_proxy_binary = (
@@ -333,6 +344,30 @@ class DockerExecutor:
             for flag in ("--env", f"{key}={value}")
         ]
 
+    def _hardening_flags(self) -> list[str]:
+        """Least-privilege flags for the task container (not just the proxy).
+
+        The root filesystem is read-only unless the task declares a compiler or
+        package installation, which legitimately write outside the workspace.
+        """
+        flags = [
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--cpus",
+            f"{self.cpus:g}",
+        ]
+        requirements = self.requirements
+        needs_writable_root = bool(
+            requirements and (requirements.package_install or requirements.compiler)
+        )
+        if not needs_writable_root:
+            flags += ["--read-only", *TMPFS_FLAGS]
+        if self.user is not None:
+            flags += ["--user", self.user]
+        return flags
+
     def _network_flags(self) -> list[str]:
         if self._is_allowlisted():
             if self._network_name is None:
@@ -456,6 +491,7 @@ class DockerExecutor:
                 f"{self.memory_mb}m",
                 "--pids-limit",
                 str(self.pids_limit),
+                *self._hardening_flags(),
                 *self._environment_flags(),
                 "-v",
                 f"{self.workspace_root}:/workspace:{self._mount_mode()}",
@@ -622,6 +658,7 @@ class DockerExecutor:
                 f"{self.memory_mb}m",
                 "--pids-limit",
                 str(self.pids_limit),
+                *self._hardening_flags(),
                 *self._environment_flags(),
                 "-v",
                 f"{self.workspace_root}:/workspace:{self._mount_mode()}",

@@ -1,5 +1,51 @@
 # Pickup — local-only sandbox backends / Docker egress / Apple VM executor
 
+## 2026-11-13 update — Docker Sandboxes, Merkle evidence, PR bases
+
+Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
+
+- Added (uncommitted): `merkle.py`, `git_context.py`, `docker_sandbox_executor.py`,
+  `odessus sandbox doctor`, `docker_sandbox` enum/routing, container hardening
+  (`--cap-drop ALL`, `no-new-privileges`, `--cpus`, read-only rootfs), session
+  evidence `git_context.json` and `changes.json`.
+- Suite: `353 passed, 5 skipped` (was 277) plus `25` Swift tests.
+- **Proven for real:** hardened Docker container on OrbStack (Phase 1 in the
+  plan). **Not yet proven:** `sbx` — v0.53.0 is installed but `sbx ls` says
+  `not signed in to Docker`; run `sbx login`, then Phase 0.
+- Native SwiftUI app added under `odessus-app/` (read-only). Build with
+  `scripts/build-odessus-app.sh`; it was launched once and shut down without
+  orphaning the adapter. PostgreSQL is not running, so it shows
+  "control store unavailable" until `brew services start postgresql@17`.
+- 2026-11-20: app UI redone as a Conductor/T3 Code-style three-pane shell
+  (workspaces sidebar · tabbed session transcript with live output paging ·
+  changes/details inspector). New read-only stdio method `session_evidence`
+  (bounded `git_context.json` + `changes.json`). Managed control-plane
+  sessions do not yet write those files, so the inspector shows "No change
+  record" for them; the composer is disabled until a follow-up method exists.
+  Ported two web designs natively (no React/web app in the repo): the
+  "AI task list" as `TaskList.swift`, fed by `OdessusKit.SessionSteps`, which
+  derives steps only from reported state; and the prompt composer's pill row
+  (expanding "Open evidence" pill, isolation pill, disabled send).
+- 2026-11-20 (later): app is now the operator harness. New-session page
+  (project / agent / mode menus) replaces the sheet; launch, cancel, approval
+  decisions, agent probe/connect/custom all wired; Settings window (Agents,
+  Trust & safety, Control plane). Trusted-host acknowledgement: explicit
+  checkbox + 1s arming, per app run, never persisted (a held key once granted
+  it; fixed). Control plane: `session_launch` takes `stream: true` to use each
+  CLI's JSON-lines mode (verified flags via --help); managed sessions now write
+  git_context.json, changes.json, source_changes.json; the original-repo
+  tripwire ignores git bookkeeping and .DS_Store but still watches
+  .git/hooks and .git/config; `profiles` reports connected-but-missing
+  executables as unavailable. Open question: headless agents auto-deny tool
+  permissions (agy did); a per-launch permission mode needs a policy decision.
+- Next human action: install `sbx` and run Phase 0 of the plan; the policy
+  parser and exec wrapper are guesses until then and fail closed.
+- Deliberately not done: no vendor binary was decompiled (Cursor's Merkle
+  design is implemented from its blog post); `rea-agents` was installed for
+  Claude Code but not used on this work; Firecracker is untouched.
+
+---
+
 ## Current status
 
 Last verified: **2026-09-19**.

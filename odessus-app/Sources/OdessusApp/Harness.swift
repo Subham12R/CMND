@@ -1,0 +1,316 @@
+import AppKit
+import OdessusKit
+import SwiftUI
+
+// The harness controls: pick the project, the agent CLI and the execution mode,
+// then run. Every option listed comes from the control plane.
+
+/// Pill that opens a menu; same chrome as the composer pills.
+struct PillMenu<Label: View, Content: View>: View {
+    @ViewBuilder var content: Content
+    @ViewBuilder var label: Label
+    @State private var hovering = false
+
+    var body: some View {
+        Menu { content } label: {
+            HStack(spacing: 6) {
+                label
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.subtle)
+            }
+            .padding(.horizontal, 12)
+            .modifier(PillBackground(hovering: hovering))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+    }
+}
+
+struct AgentMenu: View {
+    @Environment(AppModel.self) private var model
+    @Binding var profileId: String?
+
+    var body: some View {
+        let selected = profileId.flatMap { model.profile($0) }
+        let connected = model.connectedProfiles
+        let others = (model.profiles?.profiles ?? []).filter { !$0.isConnected && $0.missing != true }
+        PillMenu {
+            if connected.isEmpty {
+                Text(model.profiles == nil ? "Discovering agents…" : "No connected agents")
+            } else {
+                Section("Connected") {
+                    ForEach(connected) { profile in
+                        Button {
+                            withAnimation(Motion.fade) { profileId = profile.id }
+                        } label: {
+                            if profile.id == profileId {
+                                Label(model.label(for: profile), systemImage: "checkmark")
+                            } else {
+                                Text(model.label(for: profile))
+                            }
+                        }
+                    }
+                }
+            }
+            if !others.isEmpty {
+                Section("Not connected") {
+                    ForEach(others) { profile in
+                        Button("Connect \(model.label(for: profile))…") { model.sheet = .connectProfile(profile) }
+                    }
+                }
+            }
+            Divider()
+            Button("Manage agents…") { SettingsOpener.open() }
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(selected?.isConnected == true ? Color.green : Theme.subtle).frame(width: 6, height: 6)
+                Text(selected.map { model.label(for: $0) } ?? "Choose agent")
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+            }
+        }
+        .help(selected?.executable ?? "Choose which agent CLI runs the task")
+    }
+}
+
+struct ProjectMenu: View {
+    @Environment(AppModel.self) private var model
+    @Binding var repository: String?
+
+    var body: some View {
+        Menu {
+            let known = model.knownRepositories
+            if !known.isEmpty {
+                Section("Projects") {
+                    ForEach(known, id: \.self) { path in
+                        Button {
+                            withAnimation(Motion.fade) { repository = path }
+                        } label: {
+                            if path == repository {
+                                Label(name(path), systemImage: "checkmark")
+                            } else {
+                                Text(name(path))
+                            }
+                        }
+                    }
+                }
+            }
+            Button("Choose folder…") { if let path = chooseDirectory(startingAt: repository) { repository = path } }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder").font(.system(size: 12))
+                Text(repository.map(name) ?? "Choose project").font(.system(size: 13, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.subtle)
+            }
+            .foregroundStyle(repository == nil ? Theme.muted : Theme.foreground)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(repository ?? "Choose the repository the agent works on (it gets a working copy)")
+    }
+
+    private func name(_ path: String) -> String {
+        let last = URL(fileURLWithPath: path).lastPathComponent
+        return last.isEmpty ? path : last
+    }
+}
+
+/// Execution mode. Only modes the control plane can launch agents in are
+/// selectable; the rest are listed with the reason, never faked.
+struct ModeMenu: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let description = IsolationLabel.describe("trusted_host")
+        PillMenu {
+            Section("Agent sessions run in") {
+                Button {} label: { Label("\(description.title)", systemImage: "checkmark") }
+            }
+            Section("Not available for agent sessions yet") {
+                ForEach(["docker", "docker_sandbox", "apple_virtualization"], id: \.self) { mode in
+                    Text(IsolationLabel.describe(mode).title + backendNote(mode))
+                }
+            }
+            Divider()
+            Button(model.trustedHostAcknowledged ? "Revoke trusted-host acknowledgement" : "About trusted host…") {
+                if model.trustedHostAcknowledged {
+                    model.revokeTrustedHost()
+                } else {
+                    model.pendingLaunch = nil
+                    model.sheet = .trust
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: model.trustedHostAcknowledged ? "lock.open.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("Trusted host").font(.system(size: 13, weight: .medium))
+            }
+        }
+        .help("Agents run directly on this Mac, without isolation")
+    }
+
+    private func backendNote(_ mode: String) -> String {
+        guard let backend = model.overview?.hostBackend, backend.mode == mode else { return "" }
+        return backend.ready == true ? " · backend ready" : " · backend not ready"
+    }
+}
+
+// MARK: - New session page
+
+struct NewSessionView: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            Spacer()
+            VStack(spacing: 18) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 56, weight: .thin))
+                    .foregroundStyle(Theme.subtle.opacity(0.6))
+                Text(greeting)
+                    .font(.system(size: 24, weight: .medium))
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 24)
+            Spacer()
+            HarnessComposer(
+                repository: $model.draft.repository,
+                profileId: $model.draft.profileId,
+                prompt: $model.draft.prompt,
+                placeholder: "Describe a task for the agent…",
+                showsProject: true,
+                onSubmit: submit
+            )
+            .focused($focused)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 22)
+            .frame(maxWidth: 820)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            if model.draft.repository == nil { model.draft.repository = model.defaultRepository }
+            if model.draft.profileId == nil || model.profile(model.draft.profileId!)?.isConnected != true {
+                model.draft.profileId = model.connectedProfiles.first?.id
+            }
+            focused = true
+        }
+        .onChange(of: model.profiles) {
+            if model.draft.profileId == nil { model.draft.profileId = model.connectedProfiles.first?.id }
+        }
+    }
+
+    private var greeting: String {
+        let first = NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+        return first.isEmpty ? "What should an agent do next?" : "Good to see you, \(first). What's next?"
+    }
+
+    private func submit() async {
+        guard let repository = model.draft.repository, let profileId = model.draft.profileId else { return }
+        let prompt = model.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = LaunchRequest(profileId: profileId, repository: repository, prompt: prompt)
+        if await model.launch(request) { model.draft.prompt = "" }
+    }
+}
+
+/// The composer used both for new sessions and under a session transcript.
+struct HarnessComposer: View {
+    @Environment(AppModel.self) private var model
+    @Binding var repository: String?
+    @Binding var profileId: String?
+    @Binding var prompt: String
+    var placeholder: String
+    var showsProject: Bool
+    var evidenceDirectory: String?
+    var onSubmit: () async -> Void
+    @FocusState private var editorFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsProject {
+                HStack {
+                    ProjectMenu(repository: $repository)
+                    Spacer()
+                    if let issue = repositoryIssue {
+                        Text(issue).font(Theme.caption).foregroundStyle(.orange).transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
+                HLine()
+            }
+            ZStack(alignment: .topLeading) {
+                if prompt.isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.subtle)
+                        .padding(.top, 1).padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $prompt)
+                    .font(.system(size: 14))
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
+                    .frame(minHeight: 40, maxHeight: 160)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .focused($editorFocused)
+                    .onKeyPress(.return, phases: .down) { press in
+                        guard press.modifiers.contains(.command) else { return .ignored }
+                        submit()
+                        return .handled
+                    }
+            }
+            .padding(.horizontal, 14).padding(.top, 12)
+            HStack(spacing: 8) {
+                if let evidenceDirectory {
+                    ExpandingPill(symbol: "folder", label: "Open evidence") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: evidenceDirectory, isDirectory: true))
+                    }
+                    .help(evidenceDirectory)
+                }
+                AgentMenu(profileId: $profileId)
+                ModeMenu()
+                Spacer()
+                if prompt.count > maxPromptCharacters / 2 {
+                    Text("\(prompt.count)/\(maxPromptCharacters)").font(Theme.caption).foregroundStyle(Theme.subtle).monospacedDigit()
+                }
+                SendButton(ready: canSubmit, busy: model.isLaunching, action: submit)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+        }
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(editorFocused ? Theme.foreground.opacity(0.18) : Theme.border))
+        .shadow(color: .black.opacity(editorFocused ? 0.26 : 0.16), radius: editorFocused ? 22 : 16, y: 10)
+        .animation(Motion.fade, value: editorFocused)
+        .animation(Motion.snappy, value: repositoryIssue)
+        .onAppear { editorFocused = true }
+    }
+
+    private var repositoryIssue: String? {
+        guard let repository else { return showsProject ? nil : nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: repository, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return "Folder not found"
+        }
+        return nil
+    }
+
+    private var canSubmit: Bool {
+        repository != nil && repositoryIssue == nil
+            && profileId.flatMap { model.profile($0) }?.isConnected == true
+            && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && prompt.count <= maxPromptCharacters && !model.isLaunching
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        Task { await onSubmit() }
+    }
+}

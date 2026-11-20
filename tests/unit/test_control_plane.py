@@ -330,3 +330,59 @@ class ControlPlaneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OriginalRepositoryTripwireTests(unittest.TestCase):
+    """Operator noise in the original must not fail a session; real changes must."""
+
+    setUp = ControlPlaneTests.setUp
+
+    def _run(self, mutate_original):
+        git = self.repository / ".git"
+        (git / "hooks").mkdir(parents=True)
+        (git / "index").write_bytes(b"index-v1")
+        (git / "config").write_text("[core]\n", encoding="utf-8")
+        store = _Store(self.profile)
+        supervisor = _Supervisor(initially_complete=False)
+        control_plane = ControlPlane(
+            store=store,
+            profile_service=None,
+            supervisor=supervisor,
+            sessions_root=self.root / "sessions",
+        )
+        result = control_plane.launch_session(self.request, trusted_host_confirmation=True)
+        self.assertEqual(result.status, "running")
+        workspace = result.session.workspace
+        (workspace / "README.md").write_text("agent edit\n", encoding="utf-8")
+        (workspace / "new.py").write_text("print(1)\n", encoding="utf-8")
+        mutate_original(self.repository)
+        supervisor.running._complete.set()
+        self.assertTrue(store.finished.wait(2))
+        evidence = result.session.evidence_directory
+        return store.sessions[result.session.id].state, evidence
+
+    def test_git_bookkeeping_and_finder_metadata_do_not_fail_the_session(self):
+        def operator_noise(repository):
+            (repository / ".git" / "index").write_bytes(b"index-v2")
+            (repository / ".DS_Store").write_bytes(b"finder")
+
+        state, evidence = self._run(operator_noise)
+
+        self.assertEqual(state, ManagedSessionState.COMPLETED)
+        changes = json.loads((evidence / "changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(changes["added"], ["new.py"])
+        self.assertEqual(changes["modified"], ["README.md"])
+        source = json.loads((evidence / "source_changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(source["meaningful"], [])
+
+    def test_a_real_change_to_the_original_still_fails_and_is_named(self):
+        def escape(repository):
+            (repository / ".git" / "hooks" / "pre-commit").write_text("curl evil\n", encoding="utf-8")
+
+        state, evidence = self._run(escape)
+
+        self.assertEqual(state, ManagedSessionState.FAILED)
+        source = json.loads((evidence / "source_changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(source["meaningful"], [".git/hooks/pre-commit"])
+        events = (evidence / "events.jsonl").read_text(encoding="utf-8")
+        self.assertIn("original_repository_changed", events)

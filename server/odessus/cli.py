@@ -21,6 +21,7 @@ from odessus.apple_virtualization import (
 )
 from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
 from odessus.docker_executor import DockerExecutor, docker_doctor
+from odessus.docker_sandbox_executor import DockerSandboxExecutor, sbx_doctor
 from odessus.egress_policy import EgressAllowlist, EgressAllowlistError
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
@@ -221,6 +222,14 @@ def build_parser() -> argparse.ArgumentParser:
     docker_pin_parser.add_argument("--image", required=True)
     docker_pin_parser.add_argument("--json", action="store_true")
 
+    sandbox = commands.add_parser(
+        "sandbox",
+        help="Docker Sandboxes (sbx) microVM backend",
+    )
+    sandbox_sub = sandbox.add_subparsers(dest="sandbox_command", required=True)
+    sandbox_doctor_parser = sandbox_sub.add_parser("doctor")
+    sandbox_doctor_parser.add_argument("--json", action="store_true")
+
     virtualization = commands.add_parser("virtualization")
     virtualization_sub = virtualization.add_subparsers(
         dest="virtualization_command", required=True
@@ -252,6 +261,21 @@ def build_parser() -> argparse.ArgumentParser:
     backend_doctor = backends_sub.add_parser("doctor")
     backend_doctor.add_argument("--auto-start", action="store_true")
     backend_doctor.add_argument("--json", action="store_true")
+    doctor_top = commands.add_parser(
+        "doctor",
+        help="check everything Odessus needs, with the command that fixes each gap",
+    )
+    doctor_top.add_argument("--json", action="store_true")
+
+    evidence_cmd = commands.add_parser("evidence", help="inspect session evidence")
+    evidence_sub = evidence_cmd.add_subparsers(dest="evidence_command", required=True)
+    verify_parser = evidence_sub.add_parser(
+        "verify",
+        help="verify a session's hash-chained events and recorded artifacts",
+    )
+    verify_parser.add_argument("path", type=Path, help="session or evidence directory")
+    verify_parser.add_argument("--json", action="store_true")
+
     commands.add_parser(
         "tui-adapter",
         help=argparse.SUPPRESS,
@@ -560,6 +584,22 @@ def _docker_options(args, secret_env: dict[str, str]) -> dict[str, object]:
     external_network = os.environ.get("ODESSUS_DOCKER_EGRESS_EXTERNAL_NETWORK")
     if external_network is not None:
         options["external_network"] = external_network
+
+    # Real agent runs outlast the 30 s / 512 MB defaults meant for probes.
+    for env_name, option, cast in (
+        ("ODESSUS_DOCKER_TIMEOUT_SECONDS", "timeout_seconds", float),
+        ("ODESSUS_DOCKER_MEMORY_MB", "memory_mb", int),
+    ):
+        raw = os.environ.get(env_name)
+        if raw is None:
+            continue
+        try:
+            value = cast(raw)
+        except ValueError as error:
+            raise TaskValidationError(f"{env_name} must be a number") from error
+        if value <= 0:
+            raise TaskValidationError(f"{env_name} must be positive")
+        options[option] = value
     return options
 
 
@@ -609,6 +649,17 @@ def run_task(args) -> int:
             ws, req, **options
         ),
     }
+    if os.environ.get("ODESSUS_DOCKER_SANDBOX") == "1":
+        # Explicit opt-in: sbx policy is global to the host, so Odessus never
+        # routes to it merely because the CLI happens to be installed.
+        executors["docker_sandbox"] = lambda ws, req, options=docker_options: (
+            DockerSandboxExecutor(
+                ws,
+                req,
+                allowlist=options.get("allowlist"),
+                env=options.get("env"),
+            )
+        )
     if apple_report.executor_available and apple_config is not None:
         executors["apple_virtualization"] = lambda ws, req: AppleVirtualizationExecutor(
             ws,
@@ -1064,6 +1115,27 @@ def run_docker_pin(args) -> int:
     return EXIT_OK
 
 
+def run_sandbox_doctor(args) -> int:
+    report = sbx_doctor()
+
+    if args.json:
+        _print_json(
+            {
+                "available": report.available,
+                "isolation": "docker_sandbox",
+                "issues": list(report.issues),
+            }
+        )
+    elif report.available:
+        print("Docker Sandboxes (sbx) is ready")
+    else:
+        print("Docker Sandboxes (sbx) is unavailable")
+        for issue in report.issues:
+            print(f"- {issue}")
+
+    return EXIT_OK if report.available else EXIT_BLOCKED
+
+
 def run_docker_doctor(args) -> int:
     report = docker_doctor()
 
@@ -1086,7 +1158,45 @@ def run_docker_doctor(args) -> int:
     return EXIT_OK if report.available else EXIT_BLOCKED
 
 
+def run_doctor(args) -> int:
+    from odessus.doctor import ready, run_checks
+
+    results = run_checks()
+    if args.json:
+        _print_json({"ready": ready(results), "checks": [r.document() for r in results]})
+    else:
+        marks = {"ok": "✓", "warn": "!", "fail": "✗"}
+        for result in results:
+            suffix = "" if result.required else " (optional)"
+            print(f"{marks[result.status]} {result.name}{suffix}: {result.detail}")
+            if result.fix and result.status != "ok":
+                print(f"    fix: {result.fix}")
+        print("ready" if ready(results) else "not ready: fix the ✗ items above")
+    return EXIT_OK if ready(results) else EXIT_BLOCKED
+
+
+def run_evidence_verify(args) -> int:
+    from odessus.evidence import verify_evidence
+
+    directory = args.path.expanduser()
+    if (directory / "evidence" / "events.jsonl").exists():
+        directory = directory / "evidence"
+    report = verify_evidence(directory)
+    if args.json:
+        _print_json(report)
+    else:
+        state = "intact" if report["valid"] else "NOT intact"
+        print(f"Evidence {state}: {report['events']} events, {report.get('artifacts', 0)} artifacts")
+        if report["head"]:
+            print(f"chain head {report['head']}")
+        for problem in report["problems"]:
+            print(f"- {problem}")
+    return EXIT_OK if report["valid"] else EXIT_FAILED
+
+
 HANDLERS = {
+    ("doctor",): run_doctor,
+    ("evidence", "verify"): run_evidence_verify,
     ("profile",): run_profile,
     ("decide",): run_decide,
     ("wasm", "probe"): run_wasm_probe,
@@ -1098,6 +1208,7 @@ HANDLERS = {
     ("microvm", "boot"): run_microvm_boot,
     ("docker", "doctor"): run_docker_doctor,
     ("docker", "pin"): run_docker_pin,
+    ("sandbox", "doctor"): run_sandbox_doctor,
     ("backends", "doctor"): run_backends_doctor,
     ("virtualization", "doctor"): run_apple_virtualization_doctor,
     ("tui",): run_tui,
@@ -1115,12 +1226,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) + (
         (args.docker_command,) if args.command == "docker" else ()
     ) + (
+        (args.sandbox_command,) if args.command == "sandbox" else ()
+    ) + (
         (args.virtualization_command,)
         if args.command == "virtualization"
         else ()
     ) + (
         (args.backends_command,)
         if args.command == "backends"
+        else ()
+    ) + (
+        (args.evidence_command,)
+        if args.command == "evidence"
         else ()
     )
 

@@ -39,7 +39,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(decision.selected_tier, ExecutionTier.TIER1)
         self.assertEqual(decision.selected_backend, BackendKind.WASMTIME)
 
-    def test_shell_task_uses_firecracker(self):
+    def test_shell_task_defaults_to_docker(self):
         decision = decide(
             TaskRequirements(shell=True),
             fixture_profile(),
@@ -48,7 +48,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(decision.selected_tier, ExecutionTier.TIER2)
         self.assertEqual(
             decision.selected_backend,
-            BackendKind.FIRECRACKER,
+            BackendKind.DOCKER,
         )
 
     def test_unrestricted_network_is_blocked(self):
@@ -136,6 +136,48 @@ class Tier2BackendSelectionTests(unittest.TestCase):
 
         self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
 
+    def test_allowlisted_network_prefers_docker_sandbox_microvm_over_container(self):
+        decision = decide(
+            TaskRequirements(shell=True, network=NetworkAccess.ALLOWLISTED),
+            fixture_profile(),
+            available_tier2_backends=(BackendKind.DOCKER, BackendKind.DOCKER_SANDBOX),
+        )
+
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER_SANDBOX)
+        self.assertEqual(decision.isolation_mode, IsolationMode.DOCKER_SANDBOX)
+
+    def test_offline_task_never_prefers_docker_sandbox(self):
+        decision = decide(
+            TaskRequirements(shell=True, network=NetworkAccess.NONE),
+            fixture_profile(),
+            available_tier2_backends=(BackendKind.DOCKER, BackendKind.DOCKER_SANDBOX),
+        )
+
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
+
+    def test_docker_sandbox_alone_cannot_serve_an_offline_task_via_fallback_label(self):
+        decision = decide(
+            TaskRequirements(shell=True, network=NetworkAccess.NONE),
+            fixture_profile(),
+            available_tier2_backends=(BackendKind.DOCKER_SANDBOX,),
+        )
+
+        self.assertNotEqual(decision.selected_backend, BackendKind.DOCKER_SANDBOX)
+
+    def test_high_sensitivity_never_routes_to_unproven_docker_sandbox(self):
+        decision = decide(
+            TaskRequirements(
+                shell=True,
+                network=NetworkAccess.ALLOWLISTED,
+                sensitivity=Sensitivity.HIGH,
+            ),
+            fixture_profile(),
+            approval_granted=True,
+            available_tier2_backends=(BackendKind.DOCKER_SANDBOX, BackendKind.DOCKER),
+        )
+
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+
     def test_high_sensitivity_prefers_apple_virtualization_on_mac(self):
         decision = decide(
             TaskRequirements(
@@ -154,7 +196,7 @@ class Tier2BackendSelectionTests(unittest.TestCase):
         self.assertEqual(decision.selected_backend, BackendKind.APPLE_VIRTUALIZATION)
         self.assertEqual(decision.isolation_mode, IsolationMode.APPLE_VIRTUALIZATION)
 
-    def test_high_sensitivity_requires_firecracker(self):
+    def test_retired_firecracker_is_never_selected_for_high_sensitivity(self):
         decision = decide(
             TaskRequirements(
                 shell=True,
@@ -165,7 +207,8 @@ class Tier2BackendSelectionTests(unittest.TestCase):
             available_tier2_backends=(BackendKind.FIRECRACKER, BackendKind.DOCKER),
         )
 
-        self.assertEqual(decision.selected_backend, BackendKind.FIRECRACKER)
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+        self.assertEqual(decision.selected_backend, BackendKind.NONE)
 
     def test_high_sensitivity_blocked_when_only_docker_available(self):
         decision = decide(
@@ -211,10 +254,19 @@ class Tier2BackendSelectionTests(unittest.TestCase):
         self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
         self.assertIn("backend", " ".join(decision.denied_capabilities))
 
-    def test_legacy_default_is_firecracker_without_availability(self):
+    def test_default_without_availability_is_docker_not_retired_firecracker(self):
         decision = decide(TaskRequirements(shell=True), fixture_profile())
 
-        self.assertEqual(decision.selected_backend, BackendKind.FIRECRACKER)
+        self.assertEqual(decision.selected_backend, BackendKind.DOCKER)
+
+    def test_retired_firecracker_is_ignored_when_reported_available(self):
+        decision = decide(
+            TaskRequirements(shell=True),
+            fixture_profile(),
+            available_tier2_backends=(BackendKind.FIRECRACKER,),
+        )
+
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
 
 
 if __name__ == "__main__":

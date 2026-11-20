@@ -11,7 +11,11 @@
 - **Capability request** — a typed, expiring request from a cooperative session for an Odessus-mediated action.
 - **Approval grant** — an operator decision bound to one capability request, session, scope, and expiry.
 - **Extension** — a local, versioned skill or MCP manifest registered with Odessus for a compatible agent profile. Global promotion is not an MVP capability.
-- **Isolation mode** — the evidence label describing actual execution strength, such as `wasmtime`, `docker`, `apple_virtualization`, `hyperv`, `wsl2`, `trusted_host`, or retained `firecracker`; the label always names the backend that actually ran.
+- **Native app** — the SwiftUI macOS client in `odessus-app/`. It is a second operator surface over the same versioned stdio adapter as the TUI and never decides policy.
+- **Docker sandbox** — a per-session Docker Sandboxes (`sbx`) microVM with its own kernel and Docker engine; labeled `docker_sandbox`, never `docker`. Its network policy is global to the host, so Odessus verifies it and never edits it.
+- **Merkle fingerprint** — a SHA-256 tree over a workspace used for incremental indexing and change evidence; it records paths and hashes, never contents, and never authorizes anything.
+- **Git context** — the commit, base ref, merge-base and (optionally) pull-request stack a session started from.
+- **Isolation mode** — the evidence label describing actual execution strength, such as `wasmtime`, `docker`, `docker_sandbox`, `apple_virtualization`, `hyperv`, `wsl2`, `trusted_host`, or retained `firecracker`; the label always names the backend that actually ran.
 - **Control store** — the local PostgreSQL database with the pgvector extension that owns transactional control-plane state. pgvector is for later similarity retrieval, never authorization.
 - **Execution target** — the operator-visible requested executor: Wasmtime for bounded analysis, OrbStack-first Docker for isolated offline native commands, Apple Virtualization.framework for ARM64 Linux VMs, deferred local Hyper-V/WSL2 VMs on Windows, or trusted host for a connected local agent CLI.
 - **Container runtime** — the Docker-compatible daemon selected without changing global context. A running OrbStack instance has priority; Docker Desktop or another compatible daemon is fallback.

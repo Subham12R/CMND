@@ -523,8 +523,8 @@ describe("App", () => {
     expect(routes).toEqual(["run fixture"])
     expect(launches).toEqual(["profile-claude:run fixture:local-router"])
     const routedFrame = await frame()
-    expect(routedFrame).toContain("Routed to claude")
-    expect(routedFrame.split("Routed to claude").length - 1).toBe(1)
+    expect(routedFrame).toContain("Router suggests claude")
+    expect(routedFrame.split("Router suggests claude").length - 1).toBe(1)
     expect(routedFrame).toContain("Router model · local-router · CLI model not reported")
   })
 

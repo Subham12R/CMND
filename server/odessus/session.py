@@ -22,6 +22,8 @@ from odessus.models import (
 )
 from odessus.policy import decide
 from odessus.profile import profile_repository
+from odessus.git_context import inspect_git
+from odessus.merkle import MerkleTree
 from odessus.workspace import create_workspace, hash_tree
 
 
@@ -185,6 +187,7 @@ class SessionRunner:
                     BackendKind.HYPERV,
                     BackendKind.WSL2,
                     BackendKind.DOCKER,
+                    BackendKind.DOCKER_SANDBOX,
                 )
                 if bk.value in self.executors
             )
@@ -214,6 +217,7 @@ class SessionRunner:
                 "decision.json",
                 _decision_document(decision, requirements, profile),
             )
+            self._record_git_context(repository, evidence)
 
             if decision.selected_tier == ExecutionTier.BLOCKED:
                 result = ExecutionResult(
@@ -224,6 +228,9 @@ class SessionRunner:
             elif decision.selected_tier == ExecutionTier.TIER0:
                 result = ExecutionResult("succeeded")
             else:
+                before_tree = self._fingerprint(
+                    session_directory / "workspace", evidence
+                )
                 result, refusal, backend_cleanup_status = self._execute_via_backend(
                     decision,
                     request,
@@ -233,6 +240,9 @@ class SessionRunner:
                 )
                 if refusal is not None:
                     refusals.append(refusal)
+                self._record_changes(
+                    before_tree, session_directory / "workspace", evidence
+                )
 
             original_unchanged = (
                 hash_tree(snapshot.source_root, sessions_root=base)
@@ -303,6 +313,51 @@ class SessionRunner:
             cleanup_status=cleanup_status,
             session_directory=session_directory,
         )
+
+    def _record_git_context(self, repository: Path, evidence: EvidenceWriter) -> None:
+        """Bind the session to the commit/base it started from (best effort)."""
+        try:
+            context = inspect_git(repository)
+        except Exception as error:  # evidence must never fail a session
+            evidence.record_event(
+                "evidence_degraded", {"stage": "git_context", "error": type(error).__name__}
+            )
+            return
+        if context is None:
+            evidence.record_event("git_context_unavailable", {})
+            return
+        evidence.write_json("git_context.json", context.document())
+        evidence.record_event(
+            "git_context_recorded",
+            {"head_commit": context.head_commit, "base_ref": context.base_ref},
+        )
+
+    def _fingerprint(
+        self, workspace_root: Path, evidence: EvidenceWriter
+    ) -> MerkleTree | None:
+        try:
+            return MerkleTree.build(workspace_root, exclude_secrets=False)
+        except Exception as error:
+            evidence.record_event(
+                "evidence_degraded", {"stage": "fingerprint", "error": type(error).__name__}
+            )
+            return None
+
+    def _record_changes(
+        self,
+        before: MerkleTree | None,
+        workspace_root: Path,
+        evidence: EvidenceWriter,
+    ) -> None:
+        """Record which paths the backend changed; paths and hashes only."""
+        if before is None:
+            return
+        after = self._fingerprint(workspace_root, evidence)
+        if after is None:
+            return
+        document = before.diff(after).document()
+        document.update(root_before=before.root_hash, root_after=after.root_hash)
+        evidence.write_json("changes.json", document)
 
     def _execute_via_backend(
         self,

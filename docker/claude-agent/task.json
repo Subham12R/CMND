@@ -1,0 +1,1 @@
+{"filesystem": "scoped_write", "network": "allowlisted", "agent_cli": true, "native_processes": true}

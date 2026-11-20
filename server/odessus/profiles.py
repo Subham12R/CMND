@@ -20,6 +20,24 @@ AGENT_LAUNCH_ARGV_TEMPLATES = {
     "gemini": ("--prompt", "{prompt}"),
 }
 KNOWN_AGENT_EXECUTABLES = tuple(AGENT_LAUNCH_ARGV_TEMPLATES)
+# Machine-readable, incrementally flushed output (JSON lines), checked against
+# each CLI's --help. Used only when a client asks for a streamed launch and the
+# profile still uses its default template; custom templates are never rewritten.
+AGENT_STREAM_ARGV_TEMPLATES = {
+    "pi": ("--mode", "json", "--print", "{prompt}"),
+    "opencode": ("run", "--format", "json", "{prompt}"),
+    "codex": ("exec", "--json", "{prompt}"),
+    "claude": (
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "{prompt}",
+    ),
+    "agy": ("--print", "--output-format", "stream-json", "{prompt}"),
+    "gemini": ("--output-format", "stream-json", "--prompt", "{prompt}"),
+}
 DEFAULT_VERSION_ARGV = ("--version",)
 DEFAULT_LAUNCH_ARGV_TEMPLATE = ("{prompt}",)
 
@@ -158,6 +176,7 @@ class ProfileService:
         *,
         prompt: str,
         workspace: Path,
+        stream: bool = False,
     ) -> tuple[str, ...]:
         profile.validate()
         if profile.readiness != AgentProfileReadiness.CONNECTED:
@@ -166,13 +185,21 @@ class ProfileService:
             raise ValueError("prompt must not be blank")
         if not workspace.is_absolute():
             raise ValueError("workspace must be absolute")
+        template = profile.launch_argv_template
+        name = profile.display_name.lower()
+        if (
+            stream
+            and name in AGENT_STREAM_ARGV_TEMPLATES
+            and template == AGENT_LAUNCH_ARGV_TEMPLATES.get(name)
+        ):
+            template = AGENT_STREAM_ARGV_TEMPLATES[name]
         return (
             str(profile.executable),
             *(
                 argument.replace("{prompt}", prompt).replace(
                     "{workspace}", str(workspace)
                 )
-                for argument in profile.launch_argv_template
+                for argument in template
             ),
         )
 

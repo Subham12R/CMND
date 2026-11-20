@@ -31,7 +31,14 @@ from odessus.models import (
 )
 from odessus.policy import decide_trusted_host
 from odessus.profiles import DiscoveredExecutable, ProfileService
-from odessus.workspace import create_workspace, hash_tree
+from odessus.git_context import inspect_git
+from odessus.merkle import DEFAULT_EXCLUDED_DIRECTORIES, MerkleTree
+from odessus.workspace import (
+    _excluded_relative_paths,
+    create_workspace,
+    hash_tree,
+    is_secret_file_name,
+)
 
 
 DEFAULT_MAX_ACTIVE_SESSIONS = 4
@@ -50,6 +57,8 @@ class LaunchRequest:
     requirements: TaskRequirements
     timeout_seconds: float = 1800.0
     router_decision: Mapping[str, object] | None = None
+    # Ask the agent CLI for JSON-lines output so clients can render it live.
+    stream: bool = False
 
     def validate(self) -> None:
         self.requirements.validate()
@@ -149,6 +158,43 @@ class _RuntimeSession:
     sessions_root: Path
     timeout_seconds: float
     completed: threading.Event
+    baseline: MerkleTree | None = None
+
+
+# The original repository is a tripwire, not a boundary: trusted-host agents can
+# reach it. Watch everything an agent could abuse (including .git/config and
+# .git/hooks) but not git's own bookkeeping or Finder metadata, which change
+# whenever the operator runs git or opens a folder and would otherwise fail
+# every session that overlaps normal work.
+_SOURCE_WATCH_EXCLUDED_DIRECTORIES = DEFAULT_EXCLUDED_DIRECTORIES - {".git"}
+_SOURCE_WATCH_EXCLUDED_RELATIVE = frozenset({
+    ".git/objects",
+    ".git/refs",
+    ".git/logs",
+    ".git/index",
+    ".git/index.lock",
+    ".git/FETCH_HEAD",
+    ".git/ORIG_HEAD",
+    ".git/COMMIT_EDITMSG",
+    ".git/lfs",
+})
+_IGNORED_SOURCE_NAMES = frozenset({".DS_Store"})
+
+
+def _fingerprint(root: Path, sessions_root: Path) -> MerkleTree:
+    excluded = {
+        path.as_posix() for path in _excluded_relative_paths(root, sessions_root)
+    }
+    return MerkleTree.build(
+        root,
+        excluded_directories=_SOURCE_WATCH_EXCLUDED_DIRECTORIES,
+        exclude_relative=frozenset(excluded) | _SOURCE_WATCH_EXCLUDED_RELATIVE,
+        exclude_secrets=False,
+    )
+
+
+def _meaningful(paths: tuple[str, ...]) -> list[str]:
+    return [path for path in paths if Path(path).name not in _IGNORED_SOURCE_NAMES]
 
 
 class ControlPlane:
@@ -333,6 +379,7 @@ class ControlPlane:
                 },
             )
             evidence.write_json("decision.json", decision)
+            baseline = self._record_baseline(repository, evidence, self._sessions_root)
             if request.router_decision is not None:
                 evidence.write_json("router.json", dict(request.router_decision))
                 recommended_profile_id = request.router_decision.get("recommended_profile_id")
@@ -348,6 +395,7 @@ class ControlPlane:
                 profile,
                 prompt=request.prompt,
                 workspace=session.workspace,
+                stream=request.stream,
             )
             process = self._supervisor.start(argv, cwd=session.workspace, env=None)
         except Exception:
@@ -387,6 +435,7 @@ class ControlPlane:
             sessions_root=self._sessions_root,
             timeout_seconds=request.timeout_seconds,
             completed=threading.Event(),
+            baseline=baseline,
         )
         with self._runtime_lock:
             self._runtime_sessions[session.id] = runtime
@@ -540,6 +589,79 @@ class ControlPlane:
             output_truncated=output_truncated,
         )
 
+    @staticmethod
+    def _record_baseline(
+        repository: Path,
+        evidence: EvidenceWriter,
+        sessions_root: Path,
+    ) -> MerkleTree | None:
+        """Bind the session to its git context and fingerprint the source.
+
+        Best effort: evidence must never fail a launch.
+        """
+        try:
+            context = inspect_git(repository)
+            if context is not None:
+                evidence.write_json("git_context.json", context.document())
+        except Exception as error:
+            evidence.record_event(
+                "evidence_degraded", {"stage": "git_context", "error": type(error).__name__}
+            )
+        try:
+            return _fingerprint(repository, sessions_root)
+        except Exception as error:
+            evidence.record_event(
+                "evidence_degraded", {"stage": "fingerprint", "error": type(error).__name__}
+            )
+            return None
+
+    @staticmethod
+    def _record_tree_changes(
+        runtime: "_RuntimeSession",
+        evidence: EvidenceWriter,
+    ) -> list[str] | None:
+        """Write what the agent changed in its copy and what changed in the original.
+
+        Returns the meaningful original-repository changes, or ``None`` when the
+        comparison could not be made (the caller then falls back to the hash).
+        """
+        baseline = runtime.baseline
+        if baseline is None:
+            return None
+        try:
+            workspace_after = _fingerprint(runtime.session.workspace, runtime.sessions_root)
+            source_after = _fingerprint(runtime.session.repository, runtime.sessions_root)
+        except Exception as error:
+            evidence.record_event(
+                "evidence_degraded", {"stage": "fingerprint", "error": type(error).__name__}
+            )
+            return None
+        # Secret-named files are never copied into the workspace, so their
+        # absence there is not an agent change.
+        agent = {
+            kind: [path for path in paths if not is_secret_file_name(Path(path).name)]
+            for kind, paths in baseline.diff(workspace_after).document().items()
+        }
+        agent.update(root_before=baseline.root_hash, root_after=workspace_after.root_hash)
+        evidence.write_json("changes.json", agent)
+
+        original = baseline.diff(source_after)
+        changed = sorted(
+            set(_meaningful(original.added))
+            | set(_meaningful(original.removed))
+            | set(_meaningful(original.modified))
+        )
+        evidence.write_json(
+            "source_changes.json",
+            {**original.document(), "meaningful": changed},
+        )
+        if changed:
+            evidence.record_event(
+                "original_repository_changed",
+                {"paths": changed[:20], "count": len(changed)},
+            )
+        return changed
+
     def _finish_failed_launch(self, session: ManagedSession) -> None:
         self._store.finish_managed_session(
             session.id,
@@ -555,16 +677,20 @@ class ControlPlane:
             result = runtime.process.wait(timeout_seconds=runtime.timeout_seconds)
             evidence.write_text_file("stdout.txt", result.stdout)
             evidence.write_text_file("stderr.txt", result.stderr)
-            try:
-                original_unchanged = (
-                    hash_tree(
-                        runtime.session.repository,
-                        sessions_root=runtime.sessions_root,
+            source_changes = self._record_tree_changes(runtime, evidence)
+            if source_changes is not None:
+                original_unchanged = not source_changes
+            else:
+                try:
+                    original_unchanged = (
+                        hash_tree(
+                            runtime.session.repository,
+                            sessions_root=runtime.sessions_root,
+                        )
+                        == runtime.source_hash
                     )
-                    == runtime.source_hash
-                )
-            except OSError:
-                original_unchanged = False
+                except OSError:
+                    original_unchanged = False
             if result.status == "completed" and original_unchanged:
                 state = ManagedSessionState.COMPLETED
             evidence.record_event(

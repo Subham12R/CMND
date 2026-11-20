@@ -252,9 +252,9 @@ class DecideCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         doc = json.loads(out)
         self.assertEqual(doc["selected_tier"], "tier2")
-        self.assertEqual(doc["selected_backend"], "firecracker")
+        self.assertEqual(doc["selected_backend"], "docker")
         self.assertEqual(doc["execution_mode"], "isolated")
-        self.assertEqual(doc["isolation_mode"], "firecracker")
+        self.assertEqual(doc["isolation_mode"], "docker")
 
 
 class WasmProbeTests(unittest.TestCase):
@@ -496,6 +496,32 @@ class ExecCommandTests(unittest.TestCase):
         self.assertEqual(code, 3)
         doc = json.loads(out)
         self.assertEqual(doc["error"]["code"], "invalid_task")
+
+
+class SandboxDoctorCliTests(unittest.TestCase):
+    def test_missing_sbx_is_truthful_exit_two(self):
+        from odessus.docker_sandbox_executor import SandboxReport
+
+        with mock.patch(
+            "odessus.cli.sbx_doctor",
+            return_value=SandboxReport(False, ("sbx is not installed",)),
+        ):
+            code, out = run_cli(["sandbox", "doctor", "--json"])
+
+        self.assertEqual(code, 2)
+        doc = json.loads(out)
+        self.assertFalse(doc["available"])
+        self.assertEqual(doc["isolation"], "docker_sandbox")
+        self.assertIn("not installed", doc["issues"][0])
+
+    def test_ready_sbx_exits_zero(self):
+        from odessus.docker_sandbox_executor import SandboxReport
+
+        with mock.patch("odessus.cli.sbx_doctor", return_value=SandboxReport(True)):
+            code, out = run_cli(["sandbox", "doctor", "--json"])
+
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["available"])
 
 
 if __name__ == "__main__":

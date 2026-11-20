@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import shutil
@@ -40,14 +41,48 @@ def _excluded_relative_paths(
     return frozenset(exclusions)
 
 
+# Files an agent's working copy must never receive. Mirrors the Merkle
+# index's secret patterns; matched on file names (not directories) at any depth.
+SECRET_FILE_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.keystore",
+    "id_rsa*",
+    "id_ed25519*",
+    "id_ecdsa*",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+    "secrets.env",
+)
+
+
+# Committed templates that only look secret by name.
+_SECRET_NAME_EXCEPTIONS = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+
+
+def is_secret_file_name(name: str) -> bool:
+    if name in _SECRET_NAME_EXCEPTIONS:
+        return False
+    return any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_FILE_PATTERNS)
+
+
 def _copy_ignore(root: Path, exclusions: frozenset[Path]):
     def ignore(current: str, names: list[str]) -> list[str]:
-        current_relative = Path(current).relative_to(root)
-        return [
-            name
-            for name in names
-            if current_relative / name in exclusions
-        ]
+        current_path = Path(current)
+        current_relative = current_path.relative_to(root)
+        ignored = []
+        for name in names:
+            if current_relative / name in exclusions:
+                ignored.append(name)
+            elif is_secret_file_name(name) and not (current_path / name).is_dir():
+                ignored.append(name)
+        return ignored
 
     return ignore
 

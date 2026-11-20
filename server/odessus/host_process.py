@@ -320,6 +320,31 @@ class RunningHostProcess:
         return True
 
 
+# Identity, locale and terminal basics an agent CLI needs to run and to find
+# its own login (e.g. claude reads the keychain by USER). No credentials.
+TRUSTED_HOST_ENV_ALLOWLIST = frozenset({
+    "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR",
+    "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TERM", "COLORTERM",
+    "TZ", "__CF_USER_TEXT_ENCODING",
+})
+TRUSTED_HOST_ENV_EXTRA = "ODESSUS_TRUSTED_HOST_ENV_ALLOW"
+
+
+def trusted_host_environment(source: Mapping[str, str]) -> dict[str, str]:
+    """Return the allowlisted subset of ``source`` for a trusted-host child.
+
+    Operators can add names (not values) via a comma-separated
+    ``ODESSUS_TRUSTED_HOST_ENV_ALLOW``; the variable itself is not passed on.
+    """
+    extra = {
+        name.strip()
+        for name in source.get(TRUSTED_HOST_ENV_EXTRA, "").split(",")
+        if name.strip()
+    }
+    allowed = TRUSTED_HOST_ENV_ALLOWLIST | extra
+    return {name: value for name, value in source.items() if name in allowed}
+
+
 class HostProcessSupervisor:
     """Runs argv-only host children in owned process groups with hard bounds."""
 
@@ -344,7 +369,9 @@ class HostProcessSupervisor:
         env: Mapping[str, str] | None = None,
     ) -> RunningHostProcess:
         self._validate_start(argv, cwd)
-        child_env = os.environ.copy()
+        # Never hand the operator's whole environment (API keys, tokens,
+        # cloud credentials) to a trusted-host agent: allowlist only.
+        child_env = trusted_host_environment(os.environ)
         if env is not None:
             child_env.update(env)
 

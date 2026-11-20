@@ -1,0 +1,1418 @@
+import AppKit
+import OdessusKit
+import SwiftUI
+
+// MARK: - Shell
+
+/// Three panes: workspaces sidebar · tabbed session transcript · changes inspector.
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: 0) {
+            if model.showsSidebar {
+                HStack(spacing: 0) {
+                    Sidebar()
+                        .frame(width: 260)
+                    VLine()
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+            VStack(spacing: 0) {
+                TabStrip()
+                if case .failed(let message) = model.connection {
+                    ConnectionBanner(message: message)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                Group {
+                    switch model.selection {
+                    case .newSession: NewSessionView()
+                    case .overview: OverviewView()
+                    case .approvals: ApprovalsView()
+                    case .session(let id): SessionView(sessionId: id)
+                    }
+                }
+                .id(model.selection)
+                .transition(.opacity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.background)
+
+            if case .session(let id) = model.selection, model.showsInspector {
+                HStack(spacing: 0) {
+                    VLine()
+                    Inspector(sessionId: id)
+                        .frame(width: 340)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(Motion.snappy, value: model.showsSidebar)
+        .animation(Motion.snappy, value: model.showsInspector)
+        .animation(Motion.fade, value: model.selection)
+        .animation(Motion.snappy, value: model.connection)
+        .font(Theme.body)
+        .foregroundStyle(Theme.foreground)
+        .ignoresSafeArea(.container, edges: .top)
+        .background(WindowChrome())
+        .overlay { ToastStack() }
+        .sheet(item: $model.sheet) { SheetHost(sheet: $0) }
+    }
+}
+
+struct VLine: View {
+    var body: some View { Rectangle().fill(Theme.border).frame(width: 1) }
+}
+
+struct HLine: View {
+    var body: some View { Rectangle().fill(Theme.border).frame(height: 1) }
+}
+
+struct ConnectionBanner: View {
+    @Environment(AppModel.self) private var model
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            StatusDot(color: .orange)
+            Text(message).font(Theme.small).textSelection(.enabled).lineLimit(3)
+            Spacer()
+            Button("Retry") { Task { await model.connect() } }
+                .buttonStyle(.plain)
+                .font(Theme.small.weight(.medium))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border))
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.06))
+        .overlay(alignment: .bottom) { HLine() }
+    }
+}
+
+struct EmptyState: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 20, weight: .light)).foregroundStyle(Theme.subtle)
+            Text(title).font(Theme.body.weight(.medium)).foregroundStyle(Theme.muted)
+            if let detail {
+                Text(detail).font(Theme.small).foregroundStyle(Theme.subtle)
+                    .multilineTextAlignment(.center).frame(maxWidth: 340)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+}
+
+extension View {
+    func card(radius: CGFloat = 10) -> some View {
+        background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.border))
+    }
+}
+
+// MARK: - Tab strip
+
+struct TabStrip: View {
+    @Environment(AppModel.self) private var model
+    @Namespace private var underline
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if !model.showsSidebar {
+                Color.clear.frame(width: 70) // traffic lights
+                IconButton(symbol: "sidebar.left", help: "Show sidebar (⌃⌘S)") { model.showsSidebar = true }
+                IconButton(symbol: "square.and.pencil", help: "New session (⌘N)") {
+                    model.startNewSession()
+                }
+            }
+            switch model.selection {
+            case .newSession: PageTitle(symbol: "square.and.pencil", title: "New session")
+            case .overview: PageTitle(symbol: "gauge.with.dots.needle.33percent", title: "Overview")
+            case .approvals: PageTitle(symbol: "checkmark.shield", title: "Approvals")
+            case .session: EmptyView()
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(model.openTabs, id: \.self) { id in
+                        SessionTab(id: id, underline: underline)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+            .animation(Motion.snappy, value: model.openTabs)
+            Spacer(minLength: 8)
+            if case .session(let id) = model.selection, let session = model.session(id), session.isActive {
+                Button {
+                    model.sheet = .cancelSession(id)
+                } label: {
+                    Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.secondaryAction)
+                .disabled(model.inFlight.contains("cancel-\(id)"))
+                .help("Cancel this session")
+                .transition(.opacity)
+            }
+            IconButton(symbol: "arrow.clockwise", help: "Refresh (⌘R)") {
+                Task { await model.refresh() }
+            }
+            .disabled(model.connection != .connected)
+            if case .session = model.selection {
+                IconButton(symbol: "sidebar.right", help: model.showsInspector ? "Hide changes (⌥⌘I)" : "Show changes (⌥⌘I)") {
+                    model.showsInspector.toggle()
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) { HLine() }
+    }
+}
+
+struct PageTitle: View {
+    let symbol: String
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Theme.muted)
+            Text(title).font(Theme.body.weight(.medium))
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+struct SessionTab: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+    let underline: Namespace.ID
+    @State private var hovering = false
+
+    var body: some View {
+        let isSelected = model.selection == .session(id)
+        let session = model.session(id)
+        HStack(spacing: 6) {
+            if let session {
+                StatusDot(color: StateStyle(session.state).color, pulsing: session.state == "running")
+            }
+            Text(session.map { title(for: $0) } ?? String(id.prefix(8)))
+                .font(Theme.body.weight(isSelected ? .medium : .regular))
+                .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
+                .lineLimit(1)
+            Button { withAnimation(Motion.snappy) { model.closeTab(id) } } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.subtle)
+                    .frame(width: 14, height: 14)
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering || isSelected ? 1 : 0)
+        }
+        .padding(.leading, 10).padding(.trailing, 6)
+        .frame(height: 44)
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(Motion.snappy) { model.selection = .session(id) } }
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .overlay(alignment: .bottom) {
+            if isSelected {
+                Rectangle().fill(Theme.foreground).frame(height: 1.5)
+                    .matchedGeometryEffect(id: "underline", in: underline)
+            }
+        }
+        .frame(maxWidth: 200)
+    }
+
+    private func title(for session: ManagedSession) -> String {
+        "\(Project(repository: session.repository, sessions: []).name) · \(session.shortId)"
+    }
+}
+
+// MARK: - Sidebar
+
+struct Sidebar: View {
+    @Environment(AppModel.self) private var model
+    @State private var collapsed: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                Spacer()
+                IconButton(symbol: "sidebar.left", help: "Hide sidebar (⌃⌘S)") { model.showsSidebar = false }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 8) {
+                    Image(systemName: "shield.lefthalf.filled").font(.system(size: 12))
+                    Text("Odessus").font(Theme.body.weight(.semibold))
+                }
+                .padding(.horizontal, 10).frame(height: 30)
+                NewSessionRow()
+                NavRow(symbol: "gauge.with.dots.needle.33percent", title: "Overview", selection: .overview)
+                NavRow(symbol: "checkmark.shield", title: "Approvals", selection: .approvals,
+                       count: model.overview?.pendingApprovals ?? 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 10)
+            HLine()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    SectionLabel("Workspaces").padding(.top, 12)
+                    if model.projects.isEmpty {
+                        Text(sessionsPlaceholder)
+                            .font(Theme.small).foregroundStyle(Theme.subtle)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    ForEach(model.projects) { project in
+                        ProjectRow(project: project, isCollapsed: collapsed.contains(project.id)) {
+                            withAnimation(Motion.snappy) {
+                                if collapsed.contains(project.id) { collapsed.remove(project.id) } else { collapsed.insert(project.id) }
+                            }
+                        } newSession: {
+                            model.startNewSession(repository: project.repository)
+                        }
+                        if !collapsed.contains(project.id) {
+                            ForEach(project.sessions) { session in
+                                SessionRow(session: session)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+                    }
+                }
+                .animation(Motion.snappy, value: model.sessions?.sessions?.map(\.id))
+                .animation(Motion.snappy, value: model.sessions?.sessions?.map(\.state))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+            }
+            .scrollIndicators(.never)
+
+            BackendFooter()
+        }
+        .background(Theme.sidebar)
+    }
+
+    private var sessionsPlaceholder: String {
+        if let document = model.sessions, document.status != "ready" { return "Unavailable" }
+        return model.sessions == nil ? "Loading…" : "No sessions yet"
+    }
+}
+
+struct SectionLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(Theme.small)
+            .foregroundStyle(Theme.subtle)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+    }
+}
+
+struct NavRow: View {
+    @Environment(AppModel.self) private var model
+    let symbol: String
+    let title: String
+    let selection: Selection
+    var count = 0
+
+    var body: some View {
+        let isSelected = model.selection == selection
+        Button { withAnimation(Motion.snappy) { model.selection = selection } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 12)).frame(width: 16)
+                    .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
+                Text(title)
+                Spacer()
+                if count > 0 {
+                    Text("\(count)").font(Theme.caption.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+        }
+        .buttonStyle(RowButtonStyle(isSelected: isSelected))
+    }
+}
+
+struct ProjectRow: View {
+    let project: Project
+    let isCollapsed: Bool
+    let toggle: () -> Void
+    let newSession: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .foregroundStyle(Theme.subtle)
+                    .frame(width: 10)
+                Text(project.name).font(Theme.body.weight(.semibold)).lineLimit(1)
+                Spacer()
+                if hovering {
+                    Button(action: newSession) {
+                        Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted)
+                            .frame(width: 18, height: 18)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.selected))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New session in \(project.name)")
+                    .transition(.opacity)
+                } else {
+                    Text("\(project.sessions.count)").font(Theme.caption).foregroundStyle(Theme.subtle).monospacedDigit()
+                        .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+        }
+        .buttonStyle(RowButtonStyle())
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .help(project.repository)
+    }
+}
+
+struct NewSessionRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let isSelected = model.selection == .newSession
+        Button { model.startNewSession() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 16)
+                    .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
+                Text("New session")
+                Spacer()
+                Text("⌘N").font(Theme.caption).foregroundStyle(Theme.subtle)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+        }
+        .buttonStyle(RowButtonStyle(isSelected: isSelected))
+    }
+}
+
+struct SessionRow: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+
+    var body: some View {
+        let isSelected = model.selection == .session(session.id)
+        let style = StateStyle(session.state)
+        Button { withAnimation(Motion.snappy) { model.selection = .session(session.id) } } label: {
+            HStack(spacing: 8) {
+                Text("Session \(session.shortId)").lineLimit(1)
+                    .foregroundStyle(isSelected || session.isActive ? Theme.foreground : Theme.muted)
+                Spacer(minLength: 4)
+                Text(style.title).font(Theme.caption).foregroundStyle(style.color.opacity(0.9))
+                    .lineLimit(1).fixedSize()
+            }
+            .padding(.leading, 24).padding(.trailing, 10)
+            .frame(height: 30)
+            .overlay(alignment: .leading) {
+                // Conductor-style status rail.
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(style.color)
+                    .frame(width: 2, height: 16)
+                    .padding(.leading, 12)
+                    .opacity(session.isActive || isSelected ? 1 : 0.5)
+            }
+        }
+        .buttonStyle(RowButtonStyle(isSelected: isSelected))
+    }
+}
+
+struct BackendFooter: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            StatusDot(color: color)
+            Text(text).font(Theme.caption).foregroundStyle(Theme.muted).lineLimit(1)
+            Spacer()
+            if model.trustedHostAcknowledged {
+                Image(systemName: "lock.open.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                    .help("Trusted-host launches allowed until Odessus quits")
+            }
+            IconButton(symbol: "gearshape", help: "Settings (⌘,)") { SettingsOpener.open() }
+        }
+        .padding(.leading, 16).padding(.trailing, 8)
+        .frame(height: 40)
+        .overlay(alignment: .top) { HLine() }
+    }
+
+    private var color: Color {
+        switch model.connection {
+        case .connecting: Theme.subtle
+        case .failed: .red
+        case .connected: model.overview?.hostBackend?.ready == true ? .green : .orange
+        }
+    }
+
+    private var text: String {
+        switch model.connection {
+        case .connecting: return "Connecting…"
+        case .failed: return "Disconnected"
+        case .connected:
+            guard let backend = model.overview?.hostBackend, let mode = backend.mode else {
+                return model.overview?.isReady == false ? "Control store unavailable" : "Connected"
+            }
+            return IsolationLabel.describe(mode).title + (backend.ready == true ? "" : " · not ready")
+        }
+    }
+}
+
+// MARK: - Home
+
+struct OverviewView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let overview = model.overview {
+            if overview.isReady {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        StartCard()
+                        HStack(spacing: 0) {
+                            Metric(title: "Active sessions", value: "\(overview.activeSessions ?? 0)", suffix: "of \(overview.maxSessions ?? 0)")
+                            VLine()
+                            Metric(title: "Pending approvals", value: "\(overview.pendingApprovals ?? 0)",
+                                   tint: (overview.pendingApprovals ?? 0) > 0 ? .orange : nil)
+                            VLine()
+                            Metric(title: "Extensions", value: "\(overview.extensions ?? 0)")
+                        }
+                        .card()
+                        if let backend = overview.hostBackend { BackendPanel(backend: backend) }
+                        if let updated = model.lastUpdated {
+                            Text("Updated \(updated.formatted(date: .omitted, time: .standard))")
+                                .font(Theme.caption).foregroundStyle(Theme.subtle)
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                EmptyState(symbol: "externaldrive.badge.xmark", title: "Control plane unavailable",
+                           detail: overview.reason ?? "The control store is unavailable.")
+            }
+        } else if model.connection == .connecting {
+            EmptyState(symbol: "circle.dotted", title: "Connecting to the control plane…")
+        } else {
+            EmptyState(symbol: "bolt.horizontal.circle", title: "Not connected")
+        }
+    }
+}
+
+struct Metric: View {
+    let title: String
+    let value: String
+    var suffix: String?
+    var tint: Color?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(Theme.small).foregroundStyle(Theme.muted)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(value).font(.system(size: 22, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(tint ?? Theme.foreground)
+                if let suffix { Text(suffix).font(Theme.small).foregroundStyle(Theme.subtle) }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct BackendPanel: View {
+    let backend: HostBackend
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Local isolation backend").font(Theme.body.weight(.medium))
+                Spacer()
+                StatusDot(color: backend.ready == true ? .green : .orange)
+                Text(backend.ready == true ? "Ready" : "Not ready").font(Theme.small).foregroundStyle(Theme.muted)
+            }
+            .padding(14)
+            HLine()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    if let mode = backend.mode {
+                        // A configured-but-unready backend isolates nothing yet: no green lock.
+                        if backend.ready == true {
+                            IsolationBadge(mode: mode)
+                        } else {
+                            Text(IsolationLabel.describe(mode).title + " · unavailable")
+                                .font(Theme.small).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    Text([backend.hostSystem, backend.architecture].compactMap { $0 }.joined(separator: " · "))
+                        .font(Theme.small).foregroundStyle(Theme.subtle)
+                }
+                ForEach(backend.issues, id: \.self) { issue in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("–").foregroundStyle(Theme.subtle)
+                        Text(issue).font(Theme.small).foregroundStyle(Theme.muted).textSelection(.enabled)
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .card()
+    }
+}
+
+// MARK: - Approvals
+
+struct ApprovalsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let document = model.approvals, document.status != "ready" {
+            EmptyState(symbol: "externaldrive.badge.xmark", title: "Approvals unavailable",
+                       detail: document.reason ?? "Approvals are unavailable.")
+        } else if let approvals = model.approvals?.approvals, !approvals.isEmpty {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ForEach(approvals) { ApprovalCard(approval: $0) }
+                    Text("Each decision is one-use, scoped to its session, and recorded with your reason.")
+                        .font(Theme.caption).foregroundStyle(Theme.subtle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(24)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            EmptyState(symbol: "checkmark.shield", title: "No pending approvals")
+        }
+    }
+}
+
+struct ApprovalCard: View {
+    @Environment(AppModel.self) private var model
+    let approval: Approval
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                StatusDot(color: .orange)
+                Text(approval.requestingAgent).font(Theme.body.weight(.medium))
+                Text(approval.capability).font(Theme.monoSmall)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 4))
+                Spacer()
+                Text("expires \(approval.expiresAt)").font(Theme.caption).foregroundStyle(Theme.subtle)
+            }
+            Text(approval.justification).textSelection(.enabled)
+            if !approval.scope.isEmpty {
+                Text(scopeText).font(Theme.monoSmall).foregroundStyle(Theme.muted)
+                    .textSelection(.enabled).lineLimit(4)
+            }
+            HStack(spacing: 8) {
+                Button { model.selection = .session(approval.sessionId) } label: {
+                    Text("Session \(String(approval.sessionId.prefix(8))) →").font(Theme.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if model.inFlight.contains("approval-\(approval.id)") {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Deny") { model.sheet = .decideApproval(approval, .deny) }
+                        .buttonStyle(.secondaryAction)
+                    Button("Approve…") { model.sheet = .decideApproval(approval, .approve) }
+                        .buttonStyle(.primaryAction)
+                }
+            }
+        }
+        .padding(14)
+        .card()
+    }
+
+    private var scopeText: String {
+        approval.scope.keys.sorted().map { key in "\(key): \(render(approval.scope[key]!))" }.joined(separator: "\n")
+    }
+
+    private func render(_ value: JSONValue) -> String {
+        switch value {
+        case .null: "null"
+        case .bool(let b): b ? "true" : "false"
+        case .number(let n): n.rounded() == n ? String(Int(n)) : String(n)
+        case .string(let s): s
+        case .array(let items): items.map(render).joined(separator: ", ")
+        case .object(let object): "{" + object.keys.sorted().map { "\($0): \(render(object[$0]!))" }.joined(separator: ", ") + "}"
+        }
+    }
+}
+
+// MARK: - Session (centre)
+
+struct SessionView: View {
+    @Environment(AppModel.self) private var model
+    let sessionId: String
+
+    var body: some View {
+        if let session = model.session(sessionId) {
+            VStack(spacing: 0) {
+                Transcript(session: session, output: model.outputs[session.id], evidence: model.evidence[session.id])
+                Composer(session: session)
+            }
+        } else {
+            EmptyState(symbol: "questionmark.circle", title: "Session not found",
+                       detail: "It may have been removed, or the session list has not loaded yet.")
+        }
+    }
+}
+
+struct Transcript: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    let output: SessionOutput?
+    let evidence: SessionEvidence?
+    @State private var showsRaw = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    TaskList(label: "Session \(session.shortId)", steps: SessionSteps.derive(
+                        state: session.state,
+                        outputComplete: output?.complete ?? false,
+                        hasOutput: !(output?.isEmpty ?? true),
+                        changedFiles: evidence?.changes?.count,
+                        gitBranch: evidence?.gitContext?.headBranch,
+                        originalChanges: evidence?.sourceChanges?.count
+                    ))
+                    if let changed = evidence?.sourceChanges, !changed.isEmpty {
+                        OriginalChangedNotice(paths: changed)
+                    }
+                    if let prompt = model.launchedPrompts[session.id] {
+                        PromptBubble(text: prompt)
+                    }
+                    HStack {
+                        MetaLine(symbol: "play.circle",
+                                 text: "\(model.profile(session.profileId).map { model.label(for: $0) } ?? "Agent") · \(IsolationLabel.describe(session.isolationMode).title)")
+                        Spacer()
+                        if let output, !output.isEmpty {
+                            Button(showsRaw ? "Readable" : "Raw output") {
+                                withAnimation(Motion.fade) { showsRaw.toggle() }
+                            }
+                            .buttonStyle(.plain).font(Theme.caption).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    if output?.droppedLocally == true || output?.truncated == true {
+                        MetaLine(symbol: "scissors", text: output?.truncated == true
+                                 ? "Output was truncated by the control plane."
+                                 : "Earlier output was dropped to keep the view bounded.")
+                    }
+                    if let output, !output.isEmpty {
+                        if showsRaw {
+                            ForEach(output.chunks) { OutputBlock(chunk: $0) }
+                        } else {
+                            ForEach(Array(output.stream.events.enumerated()), id: \.offset) { index, event in
+                                StreamEventView(event: event, live: session.isActive && index == output.stream.events.count - 1)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
+                            if output.stream.unrecognized > 0 {
+                                MetaLine(symbol: "ellipsis.curlybraces", text: "\(output.stream.unrecognized) agent events not shown · Raw output has everything")
+                            }
+                            let stderr = output.stderrText
+                            if !stderr.isEmpty {
+                                DiagnosticsBlock(text: stderr)
+                            }
+                        }
+                    } else if output?.reason == nil {
+                        if session.isActive {
+                            WorkingIndicator()
+                        } else {
+                            MetaLine(symbol: "ellipsis", text: "No output captured.")
+                        }
+                    }
+                    if let reason = output?.reason {
+                        MetaLine(symbol: "exclamationmark.circle", text: reason, color: .orange)
+                    }
+                    if session.isActive, let output, !output.isEmpty {
+                        WorkingIndicator()
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .animation(Motion.snappy, value: output?.stream.events.count)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 820, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: output?.chunks.last?.text.count) {
+                withAnimation(Motion.snappy) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+    }
+}
+
+struct PromptBubble: View {
+    let text: String
+    var body: some View {
+        HStack {
+            Spacer(minLength: 80)
+            Text(text)
+                .font(.system(size: 14))
+                .textSelection(.enabled)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}
+
+/// Shown while the agent is running: a quiet, breathing three-dot line.
+struct WorkingIndicator: View {
+    @State private var phase = 0.0
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3) { index in
+                Circle().fill(Theme.muted).frame(width: 5, height: 5)
+                    .opacity(0.25 + 0.75 * max(0, sin(phase + Double(index) * 0.8)))
+            }
+            Text("Working").font(Theme.small).foregroundStyle(Theme.muted).padding(.leading, 4)
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { phase = .pi * 2 }
+        }
+    }
+}
+
+struct StreamEventView: View {
+    let event: StreamEvent
+    var live = false
+
+    var body: some View {
+        switch event {
+        case .text(let text):
+            MarkdownText(text: text, live: live)
+        case .thinking(let text):
+            Disclosure(title: "Thinking", symbol: "brain", text: text, tint: Theme.muted)
+        case .tool(let name, let detail):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: icon(for: name)).font(.system(size: 11)).foregroundStyle(Theme.muted).frame(width: 14)
+                Text(name).font(Theme.small.weight(.semibold))
+                Text(detail).font(Theme.monoSmall).foregroundStyle(Theme.muted).lineLimit(2).textSelection(.enabled)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        case .toolResult(let text, let isError):
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Disclosure(title: isError ? "Tool error" : "Result", symbol: isError ? "xmark.octagon" : "arrow.turn.down.right",
+                           text: text, tint: isError ? .red : Theme.subtle, mono: true)
+                    .padding(.leading, 22)
+            }
+        case .status(let text):
+            MetaLine(symbol: "circle.dashed", text: text)
+        case .error(let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.system(size: 11))
+                Text(text).font(Theme.small).textSelection(.enabled)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        case .raw(let text):
+            Text(text.trimmingCharacters(in: .newlines))
+                .font(Theme.mono).lineSpacing(3).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func icon(for tool: String) -> String {
+        let name = tool.lowercased()
+        if name.contains("bash") || name.contains("shell") || name.contains("command") { return "terminal" }
+        if name.contains("edit") || name.contains("write") || name.contains("patch") { return "pencil" }
+        if name.contains("read") || name.contains("view") { return "doc.text" }
+        if name.contains("search") || name.contains("grep") || name.contains("glob") || name.contains("find") { return "magnifyingglass" }
+        if name.contains("web") || name.contains("fetch") { return "globe" }
+        return "wrench.and.screwdriver"
+    }
+}
+
+/// Agent prose, rendered as inline Markdown with a caret while it streams.
+struct MarkdownText: View {
+    let text: String
+    var live = false
+
+    var body: some View {
+        if live {
+            TimelineView(.periodic(from: .now, by: 0.55)) { context in
+                let on = Int(context.date.timeIntervalSinceReferenceDate / 0.55) % 2 == 0
+                rendered(caret: on ? " ▍" : "  ")
+            }
+        } else {
+            rendered(caret: "")
+        }
+    }
+
+    private func rendered(caret: String) -> some View {
+        let attributed = (try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(text)
+        return (Text(attributed) + Text(caret).foregroundColor(Theme.muted))
+            .font(.system(size: 14))
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct Disclosure: View {
+    let title: String
+    let symbol: String
+    let text: String
+    var tint: Color = Theme.muted
+    var mono = false
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(Motion.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Image(systemName: symbol).font(.system(size: 10))
+                    Text(title).font(Theme.caption.weight(.medium))
+                    if !expanded {
+                        Text(text.split(separator: "\n").first.map(String.init) ?? "")
+                            .font(Theme.caption).lineLimit(1)
+                            .foregroundStyle(Theme.subtle)
+                    }
+                }
+                .foregroundStyle(tint)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                Text(text.trimmingCharacters(in: .newlines))
+                    .font(mono ? Theme.monoSmall : Theme.small)
+                    .foregroundStyle(Theme.muted)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
+/// Agent stderr: diagnostics, warnings, permission notices. Shown, not hidden.
+struct DiagnosticsBlock: View {
+    let text: String
+    var body: some View {
+        Disclosure(title: "Agent diagnostics (stderr)", symbol: "text.alignleft",
+                   text: text, tint: .orange, mono: true)
+    }
+}
+
+struct MetaLine: View {
+    let symbol: String
+    let text: String
+    var color: Color = Theme.subtle
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 10))
+            Text(text).font(Theme.small).textSelection(.enabled)
+        }
+        .foregroundStyle(color)
+    }
+}
+
+struct OutputBlock: View {
+    let chunk: SessionOutput.Chunk
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if chunk.stream == .stderr {
+                Text("stderr").font(Theme.caption).foregroundStyle(.red.opacity(0.8))
+            }
+            Text(chunk.text.trimmingCharacters(in: .newlines))
+                .font(Theme.mono)
+                .lineSpacing(3)
+                .foregroundStyle(chunk.stream == .stderr ? Theme.muted : Theme.foreground)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(chunk.stream == .stderr ? 10 : 0)
+        .background {
+            if chunk.stream == .stderr {
+                RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.05))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.12)))
+            }
+        }
+    }
+}
+
+/// Native port of the prompt-composer design: a soft card with a prompt area
+/// and a row of pill controls. Only controls backed by something real are
+/// shown; the control plane cannot message a running session yet, so the
+/// prompt area and send button stay disabled instead of pretending.
+struct Composer: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    @State private var profileId: String?
+    @State private var prompt = ""
+    @State private var repository: String?
+
+    var body: some View {
+        HarnessComposer(
+            repository: $repository,
+            profileId: $profileId,
+            prompt: $prompt,
+            placeholder: "Run another task in \(Project(repository: session.repository, sessions: []).name)…",
+            showsProject: false,
+            evidenceDirectory: session.evidenceDirectory,
+            onSubmit: send
+        )
+        .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 4)
+        .frame(maxWidth: 820 + 40)
+        .frame(maxWidth: .infinity)
+        .onAppear {
+            repository = session.repository
+            // Same harness by default; switch it from the agent pill.
+            profileId = model.profile(session.profileId)?.isConnected == true
+                ? session.profileId : model.connectedProfiles.first?.id
+        }
+    }
+
+    private func send() async {
+        guard let profileId, let repository else { return }
+        let request = LaunchRequest(profileId: profileId, repository: repository,
+                                    prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+        if await model.launch(request) { prompt = "" }
+    }
+}
+
+struct AgentPill: View {
+    let name: String
+    let connected: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(connected ? Color.green : Theme.subtle).frame(width: 6, height: 6)
+            Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .modifier(PillBackground())
+    }
+}
+
+/// Capsule control with the design's hairline border and inset highlight.
+struct PillBackground: ViewModifier {
+    var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: 32)
+            .background(Capsule().fill(hovering ? Theme.pillHover : Theme.pill))
+            .overlay(Capsule().strokeBorder(Theme.pillBorder.opacity(hovering ? 1.6 : 1)))
+            .overlay(alignment: .top) {
+                Capsule().fill(Color.white.opacity(0.05)).frame(height: 1).padding(.horizontal, 12)
+            }
+    }
+}
+
+/// Icon pill that widens on hover to reveal its label ("+ Add files" in the source).
+struct ExpandingPill: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+                if hovering {
+                    Text(label).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+                        .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, hovering ? 12 : 9)
+            .frame(minWidth: 32)
+            .modifier(PillBackground(hovering: hovering))
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            withAnimation(reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.28)) { hovering = over }
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+/// Where the session runs, in the pill style. Never styled stronger than it is.
+struct IsolationPill: View {
+    let mode: String
+
+    var body: some View {
+        let description = IsolationLabel.describe(mode)
+        let tint: Color = switch description.strength {
+        case .none: .orange
+        case .bounded: .teal
+        case .container: .blue
+        case .microVM: .green
+        }
+        HStack(spacing: 7) {
+            Image(systemName: description.isStrong ? "lock.fill" : description.strength == .none ? "exclamationmark.triangle.fill" : "shippingbox")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(description.title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .modifier(PillBackground())
+    }
+}
+
+struct SendButton: View {
+    var ready = false
+    var busy = false
+    var action: () -> Void = {}
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundStyle(ready ? Theme.background : Theme.subtle)
+            .frame(width: 32, height: 32)
+            .background(Circle().fill(ready ? Theme.foreground.opacity(hovering ? 0.85 : 1) : Theme.pill))
+            .overlay(Circle().strokeBorder(ready ? .clear : Theme.pillBorder))
+            .scaleEffect(ready ? 1 : 0.94)
+        }
+        .buttonStyle(PressScale())
+        .disabled(!ready)
+        .onHover { hovering = $0 }
+        .animation(Motion.spring, value: ready)
+        .help("Start new session (⌘↩)")
+        .accessibilityLabel("Start new session")
+    }
+}
+
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(Motion.fade, value: configuration.isPressed)
+    }
+}
+
+// MARK: - Inspector (right)
+
+struct Inspector: View {
+    @Environment(AppModel.self) private var model
+    let sessionId: String
+    @State private var tab: Tab = .changes
+
+    enum Tab { case changes, details }
+
+    var body: some View {
+        let evidence = model.evidence[sessionId]
+        let session = model.session(sessionId)
+        VStack(spacing: 0) {
+            GitHeader(context: evidence?.gitContext, state: session?.state)
+            HStack(spacing: 4) {
+                InspectorTab(title: "Changes", count: evidence?.changes?.count, isOn: tab == .changes) { tab = .changes }
+                InspectorTab(title: "Details", isOn: tab == .details) { tab = .details }
+                Spacer()
+                if let integrity = evidence?.integrity { IntegritySeal(integrity: integrity) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            switch tab {
+            case .changes: ChangesList(evidence: evidence)
+            case .details:
+                if let session { DetailsList(session: session, context: evidence?.gitContext) }
+            }
+        }
+        .background(Theme.sidebar)
+    }
+}
+
+struct GitHeader: View {
+    let context: GitContextSummary?
+    let state: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Theme.muted)
+            if let context, let branch = context.headBranch ?? context.headCommit.map({ String($0.prefix(8)) }) {
+                Text(branch).font(Theme.monoSmall).lineLimit(1).truncationMode(.middle)
+                if let base = context.baseRef {
+                    Text("← \(base)").font(Theme.monoSmall).foregroundStyle(Theme.subtle).lineLimit(1)
+                }
+            } else {
+                Text("No git context").font(Theme.small).foregroundStyle(Theme.subtle)
+            }
+            Spacer(minLength: 6)
+            if let state {
+                let style = StateStyle(state)
+                Text(style.title).font(Theme.caption.weight(.medium)).foregroundStyle(style.color)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(style.color.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) { HLine() }
+    }
+}
+
+struct InspectorTab: View {
+    let title: String
+    var count: Int?
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                if let count { Text("\(count)").foregroundStyle(Theme.subtle).monospacedDigit() }
+            }
+            .font(Theme.small.weight(isOn ? .medium : .regular))
+            .foregroundStyle(isOn ? Theme.foreground : Theme.muted)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(isOn ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ChangesList: View {
+    let evidence: SessionEvidence?
+
+    var body: some View {
+        if let evidence, !evidence.isReady {
+            EmptyState(symbol: "doc.badge.ellipsis", title: "Changes unavailable", detail: evidence.reason)
+        } else if let changes = evidence?.changes {
+            if changes.count == 0 {
+                EmptyState(symbol: "checkmark.circle", title: "No files changed")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows(changes), id: \.path) { row in ChangeRow(path: row.path, kind: row.kind) }
+                        if changes.truncated == true {
+                            Text("List truncated by the control plane.")
+                                .font(Theme.caption).foregroundStyle(Theme.subtle).padding(10)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+            }
+        } else if evidence == nil {
+            EmptyState(symbol: "circle.dotted", title: "Loading…")
+        } else {
+            EmptyState(symbol: "doc.text.magnifyingglass", title: "No change record",
+                       detail: "This session did not record a changes.json fingerprint diff.")
+        }
+    }
+
+    private func rows(_ changes: ChangeSet) -> [(path: String, kind: ChangeRow.Kind)] {
+        (changes.modified.map { ($0, ChangeRow.Kind.modified) }
+            + changes.added.map { ($0, .added) }
+            + changes.removed.map { ($0, .removed) })
+            .sorted { $0.0 < $1.0 }
+            .map { (path: $0.0, kind: $0.1) }
+    }
+}
+
+struct ChangeRow: View {
+    enum Kind {
+        case added, modified, removed
+        var symbol: String { switch self { case .added: "plus.square" case .modified: "square.dashed" case .removed: "minus.square" } }
+        var color: Color { switch self { case .added: .green case .modified: .yellow case .removed: .red } }
+        var label: String { switch self { case .added: "Added" case .modified: "Modified" case .removed: "Removed" } }
+    }
+
+    let path: String
+    let kind: Kind
+    @State private var hovering = false
+
+    var body: some View {
+        let url = URL(fileURLWithPath: path)
+        let directory = (path as NSString).deletingLastPathComponent
+        HStack(spacing: 6) {
+            if !directory.isEmpty {
+                Text(directory + "/").foregroundStyle(Theme.subtle).lineLimit(1).truncationMode(.head)
+            }
+            Text(url.lastPathComponent).lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 4)
+            Image(systemName: kind.symbol).font(.system(size: 11)).foregroundStyle(kind.color)
+        }
+        .font(Theme.small)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Theme.hover : .clear))
+        .onHover { hovering = $0 }
+        .help("\(kind.label): \(path)")
+    }
+}
+
+struct DetailsList: View {
+    let session: ManagedSession
+    let context: GitContextSummary?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                row("Isolation") { IsolationBadge(mode: session.isolationMode) }
+                row("Repository") { value(session.repository) }
+                row("Workspace") { value(session.workspace) }
+                row("Evidence") { value(session.evidenceDirectory) }
+                if let pid = session.processId { row("Process") { value("\(pid)") } }
+                if let commit = context?.headCommit { row("Head") { value(String(commit.prefix(12))) } }
+                if let base = context?.mergeBase { row("Merge base") { value(String(base.prefix(12))) } }
+                if let dirty = context?.dirty { row("Worktree") { value(dirty ? "dirty at start" : "clean at start") } }
+                row("Session") { value(session.id) }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(Theme.caption).foregroundStyle(Theme.subtle)
+            content()
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { HLine() }
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text).font(Theme.monoSmall).foregroundStyle(Theme.muted)
+            .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+    }
+}
+
+/// Explains a tripwire failure instead of leaving a bare "Failed".
+struct OriginalChangedNotice: View {
+    let paths: [String]
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.system(size: 11))
+                Text("The original repository changed while this session ran, so it was marked failed.")
+                    .font(Theme.small)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("The agent works in a copy; changes to the original mean something outside that copy wrote to it, either the agent escaping or you editing the repo during the run.")
+                .font(Theme.caption).foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(expanded ? paths : Array(paths.prefix(4)), id: \.self) { path in
+                    Text(path).font(Theme.monoSmall).foregroundStyle(Theme.foreground).textSelection(.enabled)
+                }
+            }
+            if paths.count > 4 {
+                Button(expanded ? "Show less" : "Show all \(paths.count)") {
+                    withAnimation(Motion.snappy) { expanded.toggle() }
+                }
+                .buttonStyle(.plain).font(Theme.caption).foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.2)))
+    }
+}
+
+struct StartCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Start a session").font(.system(size: 15, weight: .semibold))
+                Text(subtitle).font(Theme.small).foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Button {
+                model.startNewSession()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                    Text("New session")
+                    Text("⌘N").foregroundStyle(Theme.background.opacity(0.55))
+                }
+            }
+            .buttonStyle(.primaryAction)
+        }
+        .padding(16)
+        .card()
+    }
+
+    private var subtitle: String {
+        let count = model.connectedProfiles.count
+        if model.profiles == nil { return "Discovering agents…" }
+        if count == 0 { return "No connected agents yet. Connect one in Settings." }
+        return "\(count) connected agent\(count == 1 ? "" : "s") · runs on this Mac without isolation"
+    }
+}
+
+/// Whether this session's evidence still matches its hash chain.
+struct IntegritySeal: View {
+    let integrity: EvidenceIntegrity
+
+    var body: some View {
+        let (symbol, title, tint): (String, String, Color) =
+            integrity.valid ? ("checkmark.seal.fill", "Intact", .green)
+            : integrity.isLegacy ? ("seal", "Unchained", Theme.subtle)
+            : ("exclamationmark.octagon.fill", "Tampered", .red)
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 10))
+            Text(title).font(Theme.caption.weight(.medium))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(tint.opacity(0.1), in: Capsule())
+        .help(help)
+    }
+
+    private var help: String {
+        if integrity.valid {
+            return "Evidence hash chain verified: \(integrity.events) events. Head \(integrity.head?.prefix(16) ?? "")…"
+        }
+        if integrity.isLegacy { return "Recorded before evidence was hash-chained; it can't be verified." }
+        return "Evidence does not match its hash chain:\n" + integrity.problems.joined(separator: "\n")
+    }
+}

@@ -355,7 +355,7 @@ function RouterStatus({ router }: { router: RouterDisplayState }) {
   return (
     <box width="100%" height={4} border borderColor={COLORS.faint} paddingX={1}>
       <text fg={COLORS.secondary} wrapMode="word">
-        {`Routed to ${router.profile.name}\n${router.decision.rationale}\nconfidence ${Math.round(router.decision.confidence * 100)}% · advisory only`}
+        {`Router suggests ${router.profile.name}\n${router.decision.rationale}\nconfidence ${Math.round(router.decision.confidence * 100)}% · advisory: policy decides where it runs`}
       </text>
     </box>
   )

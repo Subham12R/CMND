@@ -791,3 +791,174 @@ class StdioAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionEvidenceTests(unittest.TestCase):
+    def _adapter(self, evidence_directory):
+        session = ManagedSession(
+            id=UUID("6f3e4b7d-1f65-47f1-8d99-1c7b8a1d0a11"),
+            profile_id=UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            repository=Path("/tmp/repository"),
+            workspace=Path("/tmp/workspace"),
+            prompt_digest="0" * 64,
+            execution_mode=ExecutionMode.TRUSTED_HOST,
+            isolation_mode=IsolationMode.TRUSTED_HOST,
+            evidence_directory=evidence_directory,
+            state=ManagedSessionState.COMPLETED,
+        )
+        return session, StdioAdapter(_Store(), control_plane=_SessionControlPlane(session))
+
+    def _request(self, adapter, params):
+        return adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "evidence",
+            "method": "session_evidence",
+            "params": params,
+        })["result"]
+
+    def test_reads_git_context_and_changes_with_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "git_context.json").write_text(json.dumps({
+                "repo_root": "/secret/host/path",
+                "head_commit": "abc123",
+                "head_branch": "feature",
+                "base_ref": "main",
+                "dirty": True,
+            }))
+            (evidence / "source_changes.json").write_text(json.dumps({
+                "modified": [".DS_Store", "src/app.py"],
+                "meaningful": ["src/app.py"],
+            }))
+            (evidence / "changes.json").write_text(json.dumps({
+                "added": ["new.py", 7],
+                "removed": [],
+                "modified": [f"f{i}.py" for i in range(150)],
+                "root_before": "x",
+            }))
+            session, adapter = self._adapter(evidence)
+
+            result = self._request(adapter, {"session_id": str(session.id)})
+
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["git_context"], {
+            "head_commit": "abc123",
+            "head_branch": "feature",
+            "base_ref": "main",
+            "dirty": True,
+        })
+        self.assertEqual(result["changes"]["added"], ["new.py"])
+        self.assertEqual(result["source_changes"], ["src/app.py"])
+        self.assertEqual(len(result["changes"]["modified"]), 100)
+        self.assertTrue(result["changes"]["truncated"])
+
+    def test_missing_or_malformed_evidence_is_null(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "changes.json").write_text("{not json")
+            session, adapter = self._adapter(evidence)
+
+            result = self._request(adapter, {"session_id": str(session.id)})
+
+        self.assertEqual(result["status"], "ready")
+        self.assertIsNone(result["git_context"])
+        self.assertIsNone(result["changes"])
+        self.assertIsNone(result["source_changes"])
+
+    def test_unknown_session_and_bad_params_are_blocked(self):
+        session, adapter = self._adapter(Path("/nonexistent"))
+        self.assertEqual(
+            self._request(adapter, {"session_id": "00000000-0000-0000-0000-000000000000"})["reason"],
+            "managed session not found",
+        )
+        self.assertEqual(self._request(adapter, {})["status"], "blocked")
+        self.assertEqual(self._request(adapter, {"session_id": "nope"})["status"], "blocked")
+
+
+class ProfileTruthTests(unittest.TestCase):
+    def test_connected_profile_with_a_missing_executable_is_reported_unavailable(self):
+        store = _Store()
+        gone = AgentCliProfile(
+            id=UUID("0b1c2d3e-aaaa-bbbb-cccc-111122223333"),
+            display_name="claude",
+            executable=Path("/nonexistent/claude-old/claude"),
+            version_argv=("--version",),
+            launch_argv_template=("--print", "{prompt}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+        store.profiles[gone.id] = gone
+        adapter = StdioAdapter(store, profile_service=ProfileService(which=lambda name: None))
+
+        profiles = adapter.handle({"version": PROTOCOL_VERSION, "id": "1", "method": "profiles"})["result"]["profiles"]
+
+        self.assertEqual(profiles[0]["readiness"], "unavailable")
+        self.assertTrue(profiles[0]["missing"])
+
+
+class StreamLaunchTests(unittest.TestCase):
+    def test_stream_template_only_replaces_default_templates(self):
+        from odessus.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
+
+        def profile(name, template):
+            return AgentCliProfile(
+                id=UUID("0b1c2d3e-aaaa-bbbb-cccc-111122223333"),
+                display_name=name,
+                executable=Path("/opt/bin") / name,
+                version_argv=("--version",),
+                launch_argv_template=template,
+                readiness=AgentProfileReadiness.CONNECTED,
+            )
+
+        workspace = Path("/tmp/ws")
+        claude = profile("claude", AGENT_LAUNCH_ARGV_TEMPLATES["claude"])
+        self.assertEqual(
+            ProfileService.render_launch_argv(claude, prompt="hi", workspace=workspace, stream=True),
+            ("/opt/bin/claude", "--print", "--output-format", "stream-json", "--verbose",
+             "--include-partial-messages", "hi"),
+        )
+        self.assertEqual(
+            ProfileService.render_launch_argv(claude, prompt="hi", workspace=workspace),
+            ("/opt/bin/claude", "--print", "hi"),
+        )
+        custom = profile("claude", ("--my-flag", "{prompt}"))
+        self.assertEqual(
+            ProfileService.render_launch_argv(custom, prompt="hi", workspace=workspace, stream=True),
+            ("/opt/bin/claude", "--my-flag", "hi"),
+        )
+
+    def test_session_launch_rejects_non_boolean_stream(self):
+        adapter = StdioAdapter(_Store())
+        result = adapter.handle({
+            "version": PROTOCOL_VERSION,
+            "id": "launch",
+            "method": "session_launch",
+            "params": {
+                "profile_id": "0b1c2d3e-aaaa-bbbb-cccc-111122223333",
+                "repository": "/tmp",
+                "prompt": "hi",
+                "trusted_host_confirmation": True,
+                "stream": "yes",
+            },
+        })["result"]
+        self.assertEqual(result, {"status": "blocked", "reason": "stream must be boolean"})
+
+    def test_stream_flag_reaches_the_control_plane(self):
+        session = _Store().list_managed_sessions().sessions[0]
+        control_plane = _SessionControlPlane(session)
+        adapter = StdioAdapter(_Store(), control_plane=control_plane)
+        with tempfile.TemporaryDirectory() as repository:
+            adapter.handle({
+                "version": PROTOCOL_VERSION,
+                "id": "launch",
+                "method": "session_launch",
+                "params": {
+                    "profile_id": str(session.profile_id),
+                    "repository": repository,
+                    "prompt": "hi",
+                    "trusted_host_confirmation": True,
+                    "stream": True,
+                },
+            })
+        request, confirmation = control_plane.launch_requests[0]
+        self.assertTrue(request.stream)
+        self.assertTrue(confirmation)

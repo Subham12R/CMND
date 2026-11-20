@@ -30,6 +30,7 @@ class IsolationMode(StrEnum):
     NONE = "none"
     WASMTIME = "wasmtime"
     DOCKER = "docker"
+    DOCKER_SANDBOX = "docker_sandbox"
     FIRECRACKER = "firecracker"
     APPLE_VIRTUALIZATION = "apple_virtualization"
     HYPERV = "hyperv"
@@ -130,6 +131,7 @@ class BackendKind(StrEnum):
     HYPERV = "hyperv"
     WSL2 = "wsl2"
     DOCKER = "docker"
+    DOCKER_SANDBOX = "docker_sandbox"
     TRUSTED_HOST = "trusted_host"
     NONE = "none"
  

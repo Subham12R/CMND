@@ -139,17 +139,22 @@ def decide(
     if tier2_reasons:
         # Prefer Docker for ordinary work. High-sensitivity work requires a
         # strong local VM boundary and never falls back to a container.
-        backends = (
-            available_tier2_backends
-            if available_tier2_backends is not None
-            else (BackendKind.FIRECRACKER,)
+        # Firecracker is retired (scope freeze 2026-11-20): never assumed and
+        # never selected, even if a caller still reports it available.
+        backends = tuple(
+            backend
+            for backend in (
+                available_tier2_backends
+                if available_tier2_backends is not None
+                else (BackendKind.DOCKER,)
+            )
+            if backend != BackendKind.FIRECRACKER
         )
         extra_reasons: list[str] = []
 
         if requirements.sensitivity == Sensitivity.HIGH:
             strong_vm_order = (
                 BackendKind.APPLE_VIRTUALIZATION,
-                BackendKind.FIRECRACKER,
                 BackendKind.HYPERV,
             )
             selected_backend = next(
@@ -168,13 +173,21 @@ def decide(
             extra_reasons.append(
                 f"{selected_backend.value} strong isolation selected"
             )
+        elif (
+            BackendKind.DOCKER_SANDBOX in backends
+            and requirements.network == NetworkAccess.ALLOWLISTED
+        ):
+            # A per-session microVM beats a container for allowlisted egress.
+            # Never offered for network "none" (sbx cannot guarantee it) and
+            # never for high sensitivity until the backend is proven.
+            selected_backend = BackendKind.DOCKER_SANDBOX
+            extra_reasons.append("microVM sandbox selected for allowlisted network")
         elif BackendKind.DOCKER in backends:
             selected_backend = BackendKind.DOCKER
             extra_reasons.append("container isolation selected")
         else:
             vm_order = (
                 BackendKind.APPLE_VIRTUALIZATION,
-                BackendKind.FIRECRACKER,
                 BackendKind.HYPERV,
                 BackendKind.WSL2,
             )
@@ -232,6 +245,8 @@ def decide(
 def _isolation_mode_for(backend: BackendKind) -> IsolationMode:
     if backend == BackendKind.DOCKER:
         return IsolationMode.DOCKER
+    if backend == BackendKind.DOCKER_SANDBOX:
+        return IsolationMode.DOCKER_SANDBOX
     if backend == BackendKind.FIRECRACKER:
         return IsolationMode.FIRECRACKER
     if backend == BackendKind.APPLE_VIRTUALIZATION:

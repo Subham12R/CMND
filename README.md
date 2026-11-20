@@ -4,12 +4,35 @@ Odessus is a local execution and supervision plane for coding-agent work. It
 keeps deterministic policy, evidence, disposable workspaces, and runtime
 selection separate from the agent CLI that proposes work.
 
+## Why Odessus
+
+Codex and Claude Code each sandbox themselves, each in their own way, and each
+keeps its own logs. That is fine for one agent and useless for comparing or
+governing several. Odessus works one level up:
+
+- **Cross-CLI policy.** One deterministic policy decides where any agent CLI
+  (claude, codex, gemini, opencode, pi, agy, or your own) may run, with what
+  network and which secrets, before it starts.
+- **Truthful isolation labels.** A session is labelled with the boundary that
+  actually ran it: trusted host, container, or microVM. Never stronger, and an
+  unavailable backend blocks instead of quietly downgrading.
+- **Shared, tamper-evident evidence.** Every session, whatever the agent, writes
+  the same evidence: decision, git context, changed paths, output, and a
+  hash-chained `events.jsonl` that also pins every artifact's SHA-256.
+  `odessus evidence verify <session>` detects any edit, reorder or deletion.
+
+A local router can suggest which agent fits a task. It is advisory only: policy
+decides where it runs.
+
 ## Repository layout
 
 ```text
 server/odessus/       Production Python package
   control_store.py    PostgreSQL + pgvector readiness boundary
-  *_executor.py       Wasmtime, Docker, Apple VM, and Firecracker adapters
+  *_executor.py       Wasmtime, Docker, Docker Sandboxes, Apple VM, and Firecracker adapters
+  merkle.py           Merkle fingerprint, diff, simhash, chunking
+  git_context.py      Read-only git base and pull-request stack context
+odessus-app/            Native SwiftUI client (OdessusKit protocol client + app + probe)
 apple-virtualization-helper/  Signed macOS Virtualization.framework helper
 guest-agent/            Linux arm64 AF_VSOCK guest agent
 tests/unit/           Fast deterministic tests; no real runtime required
@@ -29,13 +52,20 @@ docs/                 Specs, Phase 1 plan, roadmap, and integration contract
 | Shared local backend probe | Ready | `odessus virtualization doctor --json` and the TUI overview report host readiness; Hyper-V/WSL2 execution is deferred. |
 | PostgreSQL + pgvector control store | Ready | Run the local-store check below. |
 | OpenTUI operator TUI | Phase 1 local operator surface | Bun/OpenTUI React shell wires profile discovery/probe/connect, explicit custom profiles, session launch/cancel, bounded output, approval decisions, and local skill/MCP manifest registration through versioned stdio; provider authentication and extension application remain unverified/adapter-gated. |
-| Firecracker | Deferred, code retained | Requires a future genuine Linux/KVM host. |
+| Docker Sandboxes (`sbx`) microVM | Executor implemented, opt-in (`ODESSUS_DOCKER_SANDBOX=1`); unproven | `uv run odessus sandbox doctor --json`; needs `sbx` installed and a tightened global `sbx policy`. |
+| Git/PR-base context | Implemented | Each session writes `git_context.json` (head, base, merge-base, dirty); no remote URLs recorded. |
+| Merkle change evidence | Implemented | Each executed session writes `changes.json` (added/removed/modified paths and root hashes, never contents). |
+| Native macOS app (SwiftUI) | Operator harness: launch, live streamed output, cancel, approvals, agent setup | `scripts/build-odessus-app.sh`, then open `dist/Odessus.app`; `cd odessus-app && swift test`. Trusted-host launches need an explicit per-run acknowledgement. |
+| Evidence integrity | Hash-chained events + artifact digests | `uv run odessus evidence verify <session-dir>` |
+| Hyper-V / WSL2 | Paused (scope freeze 2026-11-20) | No work until the Docker egress proof ships. |
+| Firecracker | Retired (scope freeze 2026-11-20) | Code retained but unrouted; no new work. |
 
 ## Start local development
 
 ```bash
 cd /Users/subham/Dev/Odessus
 uv sync
+uv run odessus doctor   # one report: every dependency, with the command that fixes each gap
 ```
 
 Start the already configured local PostgreSQL 17 service when it is not
@@ -223,6 +253,9 @@ uv run --with pytest python -m pytest tests/unit -q
 
 # Full Python suite. Firecracker proof tests remain and skip until real Linux/KVM assets exist.
 uv run --with pytest python -m pytest tests -q
+
+# Native app (Swift 6 / Xcode): protocol client, models, labels, launcher.
+(cd odessus-app && swift test)
 
 # OpenTUI package (Bun 1.3+).
 cd tui

@@ -14,6 +14,7 @@ from odessus.models import (
     Sensitivity,
     TaskRequirements,
 )
+from odessus.evidence import verify_evidence
 from odessus.session import SessionRunner
 
 
@@ -71,6 +72,88 @@ class MutatingExecutor(FakeExecutor):
         return ExecutionResult("succeeded", value="tampered")
 
 
+class WorkspaceWriter(FakeExecutor):
+    """Backend that edits and adds files in the session workspace."""
+
+    def __init__(self, workspace_root):
+        super().__init__()
+        self.workspace_root = workspace_root
+
+    def execute(self, request, evidence=None):
+        (self.workspace_root / "data.txt").write_text("changed", encoding="utf-8")
+        (self.workspace_root / "new.txt").write_text("new", encoding="utf-8")
+        (self.workspace_root / "src" / "app.py").unlink()
+        return ExecutionResult("succeeded", value="ok")
+
+
+class SessionEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        self.request = ExecutionRequest(OperationKind.INSPECT_FILE, "data.txt")
+
+    def run_with(self, executor):
+        runner = SessionRunner(
+            sessions_root=self.root / "sessions",
+            executors={"wasmtime": executor},
+        )
+        return runner.run(self.repo, TaskRequirements(), request=self.request)
+
+    def test_changes_json_lists_added_removed_modified_paths_only(self):
+        outcome = self.run_with(lambda ws, req: WorkspaceWriter(ws))
+        changes = json.loads((outcome.session_directory / "changes.json").read_text())
+        self.assertEqual(changes["added"], ["new.txt"])
+        self.assertEqual(changes["removed"], ["src/app.py"])
+        self.assertEqual(changes["modified"], ["data.txt"])
+        self.assertNotIn("changed", json.dumps(changes))
+
+    def test_read_only_run_records_an_empty_change_set(self):
+        outcome = self.run_with(FakeExecutor())
+        changes = json.loads((outcome.session_directory / "changes.json").read_text())
+        self.assertEqual(
+            (changes["added"], changes["removed"], changes["modified"]), ([], [], [])
+        )
+
+    def test_git_repository_context_is_recorded_without_remote_urls(self):
+        import os, subprocess
+
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "."],
+            ["commit", "-q", "-m", "base"],
+            ["remote", "add", "origin", "https://u:tok@example.invalid/r.git"],
+        ):
+            subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, capture_output=True)
+
+        outcome = self.run_with(FakeExecutor())
+        text = (outcome.session_directory / "git_context.json").read_text()
+        document = json.loads(text)
+        self.assertEqual(document["head_branch"], "main")
+        self.assertEqual(len(document["head_commit"]), 40)
+        self.assertNotIn("tok", text)
+
+    def test_non_git_repository_records_unavailable_event(self):
+        outcome = self.run_with(FakeExecutor())
+        events = (outcome.session_directory / "events.jsonl").read_text()
+        self.assertIn("git_context_unavailable", events)
+        self.assertFalse((outcome.session_directory / "git_context.json").exists())
+
+    def test_fingerprint_failure_degrades_evidence_but_not_the_result(self):
+        with mock.patch("odessus.session.MerkleTree.build", side_effect=OSError("disk")):
+            outcome = self.run_with(FakeExecutor())
+        self.assertEqual(outcome.result.status, "succeeded")
+        events = (outcome.session_directory / "events.jsonl").read_text()
+        self.assertIn("evidence_degraded", events)
+
+
 class SessionRunnerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -114,11 +197,18 @@ class SessionRunnerTests(unittest.TestCase):
         events = (
             (outcome.session_directory / "events.jsonl").read_text().splitlines()
         )
-        kinds = [json.loads(line)["kind"] for line in events]
+        kinds = [
+            json.loads(line)["kind"]
+            for line in events
+            if json.loads(line)["kind"] != "artifact_written"
+        ]
+        verification = verify_evidence(outcome.session_directory)
+        self.assertTrue(verification["valid"], verification["problems"])
         self.assertEqual(
             kinds,
             [
                 "session_created",
+                "git_context_unavailable",
                 "backend_started",
                 "execution_finished",
                 "cleanup_finished",

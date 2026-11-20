@@ -661,5 +661,75 @@ class SecretInjectionTests(unittest.TestCase):
             self.assertIn("[REDACTED]", raw)
 
 
+class ContainerHardeningTests(unittest.TestCase):
+    def build(self, directory, requirements, **kwargs):
+        workspace = Path(directory) / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+        runner = FakeRunner(run_stdout=f"{EXPECTED_SHA}  x\n")
+        executor = DockerExecutor(
+            workspace, requirements, image=PINNED_IMAGE, runner=runner, **kwargs
+        )
+        return executor, runner
+
+    def create_args(self, runner):
+        return next(c for c in runner.calls if c[1] == "create")
+
+    def test_persistent_task_container_drops_capabilities_and_privileges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor, runner = self.build(directory, TaskRequirements(shell=True))
+            executor.execute(ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)))
+            args = self.create_args(runner)
+            joined = " ".join(args)
+            self.assertIn("--cap-drop ALL", joined)
+            self.assertIn("--security-opt no-new-privileges", joined)
+            self.assertIn("--cpus 1", joined)
+            self.assertIn("--read-only", args)
+            self.assertIn("--tmpfs", args)
+
+    def test_one_shot_inspection_container_is_hardened_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor, runner = self.build(directory, None)
+            executor.execute(REQUEST)
+            args = next(c for c in runner.calls if c[1] == "run")
+            joined = " ".join(args)
+            self.assertIn("--cap-drop ALL", joined)
+            self.assertIn("--security-opt no-new-privileges", joined)
+            self.assertIn("--read-only", args)
+
+    def test_writable_rootfs_only_when_task_declares_installs_or_compiler(self):
+        for field in ("package_install", "compiler"):
+            with self.subTest(field), tempfile.TemporaryDirectory() as directory:
+                executor, runner = self.build(
+                    directory, TaskRequirements(shell=True, **{field: True})
+                )
+                executor.execute(ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)))
+                args = self.create_args(runner)
+                self.assertNotIn("--read-only", args)
+                self.assertIn("--cap-drop", args)
+
+    def test_user_is_opt_in_and_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor, runner = self.build(
+                directory, TaskRequirements(shell=True), user="65532:65532"
+            )
+            executor.execute(ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)))
+            self.assertIn("--user 65532:65532", " ".join(self.create_args(runner)))
+
+            plain, plain_runner = self.build(directory, TaskRequirements(shell=True))
+            plain.execute(ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=("true",)))
+            self.assertNotIn("--user", self.create_args(plain_runner))
+
+        with tempfile.TemporaryDirectory() as directory:
+            for bad in ("root; rm -rf /", "-1", "a:b", ""):
+                with self.assertRaises(ValueError):
+                    self.build(directory, TaskRequirements(shell=True), user=bad)
+
+    def test_non_positive_cpu_limit_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                self.build(directory, TaskRequirements(shell=True), cpus=0)
+
+
 if __name__ == "__main__":
     unittest.main()

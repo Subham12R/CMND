@@ -1,0 +1,104 @@
+import XCTest
+@testable import OdessusKit
+
+/// Records the params of the one non-ping request and answers with `result`.
+private func recording(_ result: String, into box: ParamsBox, overrides: [String: String] = [:]) -> ScriptedTransport {
+    ScriptedTransport { method, id, params in
+        if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+        box.set(method, params)
+        return [ok(id, overrides[method] ?? result)]
+    }
+}
+
+final class ParamsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (String, JSONValue?)?
+    func set(_ method: String, _ params: JSONValue?) { lock.withLock { stored = (method, params) } }
+    var method: String? { lock.withLock { stored?.0 } }
+    var params: JSONValue? { lock.withLock { stored?.1 } }
+}
+
+final class ActionTests: XCTestCase {
+    func testLaunchCarriesConfirmationAndDetectsAcknowledgementBlock() async throws {
+        let box = ParamsBox()
+        let blocked = #"""
+        {"status":"blocked","reason":"trusted-host launch acknowledgement required",
+         "decision":{"selected_tier":"blocked","selected_backend":"none","execution_mode":"isolated",
+         "isolation_mode":"none","reasons":["trusted-host launch acknowledgement required"],
+         "denied_capabilities":["trusted-host launch acknowledgement"],"approval_required":true}}
+        """#
+        let client = AdapterClient(transport: recording(blocked, into: box))
+        try await client.start()
+        let result = try await client.launchSession(
+            LaunchRequest(profileId: "p", repository: "/r", prompt: "hi"), trustedHostConfirmed: false)
+        XCTAssertEqual(box.method, "session_launch")
+        XCTAssertEqual(box.params?["trusted_host_confirmation"], .bool(false))
+        XCTAssertEqual(box.params?["prompt"], .string("hi"))
+        XCTAssertTrue(result.needsTrustedHostAcknowledgement)
+        await client.close()
+    }
+
+    func testPolicyBlockIsNotMistakenForAcknowledgement() async throws {
+        let json = #"""
+        {"status":"blocked","reason":"trusted-host request violates hard policy",
+         "decision":{"selected_backend":"none","isolation_mode":"none","reasons":["x"],
+         "denied_capabilities":["connected agent profile"],"approval_required":false}}
+        """#
+        let client = AdapterClient(transport: recording(json, into: ParamsBox()))
+        try await client.start()
+        let result = try await client.launchSession(
+            LaunchRequest(profileId: "p", repository: "/r", prompt: "hi"), trustedHostConfirmed: true)
+        XCTAssertFalse(result.needsTrustedHostAcknowledgement)
+        XCTAssertEqual(result.decision?.deniedCapabilities, ["connected agent profile"])
+        await client.close()
+    }
+
+    func testRunningLaunchReturnsSession() async throws {
+        let json = #"""
+        {"status":"running","session":{"id":"0b1c2d3e-aaaa-bbbb-cccc-111122223333","profile_id":"p",
+         "repository":"/r","workspace":"/w","prompt_digest":"d","execution_mode":"trusted_host",
+         "isolation_mode":"trusted_host","state":"running","process_id":42,"evidence_directory":"/e"},
+         "decision":{"selected_backend":"trusted_host","isolation_mode":"trusted_host","reasons":["ok"]}}
+        """#
+        let client = AdapterClient(transport: recording(json, into: ParamsBox()))
+        try await client.start()
+        let result = try await client.launchSession(
+            LaunchRequest(profileId: "p", repository: "/r", prompt: "hi"), trustedHostConfirmed: true)
+        XCTAssertEqual(result.session?.processId, 42)
+        XCTAssertEqual(result.decision?.isolationMode, "trusted_host")
+        await client.close()
+    }
+
+    func testApprovalCancelAndProfileActionsSendExactParams() async throws {
+        let box = ParamsBox()
+        let client = AdapterClient(transport: recording(#"{"status":"ready"}"#, into: box,
+                                                       overrides: ["approval_decide": #"{"status":"ready","decision":"denied"}"#]))
+        try await client.start()
+        let decided = try await client.decideApproval(id: "a1", verdict: .deny, reason: "no")
+        XCTAssertEqual(decided.decision, "denied")
+        XCTAssertEqual(box.params, .object(["request_id": .string("a1"), "decision": .string("deny"), "reason": .string("no")]))
+
+        _ = try await client.cancelSession(id: "s1", reason: "stop")
+        XCTAssertEqual(box.method, "session_cancel")
+        XCTAssertEqual(box.params, .object(["session_id": .string("s1"), "reason": .string("stop")]))
+
+        _ = try await client.connectProfile(id: "p1", operatorConfirmed: true)
+        XCTAssertEqual(box.params?["operator_confirmation"], .bool(true))
+
+        _ = try await client.registerCustomProfile(path: "/bin/agent", launchArgs: ["--x"])
+        XCTAssertEqual(box.params?["launch_args"], .array([.string("--x")]))
+        await client.close()
+    }
+
+    func testProfilesDecode() async throws {
+        let json = #"""
+        {"status":"ready","profiles":[{"id":"p1","name":"claude","executable":"/x/claude","readiness":"connected"},
+         {"id":"p2","name":"codex","executable":"/x/codex","readiness":"detected"}]}
+        """#
+        let client = AdapterClient(transport: recording(json, into: ParamsBox()))
+        try await client.start()
+        let document = try await client.profiles()
+        XCTAssertEqual(document.profiles?.filter(\.isConnected).map(\.name), ["claude"])
+        await client.close()
+    }
+}

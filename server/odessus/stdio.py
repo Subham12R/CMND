@@ -27,8 +27,10 @@ from odessus.control_store import (
     ExtensionResult,
     ManagedSessionListResult,
 )
+from odessus.evidence import verify_evidence
 from odessus.extensions import ExtensionManifest, load_extension_manifest
 from odessus.models import (
+    AgentProfileReadiness,
     AgentCliProfile,
     ApprovalGrant,
     ApprovalStatus,
@@ -123,6 +125,34 @@ class _Store(Protocol):
     def list_extensions(self) -> ExtensionListResult: ...
 
     def save_extension(self, extension: ExtensionManifest) -> ExtensionResult: ...
+
+
+_GIT_CONTEXT_FIELDS = (
+    "head_commit",
+    "head_branch",
+    "base_ref",
+    "base_commit",
+    "merge_base",
+    "dirty",
+)
+_MAX_EVIDENCE_FILE_BYTES = 256 * 1024
+_MAX_EVIDENCE_PATHS = 100
+_MAX_EVIDENCE_PATH = 160
+
+
+def _read_bounded_json(path: Path) -> object:
+    """Parse a small evidence JSON file, or return ``None``."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_EVIDENCE_FILE_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > _MAX_EVIDENCE_FILE_BYTES:
+        return None
+    try:
+        return json.loads(data)
+    except ValueError:
+        return None
 
 
 class StdioAdapter:
@@ -227,6 +257,8 @@ class StdioAdapter:
                 result = self._session_launch(params)
             elif method == "session_cancel":
                 result = self._session_cancel(params)
+            elif method == "session_evidence":
+                result = self._session_evidence(params)
             elif method == "read_session_output":
                 result = self._read_session_output(params)
             else:
@@ -692,11 +724,19 @@ class StdioAdapter:
 
     @staticmethod
     def _profile_document(profile: AgentCliProfile) -> dict[str, object]:
+        # A stored "connected" profile whose binary was removed or upgraded
+        # away cannot launch; never present it as ready.
+        missing = (
+            profile.readiness
+            in {AgentProfileReadiness.CONNECTED, AgentProfileReadiness.EXECUTABLE_READY}
+            and not profile.executable.exists()
+        )
         return {
             "id": str(profile.id),
             "name": profile.display_name,
             "executable": str(profile.executable),
-            "readiness": profile.readiness.value,
+            "readiness": "unavailable" if missing else profile.readiness.value,
+            "missing": missing,
         }
 
     @staticmethod
@@ -740,7 +780,7 @@ class StdioAdapter:
 
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
-        if not required.issubset(params) or set(params) - required - {"router_decision"}:
+        if not required.issubset(params) or set(params) - required - {"router_decision", "stream"}:
             return {
                 "status": "blocked",
                 "reason": "profile_id, repository, prompt, and trusted_host_confirmation are required",
@@ -750,6 +790,9 @@ class StdioAdapter:
         prompt = params["prompt"]
         confirmation = params["trusted_host_confirmation"]
         raw_router_decision = params.get("router_decision")
+        stream = params.get("stream", False)
+        if not isinstance(stream, bool):
+            return {"status": "blocked", "reason": "stream must be boolean"}
         if raw_router_decision is not None and not isinstance(raw_router_decision, Mapping):
             return {"status": "blocked", "reason": "router_decision must be an object"}
         if not isinstance(raw_profile_id, str):
@@ -783,6 +826,7 @@ class StdioAdapter:
                         if isinstance(raw_router_decision, Mapping)
                         else None
                     ),
+                    stream=stream,
                 ),
                 trusted_host_confirmation=confirmation,
             )
@@ -797,6 +841,77 @@ class StdioAdapter:
         if launched.decision is not None:
             document["decision"] = self._decision_document(launched.decision)
         return document
+
+    def _session_evidence(self, params: Mapping[str, object]) -> dict[str, object]:
+        """Read-only view of a session's git binding and changed paths.
+
+        Only the session's own evidence files are read, each bounded; a missing
+        or malformed file is reported as ``null`` rather than guessed at.
+        """
+        if set(params) != {"session_id"}:
+            return {"status": "blocked", "reason": "session_id is required"}
+        raw_session_id = params["session_id"]
+        if not isinstance(raw_session_id, str):
+            return {"status": "blocked", "reason": "session_id must be a UUID"}
+        try:
+            session_id = UUID(raw_session_id)
+            sessions = self._control_plane.list_sessions()
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError:
+            return {"status": "blocked", "reason": "session_id must be a UUID"}
+        session = next((item for item in sessions if item.id == session_id), None)
+        if session is None:
+            return {"status": "blocked", "reason": "managed session not found"}
+
+        directory = Path(session.evidence_directory)
+        git_context = _read_bounded_json(directory / "git_context.json")
+        if isinstance(git_context, dict):
+            git_context = {
+                key: git_context.get(key)
+                for key in _GIT_CONTEXT_FIELDS
+                if isinstance(git_context.get(key), (str, bool))
+            }
+        else:
+            git_context = None
+
+        changes_document = _read_bounded_json(directory / "changes.json")
+        changes: dict[str, object] | None = None
+        if isinstance(changes_document, dict):
+            changes = {"truncated": False}
+            for kind in ("added", "removed", "modified"):
+                paths = [
+                    item[:_MAX_EVIDENCE_PATH]
+                    for item in changes_document.get(kind, [])
+                    if isinstance(item, str)
+                ] if isinstance(changes_document.get(kind), list) else []
+                if len(paths) > _MAX_EVIDENCE_PATHS:
+                    changes["truncated"] = True
+                changes[kind] = paths[:_MAX_EVIDENCE_PATHS]
+        source_document = _read_bounded_json(directory / "source_changes.json")
+        source_changes: list[str] | None = None
+        if isinstance(source_document, dict) and isinstance(
+            source_document.get("meaningful"), list
+        ):
+            source_changes = [
+                item[:_MAX_EVIDENCE_PATH]
+                for item in source_document["meaningful"]
+                if isinstance(item, str)
+            ][:_MAX_EVIDENCE_PATHS]
+        integrity = verify_evidence(directory) if (directory / "events.jsonl").exists() else None
+        return {
+            "status": "ready",
+            "session_id": str(session_id),
+            "git_context": git_context,
+            "changes": changes,
+            "source_changes": source_changes,
+            "integrity": None if integrity is None else {
+                "valid": integrity["valid"],
+                "events": integrity["events"],
+                "head": integrity["head"],
+                "problems": list(integrity["problems"])[:5],
+            },
+        }
 
     def _read_session_output(self, params: Mapping[str, object]) -> dict[str, object]:
         if set(params) != {"session_id", "cursor"}:
