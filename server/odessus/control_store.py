@@ -840,7 +840,7 @@ class ControlStore:
                     cursor.execute(
                         "SELECT id, profile_id, repository, workspace, prompt_digest, "
                         "execution_mode, isolation_mode, state, process_id, "
-                        "evidence_directory FROM odessus_managed_sessions "
+                        "evidence_directory, created_at FROM odessus_managed_sessions "
                         "ORDER BY created_at DESC"
                     )
                     rows = cursor.fetchall()
@@ -1121,6 +1121,7 @@ class ControlStore:
             state=ManagedSessionState(str(row[7])),
             process_id=int(row[8]) if row[8] is not None else None,
             evidence_directory=Path(str(row[9])),
+            created_at=row[10] if len(row) > 10 and isinstance(row[10], datetime) else None,
         )
         session.validate()
         return session

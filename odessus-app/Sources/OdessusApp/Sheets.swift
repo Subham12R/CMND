@@ -15,6 +15,8 @@ struct SheetHost: View {
             ApprovalDecisionSheet(approval: approval, verdict: verdict)
         case .connectProfile(let profile):
             ConnectProfileSheet(profile: profile)
+        case .shortcuts:
+            ShortcutsSheet()
         }
     }
 }
@@ -58,13 +60,14 @@ struct TrustSheet: View {
             Spacer()
             Button("Not now") {
                 model.pendingLaunch = nil
+                model.pendingAgent = nil
                 model.closeSheets()
             }
             .buttonStyle(.secondaryAction)
             .keyboardShortcut(.cancelAction)
-            Button(model.pendingLaunch == nil ? "Allow trusted host" : "Allow and launch") {
+            Button(model.pendingLaunch == nil && model.pendingAgent == nil ? "Allow trusted host" : "Allow and launch") {
                 guard armed, understood else { return }
-                Task { await model.acknowledgeTrustedHost(resume: model.pendingLaunch != nil) }
+                Task { await model.acknowledgeTrustedHost(resume: model.pendingLaunch != nil || model.pendingAgent != nil) }
             }
             .buttonStyle(ActionButtonStyle(kind: .danger))
             .disabled(!(armed && understood))

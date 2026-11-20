@@ -82,24 +82,51 @@ def resolve_container_runtime(
         version = None
         context = ""
 
-    if version is None:
+    if version is not None:
         return ContainerRuntimeReport(
-            available=False,
-            issues=("no reachable Docker-compatible daemon",),
+            available=True,
+            kind=_kind_for(context),
+            docker_prefix=("docker",),
+            server_version=version,
         )
 
-    if context == "orbstack":
-        kind = ContainerRuntimeKind.ORBSTACK
-    elif context.startswith("desktop"):
-        kind = ContainerRuntimeKind.DOCKER_DESKTOP
-    else:
-        kind = ContainerRuntimeKind.DOCKER_COMPATIBLE
+    # The active context's daemon is down (e.g. it is "orbstack" and OrbStack
+    # is stopped). Try every other configured context explicitly, still
+    # without changing the operator's global selection.
+    for name in _other_contexts(runner, active=context):
+        prefix = ("docker", "--context", name)
+        probed = _probe(prefix, runner)
+        if probed is not None:
+            return ContainerRuntimeReport(
+                available=True,
+                kind=_kind_for(name),
+                docker_prefix=prefix,
+                server_version=probed,
+            )
+
     return ContainerRuntimeReport(
-        available=True,
-        kind=kind,
-        docker_prefix=("docker",),
-        server_version=version,
+        available=False,
+        issues=("no reachable Docker-compatible daemon",),
     )
+
+
+def _kind_for(context: str) -> ContainerRuntimeKind:
+    if context == "orbstack":
+        return ContainerRuntimeKind.ORBSTACK
+    if context.startswith("desktop"):
+        return ContainerRuntimeKind.DOCKER_DESKTOP
+    return ContainerRuntimeKind.DOCKER_COMPATIBLE
+
+
+def _other_contexts(runner: CommandRunner, *, active: str) -> list[str]:
+    try:
+        listed = runner(["docker", "context", "ls", "--format", "{{.Name}}"], 3.0)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if listed.returncode != 0:
+        return []
+    names = [line.strip().rstrip("*").strip() for line in (listed.stdout or "").splitlines()]
+    return [name for name in names if name and name != active]
 
 
 def _probe(prefix: tuple[str, ...], runner: CommandRunner) -> str | None:

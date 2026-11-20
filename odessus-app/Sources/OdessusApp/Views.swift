@@ -229,7 +229,8 @@ struct SessionTab: View {
     }
 
     private func title(for session: ManagedSession) -> String {
-        "\(Project(repository: session.repository, sessions: []).name) · \(session.shortId)"
+        let title = model.title(for: session)
+        return title.count > 28 ? String(title.prefix(27)) + "…" : title
     }
 }
 
@@ -389,91 +390,192 @@ struct ProjectRow: View {
 
 struct NewSessionRow: View {
     @Environment(AppModel.self) private var model
+    @State private var hovering = false
 
     var body: some View {
         let isSelected = model.selection == .newSession
         Button { model.startNewSession() } label: {
             HStack(spacing: 8) {
-                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 16)
-                    .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
-                Text("New session")
+                Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).frame(width: 16)
+                Text("New session").font(Theme.body.weight(.medium))
                 Spacer()
                 Text("⌘N").font(Theme.caption).foregroundStyle(Theme.subtle)
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 8).fill(isSelected || hovering ? Theme.selected : Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(RowButtonStyle(isSelected: isSelected))
+        .buttonStyle(.plain)
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .padding(.bottom, 6)
     }
 }
 
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
     let session: ManagedSession
+    @State private var hovering = false
 
     var body: some View {
         let isSelected = model.selection == .session(session.id)
-        let style = StateStyle(session.state)
         Button { withAnimation(Motion.snappy) { model.selection = .session(session.id) } } label: {
-            HStack(spacing: 8) {
-                Text("Session \(session.shortId)").lineLimit(1)
-                    .foregroundStyle(isSelected || session.isActive ? Theme.foreground : Theme.muted)
-                Spacer(minLength: 4)
-                Text(style.title).font(Theme.caption).foregroundStyle(style.color.opacity(0.9))
-                    .lineLimit(1).fixedSize()
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
+                    .frame(width: 16)
+                Text(model.title(for: session))
+                    .lineLimit(1)
+                    .foregroundStyle(isSelected || session.isActive ? Theme.foreground : Theme.foreground.opacity(0.82))
+                Spacer(minLength: 6)
+                trailing
             }
-            .padding(.leading, 24).padding(.trailing, 10)
-            .frame(height: 30)
-            .overlay(alignment: .leading) {
-                // Conductor-style status rail.
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(style.color)
-                    .frame(width: 2, height: 16)
-                    .padding(.leading, 12)
-                    .opacity(session.isActive || isSelected ? 1 : 0.5)
-            }
+            .padding(.leading, 12).padding(.trailing, 8)
+            .frame(height: 32)
         }
         .buttonStyle(RowButtonStyle(isSelected: isSelected))
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .help(help)
+    }
+
+    @ViewBuilder private var trailing: some View {
+        if hovering {
+            Menu {
+                Button("Open") { model.selection = .session(session.id) }
+                if session.isActive { Button("Stop…") { model.sheet = .cancelSession(session.id) } }
+                Divider()
+                Button("Reveal Evidence in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.evidenceDirectory)])
+                }
+                Button("Copy Session ID") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(session.id, forType: .string)
+                }
+                if model.openTabs.contains(session.id) {
+                    Button("Close Tab") { model.closeTab(session.id) }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                    .frame(width: 22, height: 22).contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .transition(.opacity)
+        } else if session.isActive {
+            StatusDot(color: StateStyle(session.state).color, pulsing: session.state == "running")
+                .transition(.opacity)
+        } else if ["failed", "cancelled", "expired"].contains(session.state) {
+            HStack(spacing: 5) {
+                Circle().fill(StateStyle(session.state).color.opacity(0.85)).frame(width: 5, height: 5)
+                age
+            }
+        } else {
+            age
+        }
+    }
+
+    @ViewBuilder private var age: some View {
+        if let date = session.createdDate {
+            Text(Self.short(since: date)).font(Theme.caption).foregroundStyle(Theme.subtle).monospacedDigit()
+        }
+    }
+
+    private var icon: String {
+        if session.isIsolated { return "shippingbox" }
+        if model.isTerminal(session.id) { return "terminal" }
+        return "text.bubble"
+    }
+
+    private var help: String {
+        let agent = model.profile(session.profileId).map(model.label(for:)) ?? "agent"
+        return "\(agent) · \(StateStyle(session.state).title) · \(IsolationLabel.describe(session.isolationMode).title)"
+    }
+
+    static func short(since date: Date) -> String {
+        let seconds = max(0, Int(Date().timeIntervalSince(date)))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3600: return "\(seconds / 60)m"
+        case ..<86_400: return "\(seconds / 3600)h"
+        case ..<604_800: return "\(seconds / 86_400)d"
+        default: return "\(seconds / 604_800)w"
+        }
     }
 }
 
+/// Footer: who you are, whether isolation is available, and settings.
 struct BackendFooter: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
-            StatusDot(color: color)
-            Text(text).font(Theme.caption).foregroundStyle(Theme.muted).lineLimit(1)
-            Spacer()
+        HStack(spacing: 10) {
+            Text(initial)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.background)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Theme.foreground.opacity(0.85)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(Theme.body.weight(.medium)).lineLimit(1)
+                Text(connectionText).font(Theme.caption).foregroundStyle(Theme.subtle).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            RuntimeChip()
             if model.trustedHostAcknowledged {
                 Image(systemName: "lock.open.fill").font(.system(size: 10)).foregroundStyle(.orange)
-                    .help("Trusted-host launches allowed until Odessus quits")
+                    .help("Trusted-host launches allowed until Odessus quits (revoke in Settings)")
             }
             IconButton(symbol: "gearshape", help: "Settings (⌘,)") { SettingsOpener.open() }
         }
-        .padding(.leading, 16).padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.leading, 14).padding(.trailing, 8)
+        .frame(height: 52)
         .overlay(alignment: .top) { HLine() }
     }
 
-    private var color: Color {
-        switch model.connection {
-        case .connecting: Theme.subtle
-        case .failed: .red
-        case .connected: model.overview?.hostBackend?.ready == true ? .green : .orange
-        }
+    private var name: String {
+        NSFullUserName().split(separator: " ").first.map(String.init) ?? NSUserName()
     }
 
-    private var text: String {
+    private var initial: String { String(name.prefix(1)).uppercased() }
+
+    private var connectionText: String {
         switch model.connection {
-        case .connecting: return "Connecting…"
-        case .failed: return "Disconnected"
-        case .connected:
-            guard let backend = model.overview?.hostBackend, let mode = backend.mode else {
-                return model.overview?.isReady == false ? "Control store unavailable" : "Connected"
-            }
-            return IsolationLabel.describe(mode).title + (backend.ready == true ? "" : " · not ready")
+        case .connecting: "Connecting…"
+        case .failed: "Control plane disconnected"
+        case .connected: model.overview?.isReady == false ? "Control store unavailable" : "Local control plane"
         }
+    }
+}
+
+/// Container runtime status; click to start it when it's stopped.
+struct RuntimeChip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let info = model.runtime
+        let ready = info?.available == true
+        Button {
+            if !ready, info?.startable != nil { Task { await model.startContainerRuntime() } }
+        } label: {
+            HStack(spacing: 5) {
+                Circle().fill(ready ? Color.green : Theme.subtle).frame(width: 6, height: 6)
+                Text(ready ? "Docker" : "Docker off").font(Theme.caption.weight(.medium))
+                    .foregroundStyle(ready ? Theme.muted : Theme.subtle)
+            }
+            .padding(.horizontal, 8).frame(height: 22)
+            .background(Capsule().fill(Theme.pill))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var help: String {
+        guard let info = model.runtime else { return "Checking the container runtime…" }
+        if info.available == true {
+            return "Isolation available: \([info.kind, info.version].compactMap { $0 }.joined(separator: " "))"
+        }
+        if let app = info.startable { return "Docker isn't running — click to start \(app)" }
+        return "No container runtime: install OrbStack or Docker Desktop for isolated runs"
     }
 }
 
@@ -985,6 +1087,7 @@ struct Composer: View {
     @State private var profileId: String?
     @State private var prompt = ""
     @State private var repository: String?
+    @State private var isolation = "trusted_host"
 
     var body: some View {
         HarnessComposer(
@@ -994,6 +1097,7 @@ struct Composer: View {
             placeholder: "Run another task in \(Project(repository: session.repository, sessions: []).name)…",
             showsProject: false,
             evidenceDirectory: session.evidenceDirectory,
+            isolation: $isolation,
             onSubmit: send
         )
         .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 4)
@@ -1001,6 +1105,7 @@ struct Composer: View {
         .frame(maxWidth: .infinity)
         .onAppear {
             repository = session.repository
+            isolation = session.isolationMode == "docker" ? "docker" : "trusted_host"
             // Same harness by default; switch it from the agent pill.
             profileId = model.profile(session.profileId)?.isConnected == true
                 ? session.profileId : model.connectedProfiles.first?.id
@@ -1010,7 +1115,8 @@ struct Composer: View {
     private func send() async {
         guard let profileId, let repository else { return }
         let request = LaunchRequest(profileId: profileId, repository: repository,
-                                    prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    isolation: isolation)
         if await model.launch(request) { prompt = "" }
     }
 }

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -445,3 +446,83 @@ class TerminalSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not a terminal session"):
             control_plane.terminal_write(result.session.id, b"x")
         control_plane.cancel_session(result.session.id, "done")
+
+
+class MultiAgentSessionTests(unittest.TestCase):
+    setUp = ControlPlaneTests.setUp
+
+    def test_second_agent_shares_the_workspace_and_session_waits_for_it(self):
+        profile = replace(self.profile, display_name="sh", executable=Path("/bin/sh"))
+        store = _Store(profile)
+        control_plane = ControlPlane(store=store, profile_service=None, sessions_root=self.root / "sessions")
+        launched = control_plane.launch_session(
+            replace(self.request, prompt="", interactive=True), trusted_host_confirmation=True
+        )
+        session_id = launched.session.id
+
+        blocked = control_plane.add_agent(session_id, profile.id, prompt="", cols=80, rows=24,
+                                          trusted_host_confirmation=False)
+        self.assertEqual(blocked.status, "blocked")
+
+        joined = control_plane.add_agent(session_id, profile.id, prompt="", cols=80, rows=24,
+                                         trusted_host_confirmation=True)
+        self.assertEqual((joined.status, joined.pane), ("running", "1"))
+
+        # Agent 1 writes into the shared copy; the first agent reads it.
+        control_plane.terminal_write(session_id, b"echo shared > note.txt; echo WROTE\r", "1")
+        deadline = time.monotonic() + 5
+        while b"WROTE" not in control_plane.read_terminal(session_id, 0, 1 << 20, "1")[0]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        control_plane.terminal_write(session_id, b"cat note.txt; exit\r")
+        names = [pane["name"] for pane in control_plane.session_panes(session_id)]
+        self.assertEqual(names, ["sh", "sh"])
+
+        # The first agent has exited, but the session waits for agent 1.
+        time.sleep(0.5)
+        self.assertFalse(store.finished.is_set())
+        self.assertIn(b"shared", control_plane.read_terminal(session_id, 0, 1 << 20)[0])
+        control_plane.terminal_write(session_id, b"exit\r", "1")
+        self.assertTrue(store.finished.wait(5))
+
+        evidence = launched.session.evidence_directory
+        self.assertTrue((evidence / "terminal-1.txt").exists())
+        panes = json.loads((evidence / "panes.json").read_text())
+        self.assertEqual([pane["pane"] for pane in panes], ["0", "1"])
+        kinds = [json.loads(line)["kind"] for line in (evidence / "events.jsonl").read_text().splitlines()]
+        self.assertIn("agent_joined", kinds)
+        self.assertIn("agent_exited", kinds)
+        changes = json.loads((evidence / "changes.json").read_text())
+        self.assertIn("note.txt", changes["added"])
+        from odessus.evidence import verify_evidence
+        self.assertTrue(verify_evidence(evidence)["valid"])
+        self.assertEqual(
+            [pane["status"] for pane in control_plane.session_panes(session_id)], ["done", "done"]
+        )
+        self.assertIn(b"WROTE", control_plane.read_terminal(session_id, 0, 1 << 20, "1")[0])
+
+    def test_first_agent_cannot_be_closed_alone(self):
+        profile = replace(self.profile, display_name="sh", executable=Path("/bin/sh"))
+        control_plane = ControlPlane(store=_Store(profile), profile_service=None, sessions_root=self.root / "sessions")
+        launched = control_plane.launch_session(
+            replace(self.request, prompt="", interactive=True), trusted_host_confirmation=True
+        )
+        with self.assertRaisesRegex(ValueError, "stop the session"):
+            control_plane.close_agent(launched.session.id, "0")
+        control_plane.cancel_session(launched.session.id, "done")
+
+
+class IsolatedOutcomeTests(unittest.TestCase):
+    def test_only_a_clean_successful_run_completes(self):
+        from odessus.control_plane import isolated_outcome_state
+
+        good = {"result": {"status": "succeeded"}, "original_unchanged": True, "cleanup_status": "clean"}
+        self.assertEqual(isolated_outcome_state("completed", good), ManagedSessionState.COMPLETED)
+        for change in (
+            {"result": {"status": "failed"}},
+            {"original_unchanged": False},
+            {"cleanup_status": "incomplete"},
+        ):
+            self.assertEqual(isolated_outcome_state("completed", {**good, **change}), ManagedSessionState.FAILED)
+        self.assertEqual(isolated_outcome_state("cancelled", good), ManagedSessionState.FAILED)
+        self.assertEqual(isolated_outcome_state("completed", {}), ManagedSessionState.FAILED)

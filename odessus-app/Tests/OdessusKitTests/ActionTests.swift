@@ -138,3 +138,52 @@ final class ChunkBox: @unchecked Sendable {
     func append(_ size: Int) { lock.withLock { stored.append(size) } }
     var sizes: [Int] { lock.withLock { stored } }
 }
+
+final class MultiAgentClientTests: XCTestCase {
+    func testAddAgentAndPanesDecode() async throws {
+        let box = ParamsBox()
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            box.set(method, params)
+            if method == "session_add_agent" { return [ok(id, #"{"status":"running","pane":"2"}"#)] }
+            return [ok(id, #"{"status":"ready","panes":[{"pane":"0","profile_id":"p","name":"claude","status":"working","exit_code":null},{"pane":"2","name":"codex","status":"done","exit_code":0}]}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+        let joined = try await client.addAgent(sessionId: "s", profileId: "p2", trustedHostConfirmed: true)
+        XCTAssertEqual(joined.pane, "2")
+        XCTAssertEqual(box.params?["trusted_host_confirmation"], .bool(true))
+        let panes = try await client.sessionPanes(sessionId: "s")
+        XCTAssertEqual(panes.panes?.map(\.name), ["claude", "codex"])
+        XCTAssertEqual(panes.panes?.first?.isMain, true)
+        XCTAssertEqual(panes.panes?.last?.exitCode, 0)
+        await client.close()
+    }
+}
+
+final class IsolationClientTests: XCTestCase {
+    func testDockerLaunchIsHeadlessAndOptionsDecode() async throws {
+        let request = LaunchRequest(profileId: "p", repository: "/r", prompt: "x", interactive: true, isolation: "docker")
+        XCTAssertFalse(request.interactive, "isolated runs are headless")
+        XCTAssertTrue(request.stream)
+
+        let json = #"{"status":"ready","options":[{"mode":"trusted_host","available":true,"reason":null,"fix":null,"can_start_runtime":false},{"mode":"docker","available":false,"reason":"Docker isn't running","fix":"Start OrbStack","can_start_runtime":true}]}"#
+        let client = AdapterClient(transport: adapter { _, id in [ok(id, json)] })
+        try await client.start()
+        let options = try await client.isolationOptions(profileId: "p")
+        XCTAssertEqual(options.options?.last?.canStartRuntime, true)
+        XCTAssertEqual(options.options?.last?.fix, "Start OrbStack")
+        await client.close()
+    }
+
+    func testCreatedAtParses() async throws {
+        let json = #"{"status":"ready","sessions":[{"id":"0b1c2d3e-aaaa-bbbb-cccc-111122223333","profile_id":"p","repository":"/r","workspace":"/w","execution_mode":"isolated","isolation_mode":"docker","state":"completed","process_id":null,"evidence_directory":"/e","created_at":"2026-11-20T16:49:16.305473+05:30"}]}"#
+        let client = AdapterClient(transport: adapter { _, id in [ok(id, json)] })
+        try await client.start()
+        let document = try await client.sessions()
+        let session = try XCTUnwrap(document.sessions?.first)
+        XCTAssertNotNil(session.createdDate)
+        XCTAssertTrue(session.isIsolated)
+        await client.close()
+    }
+}

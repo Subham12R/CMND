@@ -245,6 +245,8 @@ class ManagedSession:
     evidence_directory: Path
     state: ManagedSessionState = ManagedSessionState.QUEUED
     process_id: int | None = None
+    # When the control store created the record; display only.
+    created_at: datetime | None = None
 
     def validate(self) -> None:
         for name, path in (

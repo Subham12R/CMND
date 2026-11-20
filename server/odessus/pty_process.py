@@ -70,6 +70,7 @@ class PtyHostProcess:
         self._grace = termination_grace_seconds
         self._output = _BoundedOutput(MAX_TERMINAL_BUFFER_BYTES)
         self._input_bytes = 0
+        self._last_output_at = 0.0
         self._exit_code: int | None = None
         self._exited = threading.Event()
         self._cancel_requested = threading.Event()
@@ -94,6 +95,18 @@ class PtyHostProcess:
     @property
     def exited(self) -> bool:
         return self._exited.is_set()
+
+    @property
+    def exit_code(self) -> int | None:
+        return self._exit_code
+
+    def activity(self, *, quiet_seconds: float = 1.5) -> str:
+        """herdr-style status from what the screen is doing: working/idle/done."""
+        if self._exited.is_set():
+            return "done"
+        if self._last_output_at and time.monotonic() - self._last_output_at < quiet_seconds:
+            return "working"
+        return "idle"
 
     def read_output(self, *, stdout_offset: int, stderr_offset: int, max_bytes: int) -> HostProcessOutput:
         if stdout_offset < 0 or stderr_offset < 0 or max_bytes <= 0:
@@ -173,6 +186,7 @@ class PtyHostProcess:
             if not chunk:
                 break
             self._output.append("stdout", chunk)
+            self._last_output_at = time.monotonic()
 
     def _wait_loop(self) -> None:
         try:

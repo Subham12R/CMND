@@ -120,45 +120,64 @@ struct ProjectMenu: View {
     }
 }
 
-/// Execution mode. Only modes the control plane can launch agents in are
-/// selectable; the rest are listed with the reason, never faked.
-struct ModeMenu: View {
+/// Where the agent runs. Options come from the control plane per agent; an
+/// unavailable mode is listed with its exact reason, never hidden or faked.
+struct IsolationMenu: View {
     @Environment(AppModel.self) private var model
+    @Binding var isolation: String
+    let profileId: String?
 
     var body: some View {
-        let description = IsolationLabel.describe("trusted_host")
+        let options = profileId.flatMap { model.isolationOptions[$0] } ?? []
+        let docker = options.first { $0.mode == "docker" }
         PillMenu {
-            Section("Agent sessions run in") {
-                Button {} label: { Label("\(description.title)", systemImage: "checkmark") }
-            }
-            Section("Not available for agent sessions yet") {
-                ForEach(["docker", "docker_sandbox", "apple_virtualization"], id: \.self) { mode in
-                    Text(IsolationLabel.describe(mode).title + backendNote(mode))
+            Section("Run this agent") {
+                Button { select("trusted_host") } label: {
+                    Label("On this Mac — not isolated", systemImage: isolation == "trusted_host" ? "checkmark" : "laptopcomputer")
                 }
+                if let docker, docker.available {
+                    Button { select("docker") } label: {
+                        Label("In a Docker container — isolated, headless", systemImage: isolation == "docker" ? "checkmark" : "shippingbox")
+                    }
+                } else {
+                    Button {} label: {
+                        Label("Docker container — \(docker?.reason ?? "checking…")", systemImage: "shippingbox")
+                    }
+                    .disabled(true)
+                    if let fix = docker?.fix, docker?.canStartRuntime != true {
+                        Text("Fix: \(fix)")
+                    }
+                }
+            }
+            if docker?.canStartRuntime == true {
+                Button("\(docker?.fix ?? "Start Docker")") { Task { await model.startContainerRuntime() } }
             }
             Divider()
-            Button(model.trustedHostAcknowledged ? "Revoke trusted-host acknowledgement" : "About trusted host…") {
-                if model.trustedHostAcknowledged {
-                    model.revokeTrustedHost()
-                } else {
-                    model.pendingLaunch = nil
-                    model.sheet = .trust
-                }
+            if model.trustedHostAcknowledged {
+                Button("Revoke trusted-host acknowledgement") { model.revokeTrustedHost() }
+            } else {
+                Button("About running on this Mac…") { model.pendingLaunch = nil; model.sheet = .trust }
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: model.trustedHostAcknowledged ? "lock.open.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text("Trusted host").font(.system(size: 13, weight: .medium))
+                if isolation == "docker" {
+                    Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue)
+                    Text("Docker").font(.system(size: 13, weight: .medium))
+                } else {
+                    Image(systemName: model.trustedHostAcknowledged ? "lock.open.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
+                    Text("This Mac").font(.system(size: 13, weight: .medium))
+                }
             }
         }
-        .help("Agents run directly on this Mac, without isolation")
+        .help(isolation == "docker"
+              ? "Isolated: hardened container, only the agent's provider is reachable, key injected from your secret store"
+              : "Not isolated: the agent runs directly on this Mac as you")
+        .task(id: profileId) { await model.loadIsolationOptions(for: profileId) }
     }
 
-    private func backendNote(_ mode: String) -> String {
-        guard let backend = model.overview?.hostBackend, backend.mode == mode else { return "" }
-        return backend.ready == true ? " · backend ready" : " · backend not ready"
+    private func select(_ mode: String) {
+        withAnimation(Motion.snappy) { isolation = mode }
     }
 }
 
@@ -186,11 +205,14 @@ struct NewSessionView: View {
                 repository: $model.draft.repository,
                 profileId: $model.draft.profileId,
                 prompt: $model.draft.prompt,
-                placeholder: model.draft.terminal
-                    ? "Optional first message — the agent's own terminal opens either way…"
-                    : "Describe a task for a headless run…",
+                placeholder: model.draft.isolation == "docker"
+                    ? "Describe a task — it runs in an isolated container…"
+                    : model.draft.terminal
+                        ? "Optional first message — the agent's own terminal opens either way…"
+                        : "Describe a task for a headless run…",
                 showsProject: true,
                 terminal: $model.draft.terminal,
+                isolation: $model.draft.isolation,
                 onSubmit: submit
             )
             .focused($focused)
@@ -220,7 +242,7 @@ struct NewSessionView: View {
         guard let repository = model.draft.repository, let profileId = model.draft.profileId else { return }
         let prompt = model.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = LaunchRequest(profileId: profileId, repository: repository, prompt: prompt,
-                                    interactive: model.draft.terminal)
+                                    interactive: model.draft.terminal, isolation: model.draft.isolation)
         if await model.launch(request) { model.draft.prompt = "" }
     }
 }
@@ -236,6 +258,8 @@ struct HarnessComposer: View {
     var evidenceDirectory: String?
     /// When bound, shows the Terminal / Headless switch.
     var terminal: Binding<Bool>? = nil
+    /// When bound, shows the isolation selector instead of a fixed label.
+    var isolation: Binding<String>? = nil
     var onSubmit: () async -> Void
     @FocusState private var editorFocused: Bool
 
@@ -282,8 +306,12 @@ struct HarnessComposer: View {
                     .help(evidenceDirectory)
                 }
                 AgentMenu(profileId: $profileId)
-                if let terminal { RunStyleSwitch(terminal: terminal) }
-                ModeMenu()
+                if let isolation {
+                    IsolationMenu(isolation: isolation, profileId: profileId)
+                }
+                if let terminal {
+                    RunStyleSwitch(terminal: terminal, forcedHeadless: isolation?.wrappedValue == "docker")
+                }
                 Spacer()
                 if prompt.count > maxPromptCharacters / 2 {
                     Text("\(prompt.count)/\(maxPromptCharacters)").font(Theme.caption).foregroundStyle(Theme.subtle).monospacedDigit()
@@ -312,7 +340,8 @@ struct HarnessComposer: View {
     private var canSubmit: Bool {
         repository != nil && repositoryIssue == nil
             && profileId.flatMap { model.profile($0) }?.isConnected == true
-            && (terminal?.wrappedValue == true || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && ((terminal?.wrappedValue == true && isolation?.wrappedValue != "docker")
+                || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && prompt.count <= maxPromptCharacters && !model.isLaunching
     }
 
@@ -325,18 +354,24 @@ struct HarnessComposer: View {
 /// Terminal (the agent's own UI, interactive) or Headless (streamed, one-shot).
 struct RunStyleSwitch: View {
     @Binding var terminal: Bool
+    var forcedHeadless = false
 
     var body: some View {
+        let showsTerminal = terminal && !forcedHeadless
         HStack(spacing: 2) {
-            option("Terminal", symbol: "terminal", on: terminal) { terminal = true }
-            option("Headless", symbol: "text.alignleft", on: !terminal) { terminal = false }
+            option("Terminal", symbol: "terminal", on: showsTerminal) { terminal = true }
+                .disabled(forcedHeadless)
+                .opacity(forcedHeadless ? 0.4 : 1)
+            option("Headless", symbol: "text.alignleft", on: !showsTerminal) { terminal = false }
         }
         .padding(2)
         .background(Capsule().fill(Theme.pill))
         .overlay(Capsule().strokeBorder(Theme.pillBorder))
-        .help(terminal
-              ? "Opens the agent's own interactive terminal: sign in, approve tools, chat"
-              : "Runs once without a terminal and streams the output")
+        .help(forcedHeadless
+              ? "Isolated runs are headless for now; terminals run on this Mac"
+              : terminal
+                ? "Opens the agent's own interactive terminal: sign in, approve tools, chat"
+                : "Runs once without a terminal and streams the output")
     }
 
     private func option(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {

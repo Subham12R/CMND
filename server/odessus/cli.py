@@ -133,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=argparse.SUPPRESS,
     )
+    run_parser.add_argument("--session-id", default=None, help=argparse.SUPPRESS)
     run_parser.add_argument("guest_argv", nargs=argparse.REMAINDER)
 
     agent_parser = commands.add_parser(
@@ -643,6 +644,8 @@ def run_task(args) -> int:
         config_issues=apple_config_issues,
     )
     docker_options = _docker_options(args, secret_env)
+    if args.session_id:
+        docker_options["session_label"] = args.session_id
     executors = {
         "wasmtime": lambda ws, req: WasmtimeExecutor(ws),
         "docker": lambda ws, req, options=docker_options: DockerExecutor(
@@ -673,7 +676,9 @@ def run_task(args) -> int:
         approval_granted=args.approve_high,
         redact_secrets=tuple(secret_env.values()),
     )
-    outcome = runner.run(args.repository, requirements, request=request)
+    outcome = runner.run(
+        args.repository, requirements, request=request, session_id=args.session_id
+    )
 
     if args.json:
         _print_json(_outcome_document(outcome))

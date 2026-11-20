@@ -54,6 +54,16 @@ Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
   injected from the secret store; the token value appears in no evidence file;
   evidence verifies intact. Recording: `docs/proof/docker-egress-claude.typescript`
   (replay with `script -p`), plain log alongside.
+- 2026-11-20 (later): multi-agent terminal sessions (herdr-style panes in one
+  shared working copy: `session_add_agent/close_agent/panes`, per-pane
+  transcripts, `panes.json`); isolated Docker launches from the app
+  (`isolation: "docker"` supervises the proven `odessus run` path; containers
+  and networks labelled `odessus.session=<id>` for cancel cleanup;
+  `isolation_options`, `container_runtime`, `runtime_start`); runtime detection
+  tries every Docker context; SwiftTerm misread `CSI > 4;2 m` as underline,
+  filtered in `TerminalOutputFilter`; keyboard shortcuts (⌘/); sidebar titles,
+  times and hover menus. Next: persistent session daemon; container images
+  for agents other than claude; interactive terminals inside containers.
 - Next human action: install `sbx` and run Phase 0 of the plan; the policy
   parser and exec wrapper are guesses until then and fail closed.
 - Deliberately not done: no vendor binary was decompiled (Cursor's Merkle

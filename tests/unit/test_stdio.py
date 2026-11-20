@@ -972,15 +972,15 @@ class _TerminalControlPlane:
     def shutdown(self):
         pass
 
-    def read_terminal(self, session_id, offset, max_bytes):
+    def read_terminal(self, session_id, offset, max_bytes, pane="0"):
         data = b"\x1b[1mhello\x1b[0m"[offset:]
         return data, offset + len(data), False
 
-    def terminal_write(self, session_id, data):
+    def terminal_write(self, session_id, data, pane="0"):
         self.writes.append(data)
         return len(data)
 
-    def terminal_resize(self, session_id, cols, rows):
+    def terminal_resize(self, session_id, cols, rows, pane="0"):
         if cols < 20:
             raise ValueError("terminal size is out of range")
         self.resizes.append((cols, rows))
@@ -1013,3 +1013,39 @@ class TerminalMethodTests(unittest.TestCase):
         self.assertEqual(self.call(adapter, "terminal_write", {"session_id": self.SESSION, "data": "%%%"})["status"], "blocked")
         self.assertEqual(self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": -1})["status"], "blocked")
         self.assertEqual(self.call(adapter, "terminal_read", {"session_id": "nope", "cursor": 0})["status"], "blocked")
+
+
+class _PaneControlPlane(_TerminalControlPlane):
+    def __init__(self):
+        super().__init__()
+        self.joined = []
+        self.closed = []
+
+    def add_agent(self, session_id, profile_id, *, prompt, cols, rows, trusted_host_confirmation):
+        self.joined.append((profile_id, prompt, cols, rows, trusted_host_confirmation))
+        return LaunchSessionResult(status="running", pane="1")
+
+    def close_agent(self, session_id, pane):
+        if pane == "0":
+            raise ValueError("stop the session to end its first agent")
+        self.closed.append(pane)
+
+    def session_panes(self, session_id):
+        return [{"pane": "0", "name": "claude", "status": "working"}, {"pane": "1", "name": "codex", "status": "idle"}]
+
+
+class MultiAgentMethodTests(TerminalMethodTests):
+    def test_add_list_and_close_agents(self):
+        plane = _PaneControlPlane()
+        adapter = StdioAdapter(_Store(), control_plane=plane)
+        joined = self.call(adapter, "session_add_agent", {
+            "session_id": self.SESSION, "profile_id": "15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6",
+            "trusted_host_confirmation": True, "cols": 90, "rows": 25,
+        })
+        self.assertEqual(joined, {"status": "running", "pane": "1"})
+        self.assertEqual(plane.joined[0][1:], ("", 90, 25, True))
+        panes = self.call(adapter, "session_panes", {"session_id": self.SESSION})
+        self.assertEqual([p["status"] for p in panes["panes"]], ["working", "idle"])
+        self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "1"}), {"status": "ready"})
+        self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "0"})["status"], "blocked")
+        self.assertEqual(self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": 0, "pane": "x"})["status"], "blocked")

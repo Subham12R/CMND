@@ -48,6 +48,23 @@ class ContainerRuntimeTests(unittest.TestCase):
         self.assertEqual(report.kind, ContainerRuntimeKind.DOCKER_DESKTOP)
         self.assertEqual(report.docker_prefix, ("docker",))
 
+    def test_tries_other_contexts_when_the_active_one_is_down(self):
+        runner = _Runner({
+            ("orbctl", "status"): subprocess.CompletedProcess([], 0, "Stopped\n", ""),
+            ("docker", "context", "show"): subprocess.CompletedProcess([], 0, "orbstack\n", ""),
+            ("docker", "context", "ls", "--format", "{{.Name}}"): subprocess.CompletedProcess(
+                [], 0, "default\norbstack *\ncolima\n", ""),
+            ("docker", "--context", "colima", "info", "--format", "{{.ServerVersion}}"): subprocess.CompletedProcess(
+                [], 0, "26.1.0\n", ""),
+        })
+
+        report = resolve_container_runtime(runner=runner, which=lambda name: f"/bin/{name}")
+
+        self.assertTrue(report.available)
+        self.assertEqual(report.docker_prefix, ("docker", "--context", "colima"))
+        self.assertEqual(report.kind, ContainerRuntimeKind.DOCKER_COMPATIBLE)
+        self.assertNotIn(["docker", "context", "use", "colima"], runner.calls)
+
     def test_reports_named_unavailable_state(self):
         report = resolve_container_runtime(
             runner=_Runner({}),

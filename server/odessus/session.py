@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import threading
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,8 +98,13 @@ class SessionRunner:
         *,
         metadata_only: bool = False,
         request: ExecutionRequest | None = None,
+        session_id: str | None = None,
     ) -> SessionOutcome:
-        session_id = uuid.uuid4().hex
+        # A caller (the control plane) may fix the id so the evidence location
+        # is known before the run starts.
+        if session_id is not None and not re.fullmatch(r"[0-9a-f]{32}", session_id):
+            raise ValueError("session_id must be 32 lowercase hex characters")
+        session_id = session_id or uuid.uuid4().hex
 
         if not self._slots.acquire(blocking=False):
             return self._capacity_rejected(session_id, requirements)

@@ -33,8 +33,17 @@ public struct ManagedSession: Decodable, Sendable, Equatable, Identifiable {
     public let state: String
     public let processId: Int?
     public let evidenceDirectory: String
+    /// ISO-8601 creation time from the control store.
+    public let createdAt: String?
 
     public var shortId: String { String(id.prefix(8)) }
+    public var createdDate: Date? {
+        guard let createdAt else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: createdAt) ?? ISO8601DateFormatter().date(from: createdAt)
+    }
+    public var isIsolated: Bool { IsolationLabel.describe(isolationMode).strength != .none }
     public var isActive: Bool { ["queued", "running", "approval_pending"].contains(state) }
 }
 

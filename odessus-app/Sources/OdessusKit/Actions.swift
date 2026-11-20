@@ -39,6 +39,8 @@ public struct SessionMutation: Decodable, Sendable, Equatable {
     public let reason: String?
     public let session: ManagedSession?
     public let decision: PolicyDecisionSummary?
+    /// Set when an agent joined an existing session.
+    public let pane: String?
 
     /// True when the only thing in the way is the trusted-host acknowledgement.
     public var needsTrustedHostAcknowledgement: Bool {
@@ -68,16 +70,20 @@ public struct LaunchRequest: Sendable, Equatable {
     public var stream: Bool
     /// Run the agent's own terminal UI under a PTY instead of headless.
     public var interactive: Bool
+    /// "trusted_host" or "docker" (headless only).
+    public var isolation: String
     public var cols: Int
     public var rows: Int
 
     public init(profileId: String, repository: String, prompt: String,
-                interactive: Bool = false, cols: Int = 120, rows: Int = 32) {
+                interactive: Bool = false, isolation: String = "trusted_host",
+                cols: Int = 120, rows: Int = 32) {
         self.profileId = profileId
         self.repository = repository
         self.prompt = prompt
-        self.interactive = interactive
-        self.stream = !interactive
+        self.isolation = isolation
+        self.interactive = interactive && isolation == "trusted_host"
+        self.stream = !self.interactive
         self.cols = cols
         self.rows = rows
     }
@@ -118,6 +124,7 @@ extension AdapterClient {
             "trusted_host_confirmation": .bool(trustedHostConfirmed),
             "stream": .bool(launch.stream),
             "interactive": .bool(launch.interactive),
+            "isolation": .string(launch.isolation),
             "cols": .number(Double(launch.cols)),
             "rows": .number(Double(launch.rows)),
         ]), timeout: .seconds(30)).decode()
@@ -140,5 +147,48 @@ extension AdapterClient {
 
     public func routerModels() async throws -> RouterModels {
         try await request("router_models").decode()
+    }
+}
+
+/// Where an agent can run right now; an unavailable mode explains why.
+public struct IsolationOption: Decodable, Sendable, Equatable, Identifiable {
+    public let mode: String
+    public let available: Bool
+    public let reason: String?
+    public let fix: String?
+    public let canStartRuntime: Bool?
+
+    public var id: String { mode }
+}
+
+public struct IsolationOptions: Decodable, Sendable, Equatable {
+    public let status: String
+    public let reason: String?
+    public let options: [IsolationOption]?
+}
+
+public struct ContainerRuntimeInfo: Decodable, Sendable, Equatable {
+    public let status: String
+    public let available: Bool?
+    public let kind: String?
+    public let version: String?
+    public let issues: [String]?
+    /// An installed but stopped runtime the app can start ("OrbStack"/"Docker").
+    public let startable: String?
+}
+
+extension AdapterClient {
+    public func isolationOptions(profileId: String) async throws -> IsolationOptions {
+        try await request("isolation_options", params: .object(["profile_id": .string(profileId)]),
+                          timeout: .seconds(20)).decode()
+    }
+
+    public func containerRuntime() async throws -> ContainerRuntimeInfo {
+        try await request("container_runtime", timeout: .seconds(20)).decode()
+    }
+
+    /// Opens OrbStack (or Docker Desktop). Only from an explicit operator click.
+    public func startContainerRuntime() async throws -> TerminalWriteResult {
+        try await request("runtime_start", timeout: .seconds(20)).decode()
     }
 }

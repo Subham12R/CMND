@@ -8,6 +8,7 @@ enum ActiveSheet: Identifiable, Equatable {
     case cancelSession(String)
     case decideApproval(Approval, ApprovalVerdict)
     case connectProfile(AgentProfile)
+    case shortcuts
 
     var id: String {
         switch self {
@@ -15,6 +16,7 @@ enum ActiveSheet: Identifiable, Equatable {
         case .cancelSession(let id): "cancel-\(id)"
         case .decideApproval(let approval, let verdict): "approval-\(approval.id)-\(verdict.rawValue)"
         case .connectProfile(let profile): "connect-\(profile.id)"
+        case .shortcuts: "shortcuts"
         }
     }
 }
@@ -44,6 +46,10 @@ extension AppModel {
 
     func dismiss(_ id: UUID) {
         withAnimation(.easeOut(duration: 0.2)) { toasts.removeAll { $0.id == id } }
+    }
+
+    func performAction<T>(_ key: String, _ work: (AdapterClient) async throws -> T) async -> T? {
+        await perform(key, work)
     }
 
     private func perform<T>(_ key: String, _ work: (AdapterClient) async throws -> T) async -> T? {
@@ -161,7 +167,10 @@ extension AppModel {
             return false
         }
         pendingLaunch = nil
-        if !request.prompt.isEmpty { launchedPrompts[session.id] = request.prompt }
+        if !request.prompt.isEmpty {
+            launchedPrompts[session.id] = request.prompt
+            rememberTitle(request.prompt, for: session.id)
+        }
         if request.interactive { terminalSessions.insert(session.id) }
         remember(repository: request.repository)
         await refresh()
@@ -179,6 +188,10 @@ extension AppModel {
     func acknowledgeTrustedHost(resume: Bool) async {
         trustedHostAcknowledged = true
         closeSheets()
+        if resume, let agent = pendingAgent {
+            await addAgent(sessionId: agent.sessionId, profileId: agent.profileId)
+            return
+        }
         guard resume, let request = pendingLaunch else {
             notify(.info, "Trusted-host launches allowed", detail: "Until Odessus quits.")
             return

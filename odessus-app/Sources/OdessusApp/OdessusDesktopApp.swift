@@ -20,20 +20,7 @@ struct OdessusDesktopApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Session") { model.startNewSession() }
-                    .keyboardShortcut("n")
-            }
-            CommandGroup(after: .toolbar) {
-                Button("Refresh") { Task { await model.refresh() } }
-                    .keyboardShortcut("r")
-                Button(model.showsSidebar ? "Hide Sidebar" : "Show Sidebar") { model.showsSidebar.toggle() }
-                    .keyboardShortcut("s", modifiers: [.control, .command])
-                Button(model.showsInspector ? "Hide Changes" : "Show Changes") { model.showsInspector.toggle() }
-                    .keyboardShortcut("i", modifiers: [.option, .command])
-            }
-        }
+        .commands { AppCommands(model: model) }
 
         Settings {
             SettingsView()

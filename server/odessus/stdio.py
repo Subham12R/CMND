@@ -29,6 +29,8 @@ from odessus.control_store import (
     ExtensionResult,
     ManagedSessionListResult,
 )
+from odessus.agent_containers import docker_option, start_runtime, startable_runtime
+from odessus.container_runtime import resolve_container_runtime
 from odessus.evidence import verify_evidence
 from odessus.extensions import ExtensionManifest, load_extension_manifest
 from odessus.models import (
@@ -223,7 +225,8 @@ class StdioAdapter:
         params = request.get("params", {})
         if not isinstance(params, Mapping):
             return self._error(request_id, "invalid_request", "params must be an object")
-        if method in {"ping", "health", "overview", "profiles", "stats", "router_models"} and params:
+        if method in {"ping", "health", "overview", "profiles", "stats", "router_models",
+                      "container_runtime", "runtime_start"} and params:
             return self._error(request_id, "invalid_request", "params are not supported for this method")
 
         try:
@@ -261,6 +264,18 @@ class StdioAdapter:
                 result = self._session_launch(params)
             elif method == "session_cancel":
                 result = self._session_cancel(params)
+            elif method == "isolation_options":
+                result = self._isolation_options(params)
+            elif method == "container_runtime":
+                result = self._container_runtime()
+            elif method == "runtime_start":
+                result = self._runtime_start()
+            elif method == "session_add_agent":
+                result = self._session_add_agent(params)
+            elif method == "session_close_agent":
+                result = self._session_close_agent(params)
+            elif method == "session_panes":
+                result = self._session_panes(params)
             elif method == "terminal_read":
                 result = self._terminal_read(params)
             elif method == "terminal_write":
@@ -762,6 +777,7 @@ class StdioAdapter:
             "state": session.state.value,
             "process_id": session.process_id,
             "evidence_directory": str(session.evidence_directory),
+            "created_at": session.created_at.isoformat() if session.created_at else None,
         }
 
     @staticmethod
@@ -790,7 +806,7 @@ class StdioAdapter:
 
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
-        optional = {"router_decision", "stream", "interactive", "cols", "rows"}
+        optional = {"router_decision", "stream", "interactive", "cols", "rows", "isolation"}
         if not required.issubset(params) or set(params) - required - optional:
             return {
                 "status": "blocked",
@@ -807,6 +823,9 @@ class StdioAdapter:
         interactive = params.get("interactive", False)
         if not isinstance(interactive, bool):
             return {"status": "blocked", "reason": "interactive must be boolean"}
+        isolation = params.get("isolation", "trusted_host")
+        if isolation not in {"trusted_host", "docker"}:
+            return {"status": "blocked", "reason": "isolation must be trusted_host or docker"}
         cols, rows = params.get("cols", 120), params.get("rows", 32)
         if not isinstance(cols, int) or not isinstance(rows, int) or isinstance(cols, bool) or isinstance(rows, bool):
             return {"status": "blocked", "reason": "cols and rows must be integers"}
@@ -845,6 +864,7 @@ class StdioAdapter:
                     ),
                     stream=stream,
                     interactive=interactive,
+                    isolation=isolation,
                     cols=cols,
                     rows=rows,
                     # A person at a terminal works longer than a headless run.
@@ -873,8 +893,15 @@ class StdioAdapter:
         except ValueError:
             return {"status": "blocked", "reason": "session_id must be a UUID"}
 
+    @staticmethod
+    def _pane(params: Mapping[str, object]) -> str | None:
+        pane = params.get("pane", "0")
+        if not isinstance(pane, str) or not pane.isdigit() or len(pane) > 3:
+            return None
+        return pane
+
     def _terminal_read(self, params: Mapping[str, object]) -> dict[str, object]:
-        if set(params) != {"session_id", "cursor"}:
+        if set(params) - {"pane"} != {"session_id", "cursor"}:
             return {"status": "blocked", "reason": "session_id and cursor are required"}
         session_id = self._terminal_session_id(params)
         if isinstance(session_id, dict):
@@ -882,9 +909,12 @@ class StdioAdapter:
         cursor = params["cursor"]
         if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
             return {"status": "blocked", "reason": "cursor must be a non-negative integer"}
+        pane = self._pane(params)
+        if pane is None:
+            return {"status": "blocked", "reason": "pane must be a pane id"}
         try:
             data, next_cursor, ended = self._control_plane.read_terminal(
-                session_id, cursor, _TERMINAL_PAGE_BYTES
+                session_id, cursor, _TERMINAL_PAGE_BYTES, pane
             )
         except ControlPlaneUnavailable as error:
             return {"status": "unavailable", "reason": str(error)}
@@ -898,7 +928,7 @@ class StdioAdapter:
         }
 
     def _terminal_write(self, params: Mapping[str, object]) -> dict[str, object]:
-        if set(params) != {"session_id", "data"}:
+        if set(params) - {"pane"} != {"session_id", "data"}:
             return {"status": "blocked", "reason": "session_id and data are required"}
         session_id = self._terminal_session_id(params)
         if isinstance(session_id, dict):
@@ -907,14 +937,17 @@ class StdioAdapter:
         if not isinstance(raw, str):
             return {"status": "blocked", "reason": "data must be base64"}
         try:
+            pane = self._pane(params)
+            if pane is None:
+                raise ValueError("pane must be a pane id")
             data = base64.b64decode(raw, validate=True)
-            written = self._control_plane.terminal_write(session_id, data)
+            written = self._control_plane.terminal_write(session_id, data, pane)
         except (binascii.Error, ValueError) as error:
             return {"status": "blocked", "reason": str(error) or "data must be base64"}
         return {"status": "ready", "written": written}
 
     def _terminal_resize(self, params: Mapping[str, object]) -> dict[str, object]:
-        if set(params) != {"session_id", "cols", "rows"}:
+        if set(params) - {"pane"} != {"session_id", "cols", "rows"}:
             return {"status": "blocked", "reason": "session_id, cols and rows are required"}
         session_id = self._terminal_session_id(params)
         if isinstance(session_id, dict):
@@ -922,11 +955,121 @@ class StdioAdapter:
         cols, rows = params["cols"], params["rows"]
         if not isinstance(cols, int) or not isinstance(rows, int) or isinstance(cols, bool) or isinstance(rows, bool):
             return {"status": "blocked", "reason": "cols and rows must be integers"}
+        pane = self._pane(params)
+        if pane is None:
+            return {"status": "blocked", "reason": "pane must be a pane id"}
         try:
-            self._control_plane.terminal_resize(session_id, cols, rows)
+            self._control_plane.terminal_resize(session_id, cols, rows, pane)
         except ValueError as error:
             return {"status": "blocked", "reason": str(error)}
         return {"status": "ready"}
+
+    def _isolation_options(self, params: Mapping[str, object]) -> dict[str, object]:
+        """Where this agent can run right now; unavailable modes say why."""
+        if set(params) != {"profile_id"}:
+            return {"status": "blocked", "reason": "profile_id is required"}
+        raw = params["profile_id"]
+        try:
+            profile_id = UUID(raw) if isinstance(raw, str) else None
+        except ValueError:
+            profile_id = None
+        if profile_id is None:
+            return {"status": "blocked", "reason": "profile_id must be a UUID"}
+        loaded = self._store.get_agent_profile(profile_id)
+        if not loaded.available:
+            return {"status": "unavailable", "reason": loaded.reason or "control store unavailable"}
+        if loaded.profile is None:
+            return {"status": "blocked", "reason": "agent profile not found"}
+        docker = docker_option(loaded.profile.display_name)
+        return {
+            "status": "ready",
+            "options": [
+                {"mode": "trusted_host", "available": True, "reason": None, "fix": None,
+                 "can_start_runtime": False},
+                docker.document(),
+            ],
+        }
+
+    @staticmethod
+    def _container_runtime() -> dict[str, object]:
+        report = resolve_container_runtime()
+        return {
+            "status": "ready",
+            "available": report.available,
+            "kind": report.kind.value if report.kind is not None else None,
+            "version": report.server_version,
+            "issues": list(report.issues),
+            "startable": startable_runtime(),
+        }
+
+    @staticmethod
+    def _runtime_start() -> dict[str, object]:
+        started = start_runtime()
+        if started is None:
+            return {"status": "blocked", "reason": "neither OrbStack nor Docker Desktop is installed"}
+        return {"status": "ready", "started": started}
+
+    def _session_add_agent(self, params: Mapping[str, object]) -> dict[str, object]:
+        required = {"session_id", "profile_id", "trusted_host_confirmation"}
+        if not required.issubset(params) or set(params) - required - {"prompt", "cols", "rows"}:
+            return {"status": "blocked", "reason": "session_id, profile_id and trusted_host_confirmation are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        raw_profile, prompt = params["profile_id"], params.get("prompt", "")
+        confirmation = params["trusted_host_confirmation"]
+        cols, rows = params.get("cols", 100), params.get("rows", 30)
+        if not isinstance(raw_profile, str) or not isinstance(prompt, str) or not isinstance(confirmation, bool):
+            return {"status": "blocked", "reason": "invalid agent request"}
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (cols, rows)):
+            return {"status": "blocked", "reason": "cols and rows must be integers"}
+        try:
+            profile_id = UUID(raw_profile)
+            joined = self._control_plane.add_agent(
+                session_id, profile_id, prompt=prompt, cols=cols, rows=rows,
+                trusted_host_confirmation=confirmation,
+            )
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        document: dict[str, object] = {"status": joined.status}
+        if joined.reason:
+            document["reason"] = joined.reason
+        if joined.pane is not None:
+            document["pane"] = joined.pane
+        if joined.decision is not None:
+            document["decision"] = self._decision_document(joined.decision)
+        return document
+
+    def _session_close_agent(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id", "pane"}:
+            return {"status": "blocked", "reason": "session_id and pane are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        pane = self._pane(params)
+        if pane is None:
+            return {"status": "blocked", "reason": "pane must be a pane id"}
+        try:
+            self._control_plane.close_agent(session_id, pane)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready"}
+
+    def _session_panes(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id"}:
+            return {"status": "blocked", "reason": "session_id is required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        try:
+            panes = self._control_plane.session_panes(session_id)
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready", "panes": panes}
 
     def _session_evidence(self, params: Mapping[str, object]) -> dict[str, object]:
         """Read-only view of a session's git binding and changed paths.

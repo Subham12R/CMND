@@ -45,6 +45,14 @@ final class AppModel {
     var launchedPrompts: [String: String] = [:]
     /// Terminal sessions launched in this app run (evidence covers older ones).
     var terminalSessions: Set<String> = []
+    /// Agents in each terminal session, polled for the selected one.
+    var panes: [String: [AgentPane]] = [:]
+    var focusedPane: [String: String] = [:]
+    /// Where each agent may run right now, keyed by profile id.
+    var isolationOptions: [String: [IsolationOption]] = [:]
+    var runtime: ContainerRuntimeInfo?
+    var pendingAgent: (sessionId: String, profileId: String)?
+    private var pollCount = 0
 
     var selection: Selection = .newSession {
         didSet {
@@ -127,6 +135,11 @@ final class AppModel {
             self.approvals = a
             lastUpdated = Date()
             await refreshEvidence()
+            await refreshPanes()
+            pollCount += 1
+            if runtime == nil || pollCount % 5 == 0 {
+                runtime = try? await client.containerRuntime()
+            }
             if connection != .connected { connection = .connected }
         } catch {
             // Stop polling a dead adapter; the UI offers an explicit Retry.
@@ -216,6 +229,8 @@ struct SessionDraft: Equatable {
     var prompt = ""
     /// Agent's own terminal UI (default) or a headless streamed run.
     var terminal = true
+    /// "trusted_host" (this Mac) or "docker" (isolated, headless).
+    var isolation = "trusted_host"
 }
 
 enum Selection: Hashable {

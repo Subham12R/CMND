@@ -135,7 +135,11 @@ class DockerExecutor:
         egress_proxy_binary: Path | None = None,
         external_network: str = DEFAULT_EXTERNAL_NETWORK,
         runner: CommandRunner | None = None,
+        session_label: str | None = None,
     ) -> None:
+        # Labels every container/network so an interrupted session can be
+        # cleaned up precisely: `odessus.session=<id>`.
+        self.session_label = session_label
         self.workspace_root = workspace_root.expanduser().resolve()
         self.requirements = requirements
         self.image = image.reference if isinstance(image, DockerImage) else image
@@ -344,6 +348,11 @@ class DockerExecutor:
             for flag in ("--env", f"{key}={value}")
         ]
 
+    def _label_flags(self) -> list[str]:
+        if not self.session_label:
+            return []
+        return ["--label", f"odessus.session={self.session_label}"]
+
     def _hardening_flags(self) -> list[str]:
         """Least-privilege flags for the task container (not just the proxy).
 
@@ -418,6 +427,7 @@ class DockerExecutor:
             [
                 "network",
                 "create",
+                *self._label_flags(),
                 "--driver",
                 "bridge",
                 "--internal",
@@ -429,6 +439,7 @@ class DockerExecutor:
         self._run_checked(
             [
                 "create",
+                *self._label_flags(),
                 "--name",
                 proxy_name,
                 "--network",
@@ -484,6 +495,7 @@ class DockerExecutor:
         self._run_checked(
             [
                 "create",
+                *self._label_flags(),
                 "--name",
                 container_name,
                 *self._network_flags(),
@@ -651,6 +663,7 @@ class DockerExecutor:
             args = [
                 "run",
                 "--rm",
+                *self._label_flags(),
                 "--name",
                 container_name,
                 *self._network_flags(),
