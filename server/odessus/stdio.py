@@ -15,6 +15,7 @@ from odessus.control_plane import (
     ControlPlane,
     ControlPlaneUnavailable,
     LaunchRequest,
+    StageSpec,
 )
 from odessus.host_capabilities import HostBackendReport
 from odessus.control_store import (
@@ -29,7 +30,12 @@ from odessus.control_store import (
     ExtensionResult,
     ManagedSessionListResult,
 )
-from odessus.agent_containers import docker_option, start_runtime, startable_runtime
+from odessus.agent_containers import (
+    docker_option,
+    sbx_option,
+    start_runtime,
+    startable_runtime,
+)
 from odessus.container_runtime import resolve_container_runtime
 from odessus.evidence import verify_evidence
 from odessus.extensions import ExtensionManifest, load_extension_manifest
@@ -38,7 +44,9 @@ from odessus.models import (
     AgentCliProfile,
     ApprovalGrant,
     ApprovalStatus,
+    CustomPolicyNeeds,
     ExecutionMode,
+    ExecutionPreset,
     IsolationMode,
     ManagedSession,
     ManagedSessionState,
@@ -48,8 +56,14 @@ from odessus.models import (
     PolicyDecision,
     TaskRequirements,
 )
+from odessus.policy import classify_prompt_requirements, decide_with_preset
 from odessus.profiles import ProfileService
-from odessus.router import LocalRouter, RouterCandidate, RouterUnavailable
+from odessus.router import (
+    LocalRouter,
+    RouterCandidate,
+    RouterUnavailable,
+    recommend_profile_for_prompt,
+)
 
 
 PROTOCOL_VERSION = 1
@@ -262,6 +276,8 @@ class StdioAdapter:
                 result = self._sessions_document()
             elif method == "session_launch":
                 result = self._session_launch(params)
+            elif method == "session_launch_pipeline":
+                result = self._session_launch_pipeline(params)
             elif method == "session_cancel":
                 result = self._session_cancel(params)
             elif method == "isolation_options":
@@ -274,8 +290,14 @@ class StdioAdapter:
                 result = self._session_add_agent(params)
             elif method == "session_close_agent":
                 result = self._session_close_agent(params)
+            elif method == "session_stage_close":
+                result = self._session_stage_close(params)
             elif method == "session_panes":
                 result = self._session_panes(params)
+            elif method == "session_memory":
+                result = self._session_memory(params)
+            elif method == "policy_evaluate":
+                result = self._policy_evaluate(params)
             elif method == "terminal_read":
                 result = self._terminal_read(params)
             elif method == "terminal_write":
@@ -804,9 +826,67 @@ class StdioAdapter:
             "sessions": [self._session_document(session) for session in sessions],
         }
 
+    @staticmethod
+    def _parse_custom_needs(
+        raw: object,
+        *,
+        preset_fallback: str = "auto_route",
+        sbx_mode_fallback: str = "direct_mount",
+    ) -> CustomPolicyNeeds | None:
+        if raw is None and preset_fallback == "auto_route" and sbx_mode_fallback == "direct_mount":
+            return None
+        if raw is not None and not isinstance(raw, Mapping):
+            raise ValueError("custom_needs must be an object")
+        data = raw or {}
+        preset_str = str(data.get("preset", preset_fallback))
+        preset = ExecutionPreset(preset_str)
+        sbx_mode = str(data.get("sbx_mode", sbx_mode_fallback))
+        focus_pid = None
+        if data.get("focus_profile_id"):
+            focus_pid = UUID(str(data["focus_profile_id"]))
+        focus_name = (
+            str(data["focus_harness_name"])
+            if isinstance(data.get("focus_harness_name"), str)
+            else None
+        )
+        raw_hosts = data.get("allow_hosts", ())
+        if not isinstance(raw_hosts, (list, tuple)) or any(
+            not isinstance(h, str) for h in raw_hosts
+        ):
+            raise ValueError("allow_hosts must be a list of strings")
+        raw_pipe = data.get("pipeline_harnesses", ())
+        if not isinstance(raw_pipe, (list, tuple)) or any(
+            not isinstance(p, str) for p in raw_pipe
+        ):
+            raise ValueError("pipeline_harnesses must be a list of strings")
+        dur = data.get("max_duration_seconds")
+        mem = data.get("max_memory_mb")
+        needs = CustomPolicyNeeds(
+            preset=preset,
+            focus_profile_id=focus_pid,
+            focus_harness_name=focus_name,
+            allow_hosts=tuple(h.strip() for h in raw_hosts if h.strip()),
+            max_duration_seconds=dur if isinstance(dur, int) and not isinstance(dur, bool) else None,
+            max_memory_mb=mem if isinstance(mem, int) and not isinstance(mem, bool) else None,
+            sbx_mode=sbx_mode,
+            pipeline_harnesses=tuple(p.strip() for p in raw_pipe if p.strip()),
+        )
+        needs.validate()
+        return needs
+
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
-        optional = {"router_decision", "stream", "interactive", "cols", "rows", "isolation"}
+        optional = {
+            "router_decision",
+            "stream",
+            "interactive",
+            "cols",
+            "rows",
+            "isolation",
+            "preset",
+            "sbx_mode",
+            "custom_needs",
+        }
         if not required.issubset(params) or set(params) - required - optional:
             return {
                 "status": "blocked",
@@ -824,8 +904,17 @@ class StdioAdapter:
         if not isinstance(interactive, bool):
             return {"status": "blocked", "reason": "interactive must be boolean"}
         isolation = params.get("isolation", "trusted_host")
-        if isolation not in {"trusted_host", "docker"}:
-            return {"status": "blocked", "reason": "isolation must be trusted_host or docker"}
+        if isolation not in {"trusted_host", "docker", "docker_sandbox"}:
+            return {
+                "status": "blocked",
+                "reason": "isolation must be trusted_host, docker, or docker_sandbox",
+            }
+        preset = params.get("preset", "auto_route")
+        if not isinstance(preset, str) or preset not in {e.value for e in ExecutionPreset}:
+            return {"status": "blocked", "reason": "invalid preset"}
+        sbx_mode = params.get("sbx_mode", "direct_mount")
+        if not isinstance(sbx_mode, str) or sbx_mode not in {"direct_mount", "clone"}:
+            return {"status": "blocked", "reason": "sbx_mode must be direct_mount or clone"}
         cols, rows = params.get("cols", 120), params.get("rows", 32)
         if not isinstance(cols, int) or not isinstance(rows, int) or isinstance(cols, bool) or isinstance(rows, bool):
             return {"status": "blocked", "reason": "cols and rows must be integers"}
@@ -844,8 +933,33 @@ class StdioAdapter:
             }
         try:
             profile_id = UUID(raw_profile_id)
-        except ValueError:
-            return {"status": "blocked", "reason": "profile_id must be a UUID"}
+            custom_needs = self._parse_custom_needs(
+                params.get("custom_needs"),
+                preset_fallback=preset,
+                sbx_mode_fallback=sbx_mode,
+            )
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+
+        if isolation == "trusted_host":
+            requirements = TaskRequirements(
+                network=NetworkAccess.HOST_DEFAULT,
+                agent_cli=True,
+                max_duration_seconds=(
+                    custom_needs.max_duration_seconds
+                    if custom_needs and custom_needs.max_duration_seconds
+                    else 30
+                ),
+                max_memory_mb=(
+                    custom_needs.max_memory_mb
+                    if custom_needs and custom_needs.max_memory_mb
+                    else 256
+                ),
+            )
+        else:
+            requirements = classify_prompt_requirements(
+                prompt, custom_needs=custom_needs
+            ).requirements
 
         try:
             launched = self._control_plane.launch_session(
@@ -853,10 +967,7 @@ class StdioAdapter:
                     profile_id=profile_id,
                     repository=Path(repository),
                     prompt=prompt,
-                    requirements=TaskRequirements(
-                        network=NetworkAccess.HOST_DEFAULT,
-                        agent_cli=True,
-                    ),
+                    requirements=requirements,
                     router_decision=(
                         dict(raw_router_decision)
                         if isinstance(raw_router_decision, Mapping)
@@ -867,6 +978,9 @@ class StdioAdapter:
                     isolation=isolation,
                     cols=cols,
                     rows=rows,
+                    preset=preset,
+                    sbx_mode=sbx_mode,
+                    custom_needs=custom_needs,
                     # A person at a terminal works longer than a headless run.
                     **({"timeout_seconds": 8 * 3600.0} if interactive else {}),
                 ),
@@ -981,12 +1095,14 @@ class StdioAdapter:
         if loaded.profile is None:
             return {"status": "blocked", "reason": "agent profile not found"}
         docker = docker_option(loaded.profile.display_name)
+        sbx = sbx_option(loaded.profile.display_name)
         return {
             "status": "ready",
             "options": [
                 {"mode": "trusted_host", "available": True, "reason": None, "fix": None,
-                 "can_start_runtime": False},
+                 "can_start_runtime": False, "fallback_mode": None, "modes": []},
                 docker.document(),
+                sbx.document(),
             ],
         }
 
@@ -1056,6 +1172,193 @@ class StdioAdapter:
         except ValueError as error:
             return {"status": "blocked", "reason": str(error)}
         return {"status": "ready"}
+
+    def _session_stage_close(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id", "pane"}:
+            return {"status": "blocked", "reason": "session_id and pane are required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        pane = self._pane(params)
+        if pane is None:
+            return {"status": "blocked", "reason": "pane must be a pane id"}
+        try:
+            self._control_plane.close_stage(session_id, pane)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready"}
+
+    def _session_launch_pipeline(self, params: Mapping[str, object]) -> dict[str, object]:
+        required = {"repository", "stages", "objective", "trusted_host_confirmation"}
+        optional = {"interactive", "cols", "rows", "custom_needs"}
+        if not required.issubset(params) or set(params) - required - optional:
+            return {
+                "status": "blocked",
+                "reason": "repository, stages, objective, and trusted_host_confirmation are required",
+            }
+        repository = params["repository"]
+        raw_stages = params["stages"]
+        objective = params["objective"]
+        confirmation = params["trusted_host_confirmation"]
+        interactive = params.get("interactive", False)
+        cols, rows = params.get("cols", 120), params.get("rows", 32)
+        if not isinstance(repository, str) or not isinstance(objective, str):
+            return {"status": "blocked", "reason": "repository and objective must be strings"}
+        if not isinstance(confirmation, bool) or not isinstance(interactive, bool):
+            return {"status": "blocked", "reason": "confirmation and interactive must be boolean"}
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (cols, rows)):
+            return {"status": "blocked", "reason": "cols and rows must be integers"}
+        if not isinstance(raw_stages, list) or not raw_stages:
+            return {"status": "blocked", "reason": "stages must be a non-empty list"}
+
+        stages: list[StageSpec] = []
+        for item in raw_stages:
+            if not isinstance(item, Mapping) or not isinstance(item.get("profile_id"), str):
+                return {"status": "blocked", "reason": "each stage requires profile_id"}
+            try:
+                pid = UUID(item["profile_id"])
+            except ValueError:
+                return {"status": "blocked", "reason": "stage profile_id must be a UUID"}
+            stage_prompt = item.get("prompt", "")
+            stage_inter = item.get("interactive", interactive)
+            stage_name = item.get("name")
+            if not isinstance(stage_prompt, str) or not isinstance(stage_inter, bool):
+                return {"status": "blocked", "reason": "invalid stage fields"}
+            stages.append(
+                StageSpec(
+                    profile_id=pid,
+                    prompt=stage_prompt,
+                    interactive=stage_inter,
+                    name=stage_name if isinstance(stage_name, str) else None,
+                )
+            )
+        try:
+            custom_needs = self._parse_custom_needs(
+                params.get("custom_needs"), preset_fallback="stage_pipeline"
+            )
+            launched = self._control_plane.launch_pipeline(
+                Path(repository),
+                stages,
+                objective=objective,
+                trusted_host_confirmation=confirmation,
+                interactive=interactive,
+                cols=cols,
+                rows=rows,
+                timeout_seconds=(8 * 3600.0 if interactive else 1800.0),
+                custom_needs=custom_needs,
+            )
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+
+        document: dict[str, object] = {"status": launched.status}
+        if launched.reason:
+            document["reason"] = launched.reason
+        if launched.session is not None:
+            document["session"] = self._session_document(launched.session)
+        if launched.decision is not None:
+            document["decision"] = self._decision_document(launched.decision)
+        return document
+
+    def _session_memory(self, params: Mapping[str, object]) -> dict[str, object]:
+        if set(params) != {"session_id"}:
+            return {"status": "blocked", "reason": "session_id is required"}
+        session_id = self._terminal_session_id(params)
+        if isinstance(session_id, dict):
+            return session_id
+        try:
+            memory = self._control_plane.get_session_memory(session_id)
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready", "memory": memory}
+
+    def _policy_evaluate(self, params: Mapping[str, object]) -> dict[str, object]:
+        if "prompt" not in params or set(params) - {
+            "prompt",
+            "preset",
+            "focus_profile_id",
+            "focus_harness_name",
+            "allow_hosts",
+        }:
+            return {"status": "blocked", "reason": "prompt is required"}
+        prompt = params["prompt"]
+        if not isinstance(prompt, str):
+            return {"status": "blocked", "reason": "prompt must be a string"}
+        preset_str = str(params.get("preset", "auto_route"))
+        if preset_str not in {e.value for e in ExecutionPreset}:
+            return {"status": "blocked", "reason": "invalid preset"}
+        raw_focus_id = params.get("focus_profile_id")
+        raw_focus_name = params.get("focus_harness_name")
+        allow_hosts = params.get("allow_hosts", ())
+        if not isinstance(allow_hosts, (list, tuple)) or any(
+            not isinstance(h, str) for h in allow_hosts
+        ):
+            return {"status": "blocked", "reason": "allow_hosts must be a list of strings"}
+        try:
+            custom_needs = CustomPolicyNeeds(
+                preset=ExecutionPreset(preset_str),
+                focus_profile_id=UUID(raw_focus_id) if isinstance(raw_focus_id, str) else None,
+                focus_harness_name=raw_focus_name if isinstance(raw_focus_name, str) else None,
+                allow_hosts=tuple(h.strip() for h in allow_hosts if h.strip()),
+            )
+            assessment = classify_prompt_requirements(prompt, custom_needs=custom_needs)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error)}
+
+        loaded = self._store.list_agent_profiles()
+        profiles = list(loaded.profiles) if loaded.available else []
+        candidates = tuple(
+            RouterCandidate(
+                id=str(p.id),
+                name=p.display_name,
+                readiness=p.readiness.value,
+            )
+            for p in profiles
+        )
+        rec_profile_id: str | None = None
+        rec_harness: str | None = None
+        rationale = assessment.rationale
+        agent_profile: AgentCliProfile | None = None
+        try:
+            router_dec = recommend_profile_for_prompt(
+                prompt,
+                candidates,
+                work_kind=assessment.work_kind,
+                focus_profile_id=str(custom_needs.focus_profile_id)
+                if custom_needs.focus_profile_id
+                else None,
+                focus_harness_name=custom_needs.focus_harness_name,
+            )
+            rec_profile_id = router_dec.recommended_profile_id
+            agent_profile = next(
+                (p for p in profiles if str(p.id) == rec_profile_id), None
+            )
+            rec_harness = agent_profile.display_name if agent_profile else None
+            rationale = f"{router_dec.rationale} {assessment.rationale}"
+        except RouterUnavailable:
+            pass
+
+        decision = decide_with_preset(
+            ExecutionPreset(preset_str),
+            assessment.requirements,
+            agent_profile=agent_profile,
+            launch_acknowledged=True,
+            custom_needs=custom_needs,
+        )
+        return {
+            "status": "ready",
+            "work_kind": assessment.work_kind.value,
+            "suggested_preset": assessment.suggested_preset.value,
+            "suggested_hosts": list(assessment.suggested_hosts),
+            "recommended_profile_id": rec_profile_id,
+            "recommended_harness": rec_harness,
+            "recommended_isolation": decision.isolation_mode.value,
+            "rationale": rationale,
+            "decision": self._decision_document(decision),
+        }
 
     def _session_panes(self, params: Mapping[str, object]) -> dict[str, object]:
         if set(params) != {"session_id"}:
@@ -1128,6 +1431,18 @@ class StdioAdapter:
                 if isinstance(item, str)
             ][:_MAX_EVIDENCE_PATHS]
         integrity = verify_evidence(directory) if (directory / "events.jsonl").exists() else None
+        memory_doc = _read_bounded_json(directory / "session_memory.json")
+        merkle_root = (
+            memory_doc.get("merkle_root")
+            if isinstance(memory_doc, dict) and isinstance(memory_doc.get("merkle_root"), str)
+            else None
+        )
+        err_prov = memory_doc.get("error_provenance") if isinstance(memory_doc, dict) else None
+        has_error = (
+            bool(err_prov.get("has_error"))
+            if isinstance(err_prov, dict)
+            else None
+        )
         return {
             "status": "ready",
             "session_id": str(session_id),
@@ -1135,6 +1450,8 @@ class StdioAdapter:
             "changes": changes,
             "source_changes": source_changes,
             "terminal": (directory / "terminal.json").exists(),
+            "merkle_root": merkle_root,
+            "has_error": has_error,
             "integrity": None if integrity is None else {
                 "valid": integrity["valid"],
                 "events": integrity["events"],

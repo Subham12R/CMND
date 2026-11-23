@@ -10,7 +10,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Protocol
+from typing import Mapping, Protocol, Sequence
 from uuid import UUID
 
 from odessus.control_store import (
@@ -26,14 +26,25 @@ from odessus.host_process import (
     HostProcessSupervisor,
     trusted_host_environment,
 )
-from odessus.agent_containers import AGENT_CONTAINERS, TASK_JSON, docker_option, isolated_argv
+from odessus.agent_containers import (
+    AGENT_CONTAINERS,
+    AGENT_PROVIDER_HOSTS,
+    TASK_JSON,
+    AgentContainer,
+    docker_option,
+    isolated_argv,
+    sbx_option,
+)
 from odessus.container_runtime import resolve_container_runtime
+from odessus.docker_sandbox_executor import remove_session_sandboxes
 from odessus.images import DockerImageError, resolve_docker_image
 from odessus.pty_process import PtyHostProcess
 from odessus.models import (
     AgentCliProfile,
     AgentProfileReadiness,
+    CustomPolicyNeeds,
     ExecutionMode,
+    ExecutionPreset,
     IsolationMode,
     ManagedSession,
     ManagedSessionState,
@@ -43,10 +54,11 @@ from odessus.models import (
     NetworkAccess,
     TaskRequirements,
 )
-from odessus.policy import decide_trusted_host
+from odessus.policy import decide_trusted_host, decide_with_preset
 from odessus.profiles import DiscoveredExecutable, ProfileService
 from odessus.git_context import inspect_git
-from odessus.merkle import DEFAULT_EXCLUDED_DIRECTORIES, MerkleTree
+from odessus.merkle import DEFAULT_EXCLUDED_DIRECTORIES, ErrorRecord, MerkleTree
+from odessus.session_memory import SessionMemory, StageRecord, save_tree_snapshot
 from odessus.workspace import (
     _excluded_relative_paths,
     create_workspace,
@@ -64,6 +76,14 @@ class ControlPlaneUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class StageSpec:
+    profile_id: UUID
+    prompt: str = ""
+    interactive: bool = False
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LaunchRequest:
     profile_id: UUID
     repository: Path
@@ -75,10 +95,13 @@ class LaunchRequest:
     stream: bool = False
     # Run the agent's own terminal UI under a PTY the operator drives.
     interactive: bool = False
-    # "trusted_host" (this Mac) or "docker" (proven allowlisted-egress path).
+    # "trusted_host", "docker", or "docker_sandbox".
     isolation: str = "trusted_host"
     cols: int = 120
     rows: int = 32
+    preset: str = "auto_route"
+    sbx_mode: str = "direct_mount"
+    custom_needs: CustomPolicyNeeds | None = None
 
     def validate(self) -> None:
         self.requirements.validate()
@@ -88,10 +111,14 @@ class LaunchRequest:
             raise ValueError("prompt must not be blank")
         if self.interactive and self.stream:
             raise ValueError("a terminal session cannot also be a streamed headless run")
-        if self.isolation not in {"trusted_host", "docker"}:
-            raise ValueError("isolation must be trusted_host or docker")
-        if self.isolation == "docker" and self.interactive:
+        if self.isolation not in {"trusted_host", "docker", "docker_sandbox"}:
+            raise ValueError("isolation must be trusted_host, docker, or docker_sandbox")
+        if self.isolation in {"docker", "docker_sandbox"} and self.interactive:
             raise ValueError("isolated runs are headless; terminals run on the trusted host")
+        if self.sbx_mode not in {"direct_mount", "clone"}:
+            raise ValueError("sbx_mode must be direct_mount or clone")
+        if self.custom_needs is not None:
+            self.custom_needs.validate()
         if self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if self.router_decision is not None:
@@ -194,6 +221,21 @@ class _RuntimeSession:
     # owns the evidence directory, so output is read from evidence files.
     isolated: bool = False
     task_file: Path | None = None
+    stage_lock: threading.RLock = field(default_factory=threading.RLock)
+    memory: SessionMemory | None = None
+    memory_baseline: MerkleTree | None = None
+    current_tree: MerkleTree | None = None
+    harness_session_ids: dict[str, str] = field(default_factory=dict)
+    closed_panes: set[str] = field(default_factory=set)
+    pipeline_stages: list[StageSpec] = field(default_factory=list)
+    stage_history_panes: list[dict[str, object]] = field(default_factory=list)
+    current_stage_index: int = 0
+    isolation_kind: str = "trusted_host"
+    sbx_mode: str = "direct_mount"
+    pipeline_interactive: bool = False
+    pipeline_cols: int = 120
+    pipeline_rows: int = 32
+    pipeline_objective: str = ""
 
 
 @dataclass(slots=True)
@@ -386,11 +428,22 @@ class ControlPlane:
         profile = profile_result.profile
         if request.isolation == "docker":
             return self._launch_isolated(request, profile, repository)
-        decision = decide_trusted_host(
-            request.requirements,
-            profile,
-            launch_acknowledged=trusted_host_confirmation,
-        )
+        if request.isolation == "docker_sandbox":
+            return self._launch_docker_sandbox(request, profile, repository)
+        if request.preset != "auto_route":
+            decision = decide_with_preset(
+                ExecutionPreset(request.preset),
+                request.requirements,
+                agent_profile=profile,
+                launch_acknowledged=trusted_host_confirmation,
+                custom_needs=request.custom_needs,
+            )
+        else:
+            decision = decide_trusted_host(
+                request.requirements,
+                profile,
+                launch_acknowledged=trusted_host_confirmation,
+            )
         if decision.selected_backend.value != "trusted_host":
             return LaunchSessionResult(
                 status="blocked",
@@ -444,6 +497,15 @@ class ControlPlane:
             )
             evidence.write_json("decision.json", decision)
             baseline = self._record_baseline(repository, evidence, self._sessions_root)
+            main_harness_sid = str(uuid.uuid4())
+            mem_baseline, mem_obj = self._create_initial_memory(
+                session=session,
+                objective=request.prompt or f"{profile.display_name} interactive session",
+                first_profile_name=profile.display_name,
+                first_pane=MAIN_PANE,
+                harness_session_id=main_harness_sid,
+                evidence=evidence,
+            )
             if request.router_decision is not None:
                 evidence.write_json("router.json", dict(request.router_decision))
                 recommended_profile_id = request.router_decision.get("recommended_profile_id")
@@ -515,6 +577,10 @@ class ControlPlane:
             completed=threading.Event(),
             baseline=baseline,
             main_name=profile.display_name,
+            memory=mem_obj,
+            memory_baseline=mem_baseline,
+            current_tree=mem_baseline,
+            harness_session_ids={MAIN_PANE: main_harness_sid},
         )
         with self._runtime_lock:
             self._runtime_sessions[session.id] = runtime
@@ -615,38 +681,136 @@ class ControlPlane:
                 )
             except (OSError, ValueError) as error:
                 return LaunchSessionResult(status="failed", decision=decision, reason=f"agent launch failed: {error}")
+            harness_sid = str(uuid.uuid4())
             runtime.panes[pane_id] = _Pane(pane_id, profile.id, profile.display_name, process)
+            runtime.harness_session_ids[pane_id] = harness_sid
         runtime.evidence.record_event(
             "agent_joined",
             {"pane": pane_id, "profile_id": str(profile.id), "name": profile.display_name,
-             "process_id": process.process_id},
+             "process_id": process.process_id, "harness_session_id": harness_sid},
         )
         return LaunchSessionResult(status="running", session=runtime.session, decision=decision, pane=pane_id)
 
     def close_agent(self, session_id: UUID, pane: str) -> None:
         if pane == MAIN_PANE:
             raise ValueError("stop the session to end its first agent")
-        self._terminal_runtime(session_id, pane).cancel()
-
-    def session_panes(self, session_id: UUID) -> list[dict[str, object]]:
-        """Every agent in a terminal session with a herdr-style status."""
         with self._runtime_lock:
             runtime = self._runtime_sessions.get(session_id)
-            extras = list(runtime.panes.values()) if runtime is not None else []
-        if runtime is not None and isinstance(runtime.process, PtyHostProcess):
-            panes = [{
-                "pane": MAIN_PANE, "profile_id": str(runtime.session.profile_id), "name": runtime.main_name,
-                "status": runtime.process.activity(), "exit_code": runtime.process.exit_code,
-            }]
-            panes += [{
-                "pane": pane.pane_id, "profile_id": str(pane.profile_id), "name": pane.name,
-                "status": pane.process.activity(), "exit_code": pane.process.exit_code,
-            } for pane in extras]
-            return panes
+            if runtime is not None:
+                runtime.closed_panes.add(pane)
+        self._terminal_runtime(session_id, pane).cancel()
+
+    def close_stage(self, session_id: UUID, pane: str) -> None:
+        """Close any active stage/pane (including pane '0') without discarding history."""
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+            if runtime is None:
+                raise ValueError("terminal session is not running")
+            if pane != MAIN_PANE and pane not in runtime.panes:
+                raise ValueError("agent pane not found")
+            runtime.closed_panes.add(pane)
+            proc = runtime.process if pane == MAIN_PANE else runtime.panes[pane].process
+        if runtime.evidence is not None:
+            runtime.evidence.record_event(
+                "stage_closed_by_operator",
+                {"pane": pane, "harness_session_id": runtime.harness_session_ids.get(pane)},
+            )
+        proc.cancel()
+
+    def get_session_memory(self, session_id: UUID) -> dict[str, object] | None:
+        """Return live unified session memory or archived evidence/session_memory.json."""
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+            if runtime is not None and runtime.memory is not None:
+                return runtime.memory.to_dict()
         session = next((item for item in self.list_sessions() if item.id == session_id), None)
         if session is None:
             raise ValueError("managed session not found")
-        if not (session.evidence_directory / "terminal.json").exists():
+        path = session.evidence_directory / "session_memory.json"
+        if not path.is_file():
+            return None
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def session_panes(self, session_id: UUID) -> list[dict[str, object]]:
+        """Every agent/stage in a session with herdr status and harness session id."""
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+            extras = list(runtime.panes.values()) if runtime is not None else []
+        if runtime is not None:
+            merkle_root = runtime.current_tree.root_hash if runtime.current_tree else None
+            if runtime.pipeline_stages:
+                recorded_panes = {str(item["pane"]): dict(item) for item in runtime.stage_history_panes}
+                panes: list[dict[str, object]] = []
+                for idx, stage in enumerate(runtime.pipeline_stages):
+                    p_id = str(idx)
+                    if p_id in recorded_panes:
+                        panes.append(recorded_panes[p_id])
+                    elif idx == runtime.current_stage_index:
+                        proc = runtime.process if idx == 0 else (runtime.panes[p_id].process if p_id in runtime.panes else None)
+                        status = (
+                            proc.activity()
+                            if isinstance(proc, PtyHostProcess)
+                            else ("queued" if proc is None or isinstance(proc, _NoopProcess) else "working")
+                        )
+                        panes.append({
+                            "pane": p_id,
+                            "profile_id": str(stage.profile_id),
+                            "name": stage.name or f"stage-{idx}",
+                            "status": status,
+                            "exit_code": getattr(proc, "exit_code", None),
+                            "harness_session_id": runtime.harness_session_ids.get(p_id),
+                            "stage_index": idx,
+                            "closed": p_id in runtime.closed_panes,
+                            "merkle_root": merkle_root,
+                        })
+                    else:
+                        panes.append({
+                            "pane": p_id,
+                            "profile_id": str(stage.profile_id),
+                            "name": stage.name or f"stage-{idx}",
+                            "status": "queued",
+                            "exit_code": None,
+                            "harness_session_id": runtime.harness_session_ids.get(p_id),
+                            "stage_index": idx,
+                            "closed": False,
+                            "merkle_root": merkle_root,
+                        })
+                return panes
+            if isinstance(runtime.process, PtyHostProcess):
+                panes = [{
+                    "pane": MAIN_PANE,
+                    "profile_id": str(runtime.session.profile_id),
+                    "name": runtime.main_name,
+                    "status": "done" if MAIN_PANE in runtime.closed_panes else runtime.process.activity(),
+                    "exit_code": runtime.process.exit_code,
+                    "harness_session_id": runtime.harness_session_ids.get(MAIN_PANE),
+                    "stage_index": 0,
+                    "closed": MAIN_PANE in runtime.closed_panes,
+                    "merkle_root": merkle_root,
+                }]
+                panes += [{
+                    "pane": pane.pane_id,
+                    "profile_id": str(pane.profile_id),
+                    "name": pane.name,
+                    "status": "done" if pane.pane_id in runtime.closed_panes else pane.process.activity(),
+                    "exit_code": pane.process.exit_code,
+                    "harness_session_id": runtime.harness_session_ids.get(pane.pane_id),
+                    "stage_index": int(pane.pane_id) if pane.pane_id.isdigit() else 0,
+                    "closed": pane.pane_id in runtime.closed_panes,
+                    "merkle_root": merkle_root,
+                } for pane in extras]
+                return panes
+        session = next((item for item in self.list_sessions() if item.id == session_id), None)
+        if session is None:
+            raise ValueError("managed session not found")
+        if (
+            not (session.evidence_directory / "terminal.json").exists()
+            and not (session.evidence_directory / "panes.json").exists()
+        ):
             raise ValueError("session is not a terminal session")
         try:
             recorded = json.loads((session.evidence_directory / "panes.json").read_text(encoding="utf-8"))
@@ -659,17 +823,49 @@ class ControlPlane:
         with self._runtime_lock:
             runtime.closing = True
             panes = list(runtime.panes.values())
-        summary = [{"pane": MAIN_PANE, "profile_id": str(runtime.session.profile_id), "name": runtime.main_name}]
-        for pane in panes:
+        main_record = next(
+            (r for r in runtime.memory.stage_history if r.pane_id == MAIN_PANE),
+            None,
+        ) if runtime.memory else None
+        summary: list[dict[str, object]] = [{
+            "pane": MAIN_PANE,
+            "profile_id": str(runtime.session.profile_id),
+            "name": runtime.main_name,
+            "stage_index": 0,
+            "harness_session_id": runtime.harness_session_ids.get(MAIN_PANE),
+            "exit_code": main_record.exit_code if main_record else getattr(runtime.process, "exit_code", None),
+            "merkle_root": main_record.root_after if main_record else None,
+            "closed": MAIN_PANE in runtime.closed_panes,
+        }]
+        for idx, pane in enumerate(panes, start=1):
             result = pane.process.wait(timeout_seconds=runtime.timeout_seconds)
             evidence.write_text_file(f"terminal-{pane.pane_id}.txt", result.stdout)
+            stage_rec = self._checkpoint_stage(
+                runtime,
+                stage_index=int(pane.pane_id) if pane.pane_id.isdigit() else idx,
+                pane_id=pane.pane_id,
+                profile_name=pane.name,
+                harness_session_id=runtime.harness_session_ids.get(pane.pane_id, ""),
+                exit_code=result.exit_code,
+                status=result.status,
+                error_excerpt=result.stderr or result.reason or "",
+            )
             evidence.record_event(
                 "agent_exited",
                 {"pane": pane.pane_id, "status": result.status, "exit_code": result.exit_code,
-                 "bytes_written": pane.process.input_bytes},
+                 "bytes_written": pane.process.input_bytes,
+                 "harness_session_id": runtime.harness_session_ids.get(pane.pane_id)},
             )
-            summary.append({"pane": pane.pane_id, "profile_id": str(pane.profile_id), "name": pane.name,
-                            "exit_code": result.exit_code})
+            summary.append({
+                "pane": pane.pane_id,
+                "profile_id": str(pane.profile_id),
+                "name": pane.name,
+                "stage_index": stage_rec.index if stage_rec else idx,
+                "harness_session_id": runtime.harness_session_ids.get(pane.pane_id),
+                "exit_code": result.exit_code,
+                "merkle_root": stage_rec.root_after if stage_rec else None,
+                "closed": pane.pane_id in runtime.closed_panes,
+            })
         if isinstance(runtime.process, PtyHostProcess):
             evidence.write_json("panes.json", summary)
 
@@ -688,25 +884,45 @@ class ControlPlane:
             raise ValueError("invalid terminal read")
         with self._runtime_lock:
             runtime = self._runtime_sessions.get(session_id)
-        if runtime is not None and isinstance(runtime.process, PtyHostProcess):
+        if runtime is not None and (isinstance(runtime.process, PtyHostProcess) or runtime.pipeline_stages):
             process = runtime.process if pane == MAIN_PANE else (
                 runtime.panes[pane].process if pane in runtime.panes else None
             )
+            if isinstance(process, PtyHostProcess) and pane not in runtime.closed_panes:
+                page = process.read_output(stdout_offset=offset, stderr_offset=0, max_bytes=max_bytes)
+                return page.stdout, page.stdout_cursor, process.exited
+            # Replay an already-finished or closed pipeline/agent pane while others continue.
+            if pane != MAIN_PANE and not pane.isdigit():
+                raise ValueError("agent pane not found")
+            ev_dir = runtime.session.evidence_directory
+            for candidate in (f"terminal-{pane}.txt", "stdout.txt" if pane == MAIN_PANE else ""):
+                if candidate and (ev_dir / candidate).is_file():
+                    transcript = (ev_dir / candidate).read_bytes()
+                    chunk = transcript[offset : offset + max_bytes]
+                    return chunk, offset + len(chunk), offset + len(chunk) >= len(transcript)
+            if runtime.pipeline_stages and pane.isdigit() and int(pane) < len(runtime.pipeline_stages):
+                return b"", 0, False
             if process is None:
                 raise ValueError("agent pane not found")
             page = process.read_output(stdout_offset=offset, stderr_offset=0, max_bytes=max_bytes)
-            return page.stdout, page.stdout_cursor, process.exited
+            return page.stdout, page.stdout_cursor, getattr(process, "exited", False)
 
         session = next((item for item in self.list_sessions() if item.id == session_id), None)
         if session is None:
             raise ValueError("managed session not found")
-        if not (session.evidence_directory / "terminal.json").exists():
+        if (
+            not (session.evidence_directory / "terminal.json").exists()
+            and not (session.evidence_directory / "panes.json").exists()
+        ):
             raise ValueError("session is not a terminal session")
         try:
             if pane != MAIN_PANE and not pane.isdigit():
                 raise ValueError("agent pane not found")
-            name = "stdout.txt" if pane == MAIN_PANE else f"terminal-{pane}.txt"
-            transcript = (session.evidence_directory / name).read_bytes()
+            transcript = b""
+            for candidate in (f"terminal-{pane}.txt", "stdout.txt" if pane == MAIN_PANE else ""):
+                if candidate and (session.evidence_directory / candidate).is_file():
+                    transcript = (session.evidence_directory / candidate).read_bytes()
+                    break
         except OSError:
             transcript = b""
         ended = session.state in {
@@ -744,13 +960,558 @@ class ControlPlane:
                 pane.process.cancel()
             runtime.process.cancel()
             if runtime.isolated:
-                self._remove_labelled_docker_objects(runtime.session.id.hex)
+                if runtime.isolation_kind == "docker_sandbox":
+                    remove_session_sandboxes(runtime.session.id.hex)
+                else:
+                    self._remove_labelled_docker_objects(runtime.session.id.hex)
             runtime.completed.wait(timeout=min(runtime.timeout_seconds, 2.0))
         return replace(
             session,
             state=ManagedSessionState.CANCELLED,
             process_id=None,
         )
+
+    # MARK: unified session memory & consecutive pipelines
+
+    def _create_initial_memory(
+        self,
+        *,
+        session: ManagedSession,
+        objective: str,
+        first_profile_name: str,
+        first_pane: str,
+        harness_session_id: str,
+        evidence: EvidenceWriter | None,
+    ) -> tuple[MerkleTree | None, SessionMemory | None]:
+        try:
+            baseline = MerkleTree.build(session.workspace, exclude_secrets=True)
+            save_tree_snapshot(session.workspace, baseline)
+            memory = SessionMemory(
+                session_id=str(session.id),
+                project=session.repository.name or "Odessus",
+                objective=objective,
+                merkle_root=baseline.root_hash,
+                active_stage={
+                    "index": 0,
+                    "pane": first_pane,
+                    "profile_name": first_profile_name,
+                    "harness_session_id": harness_session_id,
+                    "status": "running",
+                },
+            )
+            memory.save(session.workspace)
+            if evidence is not None:
+                evidence.write_json("session_memory.json", memory.to_dict())
+            return baseline, memory
+        except Exception as error:
+            if evidence is not None:
+                evidence.record_event(
+                    "evidence_degraded",
+                    {"stage": "session_memory_init", "error": type(error).__name__},
+                )
+            return None, None
+
+    def _checkpoint_stage(
+        self,
+        runtime: "_RuntimeSession",
+        *,
+        stage_index: int,
+        pane_id: str,
+        profile_name: str,
+        harness_session_id: str,
+        exit_code: int | None,
+        status: str,
+        error_excerpt: str = "",
+    ) -> StageRecord | None:
+        with runtime.stage_lock:
+            if runtime.memory is None or runtime.current_tree is None:
+                return None
+            try:
+                if not runtime.session.workspace.is_dir():
+                    return None
+                prev_tree = runtime.current_tree
+                new_tree, stage_diff = prev_tree.update(
+                    runtime.session.workspace,
+                    exclude_secrets=True,
+                )
+                save_tree_snapshot(runtime.session.workspace, new_tree)
+                root_before = prev_tree.root_hash
+                root_after = new_tree.root_hash
+                runtime.current_tree = new_tree
+
+                modified_paths = tuple(
+                    sorted(
+                        set(stage_diff.added)
+                        | set(stage_diff.modified)
+                        | set(stage_diff.removed)
+                    )
+                )
+                record = StageRecord(
+                    index=stage_index,
+                    profile_name=profile_name,
+                    status=status,
+                    exit_code=exit_code if exit_code is not None else -1,
+                    root_before=root_before,
+                    root_after=root_after,
+                    modified_paths=modified_paths,
+                    harness_session_id=harness_session_id,
+                    pane_id=pane_id,
+                )
+                runtime.memory.record_stage_completion(record, root_after, stage_diff)
+                if runtime.memory_baseline is not None:
+                    runtime.memory.update_cumulative_diff_from_trees(
+                        runtime.memory_baseline, new_tree
+                    )
+
+                has_error = (exit_code is not None and exit_code != 0) or (
+                    status not in {"completed", "succeeded"}
+                )
+                if has_error:
+                    culprit_paths = (
+                        modified_paths
+                        or tuple(runtime.memory.cumulative_diff.get("modified", []))
+                        or tuple(runtime.memory.cumulative_diff.get("added", []))
+                    )
+                    culprit_chunks = (
+                        new_tree.trace_error(culprit_paths) if culprit_paths else ()
+                    )
+                    runtime.memory.record_error(
+                        ErrorRecord(
+                            failed_stage=stage_index,
+                            culprit_paths=culprit_paths,
+                            culprit_chunks=culprit_chunks,
+                            error_excerpt=(error_excerpt or f"stage {stage_index} {status}")[-500:],
+                            exit_code=exit_code if exit_code is not None else 1,
+                        )
+                    )
+                elif runtime.memory.error_provenance.has_error:
+                    runtime.memory.clear_error()
+
+                runtime.memory.save(runtime.session.workspace)
+                if runtime.evidence is not None:
+                    runtime.evidence.write_json(
+                        "session_memory.json", runtime.memory.to_dict()
+                    )
+                    runtime.evidence.record_event(
+                        "merkle_checkpoint",
+                        {
+                            "stage_index": stage_index,
+                            "pane": pane_id,
+                            "harness_session_id": harness_session_id,
+                            "root_before": root_before,
+                            "root_after": root_after,
+                            "added_count": len(stage_diff.added),
+                            "modified_count": len(stage_diff.modified),
+                            "removed_count": len(stage_diff.removed),
+                            "has_error": runtime.memory.error_provenance.has_error,
+                        },
+                    )
+                return record
+            except Exception as error:
+                if runtime.evidence is not None:
+                    runtime.evidence.record_event(
+                        "evidence_degraded",
+                        {"stage": "merkle_checkpoint", "error": type(error).__name__},
+                    )
+                return None
+
+    def launch_pipeline(
+        self,
+        repository: Path,
+        stages: Sequence[StageSpec],
+        *,
+        objective: str,
+        trusted_host_confirmation: bool,
+        interactive: bool = False,
+        cols: int = 120,
+        rows: int = 32,
+        timeout_seconds: float = 1800.0,
+        custom_needs: CustomPolicyNeeds | None = None,
+    ) -> LaunchSessionResult:
+        """Run multiple harnesses strictly consecutively inside one singular session."""
+        repo = repository.expanduser().resolve()
+        if not repo.is_dir():
+            raise ValueError("repository must be an existing directory")
+        if not stages or len(stages) > MAX_PANES:
+            raise ValueError(f"stages must contain between 1 and {MAX_PANES} stages")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if custom_needs is not None:
+            custom_needs.validate()
+
+        stage_profiles: list[AgentCliProfile] = []
+        last_decision: PolicyDecision | None = None
+        for spec in stages:
+            profile_result = self._store.get_agent_profile(spec.profile_id)
+            if not profile_result.available:
+                return LaunchSessionResult(
+                    status="unavailable",
+                    reason=profile_result.reason or "control store unavailable",
+                )
+            if profile_result.profile is None:
+                return LaunchSessionResult(
+                    status="blocked",
+                    reason=profile_result.reason or "agent profile not found",
+                )
+            decision = decide_with_preset(
+                ExecutionPreset.STAGE_PIPELINE,
+                TaskRequirements(network=NetworkAccess.HOST_DEFAULT, agent_cli=True),
+                agent_profile=profile_result.profile,
+                launch_acknowledged=trusted_host_confirmation,
+                custom_needs=custom_needs,
+            )
+            last_decision = decision
+            if decision.selected_backend.value != "trusted_host":
+                return LaunchSessionResult(
+                    status="blocked",
+                    decision=decision,
+                    reason="; ".join(decision.reasons),
+                )
+            stage_profiles.append(profile_result.profile)
+
+        session_id = uuid.uuid4()
+        session_directory = self._sessions_root / str(session_id)
+        session = ManagedSession(
+            id=session_id,
+            profile_id=stage_profiles[0].id,
+            repository=repo,
+            workspace=session_directory / "workspace",
+            prompt_digest=hashlib.sha256(objective.encode("utf-8")).hexdigest(),
+            execution_mode=ExecutionMode.TRUSTED_HOST,
+            isolation_mode=IsolationMode.TRUSTED_HOST,
+            evidence_directory=session_directory / "evidence",
+        )
+        reserved = self._store.reserve_managed_session(
+            session,
+            max_active_sessions=self._max_active_sessions,
+        )
+        if not reserved.available:
+            return LaunchSessionResult(
+                status="unavailable",
+                decision=last_decision,
+                reason=reserved.reason or "control store unavailable",
+            )
+        if reserved.session is None:
+            return LaunchSessionResult(
+                status="blocked",
+                decision=last_decision,
+                reason=reserved.reason or "session reservation refused",
+            )
+
+        try:
+            self._sessions_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            snapshot = create_workspace(repo, sessions_root=self._sessions_root)
+            snapshot.workspace_root.parent.rename(session_directory)
+            evidence = EvidenceWriter(session.evidence_directory)
+            evidence.record_event(
+                "pipeline_launch_requested",
+                {
+                    "session_id": str(session.id),
+                    "stage_count": len(stages),
+                    "harnesses": [p.display_name for p in stage_profiles],
+                    "prompt_digest": session.prompt_digest,
+                },
+            )
+            if last_decision is not None:
+                evidence.write_json("decision.json", last_decision)
+            if interactive or any(s.interactive for s in stages):
+                evidence.write_json(
+                    "terminal.json",
+                    {"interactive": True, "cols": cols, "rows": rows},
+                )
+            baseline = self._record_baseline(repo, evidence, self._sessions_root)
+            first_harness_sid = str(uuid.uuid4())
+            mem_baseline, mem_obj = self._create_initial_memory(
+                session=session,
+                objective=objective,
+                first_profile_name=stages[0].name or stage_profiles[0].display_name,
+                first_pane=MAIN_PANE,
+                harness_session_id=first_harness_sid,
+                evidence=evidence,
+            )
+        except Exception:
+            self._finish_failed_launch(session)
+            return LaunchSessionResult(
+                status="failed",
+                session=session,
+                decision=last_decision,
+                reason="pipeline workspace setup failed",
+            )
+
+        # Reserve running state with controller PID until stage 0 process spawns.
+        started = self._store.mark_managed_session_running(
+            session.id,
+            process_id=os.getpid(),
+        )
+        if not started.available or started.reason:
+            self._finish_failed_launch(session)
+            return LaunchSessionResult(
+                status="unavailable" if not started.available else "failed",
+                session=session,
+                decision=last_decision,
+                reason=started.reason or "control store unavailable after start",
+            )
+
+        running_session = replace(
+            session,
+            state=ManagedSessionState.RUNNING,
+            process_id=os.getpid(),
+        )
+        noop_proc = _NoopProcess()
+        normalized_stages = [
+            StageSpec(
+                profile_id=s.profile_id,
+                prompt=s.prompt,
+                interactive=s.interactive or interactive,
+                name=s.name or p.display_name,
+            )
+            for s, p in zip(stages, stage_profiles)
+        ]
+        runtime = _RuntimeSession(
+            session=running_session,
+            process=noop_proc,
+            evidence=evidence,
+            source_hash=snapshot.source_hash,
+            sessions_root=self._sessions_root,
+            timeout_seconds=timeout_seconds,
+            completed=threading.Event(),
+            baseline=baseline,
+            main_name=stage_profiles[0].display_name,
+            memory=mem_obj,
+            memory_baseline=mem_baseline,
+            current_tree=mem_baseline,
+            harness_session_ids={MAIN_PANE: first_harness_sid},
+            pipeline_stages=normalized_stages,
+            pipeline_interactive=interactive,
+            pipeline_cols=cols,
+            pipeline_rows=rows,
+            pipeline_objective=objective,
+        )
+        with self._runtime_lock:
+            self._runtime_sessions[session.id] = runtime
+        threading.Thread(
+            target=self._run_pipeline,
+            args=(runtime, stage_profiles),
+            name=f"odessus-pipeline-{session.id}",
+            daemon=True,
+        ).start()
+        return LaunchSessionResult(
+            status="running",
+            session=running_session,
+            decision=last_decision,
+        )
+
+    def _run_pipeline(
+        self,
+        runtime: "_RuntimeSession",
+        stage_profiles: list[AgentCliProfile],
+    ) -> None:
+        state = ManagedSessionState.FAILED
+        original_unchanged = False
+        evidence = runtime.evidence
+        assert evidence is not None
+        all_stdout: list[str] = []
+        all_stderr: list[str] = []
+        final_result: HostProcessResult | None = None
+
+        try:
+            for idx, (spec, profile) in enumerate(
+                zip(runtime.pipeline_stages, stage_profiles)
+            ):
+                if runtime.closing:
+                    break
+                pane_id = str(idx)
+                harness_sid = runtime.harness_session_ids.get(pane_id) or str(uuid.uuid4())
+                runtime.harness_session_ids[pane_id] = harness_sid
+                stage_name = spec.name or profile.display_name
+                stage_prompt = (
+                    spec.prompt
+                    if spec.interactive
+                    else (
+                        spec.prompt.strip()
+                        or f"Continue session objective from .odessus/session_memory.json: {runtime.pipeline_objective}"
+                    )
+                )
+
+                with runtime.stage_lock:
+                    if runtime.closing:
+                        break
+                    if pane_id in runtime.closed_panes:
+                        continue
+                    runtime.current_stage_index = idx
+                    if runtime.memory is not None and runtime.session.workspace.is_dir():
+                        runtime.memory.active_stage = {
+                            "index": idx,
+                            "pane": pane_id,
+                            "profile_name": stage_name,
+                            "harness_session_id": harness_sid,
+                            "status": "running",
+                        }
+                        runtime.memory.save(runtime.session.workspace)
+                        evidence.write_json(
+                            "session_memory.json", runtime.memory.to_dict()
+                        )
+
+                    if spec.interactive:
+                        argv = self._profiles.render_interactive_argv(
+                            profile, prompt=stage_prompt
+                        )
+                        process: _RunningProcess = PtyHostProcess(
+                            argv,
+                            cwd=runtime.session.workspace,
+                            env=trusted_host_environment(os.environ),
+                            cols=runtime.pipeline_cols,
+                            rows=runtime.pipeline_rows,
+                        )
+                    else:
+                        argv = self._profiles.render_launch_argv(
+                            profile,
+                            prompt=stage_prompt,
+                            workspace=runtime.session.workspace,
+                            stream=False,
+                        )
+                        process = self._supervisor.start(
+                            argv,
+                            cwd=runtime.session.workspace,
+                            env=None,
+                        )
+                    if idx == 0:
+                        runtime.process = process
+                    else:
+                        runtime.panes[pane_id] = _Pane(
+                            pane_id,
+                            profile.id,
+                            stage_name,
+                            process,  # type: ignore[arg-type]
+                        )
+
+                evidence.record_event(
+                    "stage_started",
+                    {
+                        "stage_index": idx,
+                        "pane": pane_id,
+                        "profile_id": str(profile.id),
+                        "name": stage_name,
+                        "harness_session_id": harness_sid,
+                        "merkle_root_before": (
+                            runtime.current_tree.root_hash
+                            if runtime.current_tree
+                            else None
+                        ),
+                    },
+                )
+
+                result = process.wait(timeout_seconds=runtime.timeout_seconds)
+                final_result = result
+                evidence.write_text_file(f"terminal-{pane_id}.txt", result.stdout)
+                if result.stdout:
+                    all_stdout.append(f"[{stage_name} stage {idx}]\n{result.stdout}")
+                if result.stderr:
+                    all_stderr.append(f"[{stage_name} stage {idx}]\n{result.stderr}")
+
+                stage_rec = self._checkpoint_stage(
+                    runtime,
+                    stage_index=idx,
+                    pane_id=pane_id,
+                    profile_name=stage_name,
+                    harness_session_id=harness_sid,
+                    exit_code=result.exit_code,
+                    status=result.status,
+                    error_excerpt=result.stderr or result.reason or "",
+                )
+                with runtime.stage_lock:
+                    runtime.closed_panes.add(pane_id)
+                    runtime.stage_history_panes.append({
+                        "pane": pane_id,
+                        "profile_id": str(profile.id),
+                        "name": stage_name,
+                        "stage_index": idx,
+                        "harness_session_id": harness_sid,
+                        "status": "done",
+                        "exit_code": result.exit_code,
+                        "merkle_root_before": stage_rec.root_before if stage_rec else None,
+                        "merkle_root_after": stage_rec.root_after if stage_rec else None,
+                        "merkle_root": stage_rec.root_after if stage_rec else None,
+                        "closed": True,
+                    })
+                evidence.record_event(
+                    "stage_completed",
+                    {
+                        "stage_index": idx,
+                        "pane": pane_id,
+                        "harness_session_id": harness_sid,
+                        "status": result.status,
+                        "exit_code": result.exit_code,
+                        "merkle_root_after": stage_rec.root_after if stage_rec else None,
+                    },
+                )
+
+            evidence.write_text_file("stdout.txt", "\n".join(all_stdout))
+            evidence.write_text_file("stderr.txt", "\n".join(all_stderr))
+            evidence.write_json("panes.json", runtime.stage_history_panes)
+
+            source_changes = self._record_tree_changes(runtime, evidence)
+            if source_changes is not None:
+                original_unchanged = not source_changes
+            else:
+                try:
+                    original_unchanged = (
+                        hash_tree(
+                            runtime.session.repository,
+                            sessions_root=runtime.sessions_root,
+                        )
+                        == runtime.source_hash
+                    )
+                except OSError:
+                    original_unchanged = False
+
+            if (
+                not runtime.closing
+                and final_result is not None
+                and final_result.status == "completed"
+                and (final_result.exit_code in (None, 0))
+                and len(runtime.stage_history_panes) == len(runtime.pipeline_stages)
+                and original_unchanged
+            ):
+                state = ManagedSessionState.COMPLETED
+
+            evidence.record_event(
+                "process_finished",
+                {
+                    "process_id": final_result.process_id if final_result else os.getpid(),
+                    "status": "completed" if state == ManagedSessionState.COMPLETED else "failed",
+                    "exit_code": final_result.exit_code if final_result else -1,
+                    "original_unchanged": original_unchanged,
+                },
+            )
+            evidence.write_json(
+                "result.json",
+                {
+                    "status": "completed" if state == ManagedSessionState.COMPLETED else "failed",
+                    "exit_code": final_result.exit_code if final_result else -1,
+                    "reason": final_result.reason if final_result else None,
+                    "output_truncated": False,
+                    "stdout_base": 0,
+                    "stderr_base": 0,
+                    "original_unchanged": original_unchanged,
+                },
+            )
+        except Exception as error:
+            evidence.record_event(
+                "process_supervision_failed",
+                {"error_type": type(error).__name__},
+            )
+        finally:
+            try:
+                shutil.rmtree(runtime.session.workspace)
+                evidence.record_event("cleanup_finished", {"status": "clean"})
+            except OSError:
+                state = ManagedSessionState.FAILED
+                evidence.record_event("cleanup_failed", {"status": "incomplete"})
+            self._store.finish_managed_session(runtime.session.id, state=state)
+            with self._runtime_lock:
+                self._runtime_sessions.pop(runtime.session.id, None)
+            runtime.completed.set()
 
     def _load_profile(self, profile_id: UUID) -> AgentCliProfile:
         result = self._store.get_agent_profile(profile_id)
@@ -989,6 +1750,8 @@ class ControlPlane:
         started = self._store.mark_managed_session_running(session_id, process_id=process.process_id)
         if not started.available or started.reason:
             process.cancel()
+            task_file.unlink(missing_ok=True)
+            self._store.finish_managed_session(session_id, state=ManagedSessionState.FAILED)
             return LaunchSessionResult(status="failed", session=session,
                                        reason=started.reason or "control store unavailable after start")
         running = replace(session, state=ManagedSessionState.RUNNING, process_id=process.process_id)
@@ -996,12 +1759,152 @@ class ControlPlane:
             session=running, process=process, evidence=None, source_hash="",
             sessions_root=self._sessions_root, timeout_seconds=timeout + 120,
             completed=threading.Event(), main_name=profile.display_name,
-            isolated=True, task_file=task_file,
+            isolated=True, task_file=task_file, isolation_kind="docker",
         )
         with self._runtime_lock:
             self._runtime_sessions[session_id] = runtime
         threading.Thread(target=self._complete_isolated, args=(runtime,),
                          name=f"odessus-isolated-{session_id}", daemon=True).start()
+        return LaunchSessionResult(status="running", session=running)
+
+    def _launch_docker_sandbox(
+        self,
+        request: LaunchRequest,
+        profile: AgentCliProfile,
+        repository: Path,
+    ) -> LaunchSessionResult:
+        if profile.readiness != AgentProfileReadiness.CONNECTED:
+            return LaunchSessionResult(status="blocked", reason="agent profile is not connected")
+        option = sbx_option(profile.display_name)
+        if not option.available:
+            reason = option.reason or "Docker Sandboxes (sbx) is unavailable"
+            details = [reason]
+            if option.fix:
+                details.append(f"Fix: {option.fix}")
+            if option.fallback_mode:
+                details.append(f"Fallback available: {option.fallback_mode}")
+            return LaunchSessionResult(status="blocked", reason=" · ".join(details))
+
+        spec = AGENT_CONTAINERS.get(profile.display_name.lower())
+        if spec is None:
+            allow_hosts = AGENT_PROVIDER_HOSTS.get(
+                profile.display_name.lower(),
+                ("api.anthropic.com:443",),
+            )
+            if request.custom_needs and request.custom_needs.allow_hosts:
+                allow_hosts = tuple(dict.fromkeys((*allow_hosts, *request.custom_needs.allow_hosts)))
+            spec = AgentContainer(
+                name=profile.display_name.lower(),
+                image="sbx-shell",
+                allow_hosts=allow_hosts,
+                secret="",
+                argv=tuple(
+                    part if part != "{workspace}" else str(repository)
+                    for part in profile.launch_argv_template
+                ),
+                build_hint="",
+            )
+
+        session_id = uuid.uuid4()
+        session_directory = self._sessions_root / session_id.hex
+        session = ManagedSession(
+            id=session_id,
+            profile_id=profile.id,
+            repository=repository,
+            workspace=session_directory / "workspace",
+            prompt_digest=hashlib.sha256(request.prompt.encode("utf-8")).hexdigest(),
+            execution_mode=ExecutionMode.ISOLATED,
+            isolation_mode=IsolationMode.DOCKER_SANDBOX,
+            evidence_directory=session_directory,
+        )
+        reserved = self._store.reserve_managed_session(
+            session, max_active_sessions=self._max_active_sessions
+        )
+        if not reserved.available:
+            return LaunchSessionResult(
+                status="unavailable",
+                reason=reserved.reason or "control store unavailable",
+            )
+        if reserved.session is None:
+            return LaunchSessionResult(
+                status="blocked",
+                reason=reserved.reason or "session reservation refused",
+            )
+
+        self._sessions_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        task_file = self._sessions_root / f"{session_id.hex}.task.json"
+        task_file.write_text(TASK_JSON, encoding="utf-8")
+        extra_hosts = request.custom_needs.allow_hosts if request.custom_needs else ()
+        argv = isolated_argv(
+            python=sys.executable,
+            spec=spec,
+            repository=repository,
+            prompt=request.prompt,
+            task_file=task_file,
+            sessions_root=self._sessions_root,
+            session_hex=session_id.hex,
+            image_reference=spec.image,
+            extra_allow_hosts=extra_hosts,
+            sbx_mode=request.sbx_mode,
+            harness_name=profile.display_name,
+        )
+        timeout = min(max(request.timeout_seconds, 60.0), 600.0)
+        try:
+            process = self._supervisor.start(
+                argv,
+                cwd=self._sessions_root,
+                env={
+                    "ODESSUS_DOCKER_SANDBOX": "1",
+                    "ODESSUS_DOCKER_TIMEOUT_SECONDS": str(int(timeout)),
+                    "ODESSUS_DOCKER_MEMORY_MB": "1536",
+                },
+            )
+        except Exception:
+            task_file.unlink(missing_ok=True)
+            self._store.finish_managed_session(session_id, state=ManagedSessionState.FAILED)
+            return LaunchSessionResult(
+                status="failed",
+                session=session,
+                reason="docker_sandbox launch failed",
+            )
+
+        started = self._store.mark_managed_session_running(
+            session_id, process_id=process.process_id
+        )
+        if not started.available or started.reason:
+            process.cancel()
+            task_file.unlink(missing_ok=True)
+            self._store.finish_managed_session(session_id, state=ManagedSessionState.FAILED)
+            return LaunchSessionResult(
+                status="failed",
+                session=session,
+                reason=started.reason or "control store unavailable after start",
+            )
+        running = replace(
+            session, state=ManagedSessionState.RUNNING, process_id=process.process_id
+        )
+        runtime = _RuntimeSession(
+            session=running,
+            process=process,
+            evidence=None,
+            source_hash="",
+            sessions_root=self._sessions_root,
+            timeout_seconds=timeout + 120,
+            completed=threading.Event(),
+            main_name=profile.display_name,
+            isolated=True,
+            task_file=task_file,
+            isolation_kind="docker_sandbox",
+            sbx_mode=request.sbx_mode,
+        )
+        with self._runtime_lock:
+            self._runtime_sessions[session_id] = runtime
+        threading.Thread(
+            target=self._complete_isolated,
+            args=(runtime,),
+            name=f"odessus-sbx-{session_id}",
+            daemon=True,
+        ).start()
         return LaunchSessionResult(status="running", session=running)
 
     def _complete_isolated(self, runtime: "_RuntimeSession") -> None:
@@ -1072,6 +1975,17 @@ class ControlPlane:
                     "terminal_input", {"bytes_written": runtime.process.input_bytes}
                 )
             evidence.write_text_file("stdout.txt", result.stdout)
+            evidence.write_text_file("terminal-0.txt", result.stdout)
+            self._checkpoint_stage(
+                runtime,
+                stage_index=0,
+                pane_id=MAIN_PANE,
+                profile_name=runtime.main_name,
+                harness_session_id=runtime.harness_session_ids.get(MAIN_PANE, ""),
+                exit_code=result.exit_code,
+                status=result.status,
+                error_excerpt=result.stderr or result.reason or "",
+            )
             self._finish_panes(runtime, evidence)
             evidence.write_text_file("stderr.txt", result.stderr)
             source_changes = self._record_tree_changes(runtime, evidence)
@@ -1128,3 +2042,22 @@ class ControlPlane:
             with self._runtime_lock:
                 self._runtime_sessions.pop(runtime.session.id, None)
             runtime.completed.set()
+
+
+class _NoopProcess:
+    process_id: int = os.getpid()
+
+    def read_output(
+        self,
+        *,
+        stdout_offset: int,
+        stderr_offset: int,
+        max_bytes: int,
+    ) -> HostProcessOutput:
+        return HostProcessOutput(b"", b"", stdout_offset, stderr_offset, False)
+
+    def wait(self, *, timeout_seconds: float) -> HostProcessResult:
+        return HostProcessResult(self.process_id, "completed", 0, "", "", False, None)
+
+    def cancel(self) -> bool:
+        return True

@@ -1049,3 +1049,115 @@ class MultiAgentMethodTests(TerminalMethodTests):
         self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "1"}), {"status": "ready"})
         self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "0"})["status"], "blocked")
         self.assertEqual(self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": 0, "pane": "x"})["status"], "blocked")
+
+
+class _PipelineRpcControlPlane(_PaneControlPlane):
+    def __init__(self):
+        super().__init__()
+        self.closed_stages = []
+        self.pipeline_calls = []
+
+    def close_stage(self, session_id, pane):
+        self.closed_stages.append((session_id, pane))
+
+    def get_session_memory(self, session_id):
+        return {
+            "version": 1,
+            "session_id": str(session_id),
+            "project": "Odessus",
+            "objective": "Verify pipeline",
+            "merkle_root": "abc123",
+            "stage_history": [],
+            "cumulative_diff": {"added": [], "modified": [], "removed": []},
+            "error_provenance": {
+                "has_error": False,
+                "failed_stage": None,
+                "culprit_paths": [],
+                "culprit_chunk_hashes": [],
+                "error_excerpt": "",
+                "exit_code": 0,
+            },
+        }
+
+    def launch_pipeline(
+        self,
+        repository,
+        stages,
+        *,
+        objective,
+        trusted_host_confirmation,
+        interactive=False,
+        cols=120,
+        rows=32,
+        timeout_seconds=1800.0,
+        custom_needs=None,
+    ):
+        self.pipeline_calls.append((repository, list(stages), objective, trusted_host_confirmation))
+        return LaunchSessionResult(status="running")
+
+
+class PipelineAndPolicyRpcTests(TerminalMethodTests):
+    def test_pipeline_stage_close_memory_and_policy_evaluate_rpcs(self):
+        plane = _PipelineRpcControlPlane()
+        store = _Store()
+        store.save_agent_profile(
+            AgentCliProfile(
+                id=request_session_profile_id,
+                display_name="claude",
+                executable=Path("/opt/bin/claude"),
+                version_argv=("--version",),
+                launch_argv_template=("--print", "{prompt}"),
+                readiness=AgentProfileReadiness.CONNECTED,
+            )
+        )
+        adapter = StdioAdapter(store, control_plane=plane)
+
+        closed = self.call(
+            adapter,
+            "session_stage_close",
+            {"session_id": self.SESSION, "pane": "0"},
+        )
+        self.assertEqual(closed, {"status": "ready"})
+        self.assertEqual(plane.closed_stages[0][1], "0")
+
+        mem = self.call(adapter, "session_memory", {"session_id": self.SESSION})
+        self.assertEqual(mem["status"], "ready")
+        self.assertEqual(mem["memory"]["merkle_root"], "abc123")
+
+        pipe = self.call(
+            adapter,
+            "session_launch_pipeline",
+            {
+                "repository": "/tmp",
+                "stages": [
+                    {"profile_id": "15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6", "prompt": "Plan"}
+                ],
+                "objective": "Build feature",
+                "trusted_host_confirmation": True,
+            },
+        )
+        self.assertEqual(pipe["status"], "running")
+        self.assertEqual(len(plane.pipeline_calls), 1)
+
+        evaluated = self.call(
+            adapter,
+            "policy_evaluate",
+            {
+                "prompt": "pip install requests and verify tests",
+                "preset": "auto_route",
+                "allow_hosts": ["api.example.com:443"],
+            },
+        )
+        self.assertEqual(evaluated["status"], "ready")
+        self.assertEqual(evaluated["work_kind"], "network_sync")
+        self.assertIn("pypi.org:443", evaluated["suggested_hosts"])
+        self.assertIn("api.example.com:443", evaluated["suggested_hosts"])
+
+        iso = self.call(
+            adapter,
+            "isolation_options",
+            {"profile_id": "15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"},
+        )
+        self.assertEqual(iso["status"], "ready")
+        modes = [opt["mode"] for opt in iso["options"]]
+        self.assertEqual(modes, ["trusted_host", "docker", "docker_sandbox"])

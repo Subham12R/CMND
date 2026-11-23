@@ -175,9 +175,10 @@ def isolated_argv(
         "--egress-proxy-binary", str(DEFAULT_PROXY_BINARY),
         "--sessions-root", str(sessions_root),
         "--session-id", session_hex,
-        "--secret", spec.secret,
         "--json",
     ]
+    if spec.secret:
+        argv += ["--secret", spec.secret]
     if sbx_mode:
         argv += ["--sbx-mode", sbx_mode]
     if harness_name:
