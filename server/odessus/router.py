@@ -9,6 +9,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from odessus.models import WorkKind
+from odessus.policy import classify_prompt_requirements
+
 
 DEFAULT_ROUTER_BASE_URL = "http://127.0.0.1:1234/v1"
 DEFAULT_ROUTER_TIMEOUT_SECONDS = 30.0
@@ -328,3 +331,130 @@ class LocalRouter:
         if not isinstance(decoded, Mapping):
             raise RouterUnavailable("LM Studio returned a non-object response")
         return decoded
+
+
+_WORK_KIND_AFFINITY: dict[WorkKind, tuple[str, ...]] = {
+    WorkKind.READ_ONLY: ("claude", "gemini", "agy", "codex", "opencode", "pi"),
+    WorkKind.WORKSPACE_EDIT: ("codex", "claude", "opencode", "pi", "agy", "gemini"),
+    WorkKind.EXECUTION: ("opencode", "codex", "claude", "pi", "gemini", "agy"),
+    WorkKind.NETWORK_SYNC: ("claude", "codex", "opencode", "gemini", "pi", "agy"),
+}
+
+
+def recommend_profile_for_prompt(
+    prompt: str,
+    candidates: tuple[RouterCandidate, ...],
+    *,
+    work_kind: WorkKind | None = None,
+    focus_profile_id: str | None = None,
+    focus_harness_name: str | None = None,
+) -> RouterDecision:
+    """Deterministically rank connected harnesses for a prompt, honoring operator focus."""
+    eligible = tuple(c for c in candidates if c.readiness == "connected")
+    if not eligible:
+        raise RouterUnavailable("no eligible connected agent profiles")
+
+    eligible_ids = tuple(c.id for c in eligible)
+    resolved_kind = work_kind or classify_prompt_requirements(prompt).work_kind
+
+    focused: RouterCandidate | None = None
+    if focus_profile_id:
+        focused = next((c for c in eligible if c.id == focus_profile_id), None)
+    if focused is None and focus_harness_name:
+        target = focus_harness_name.strip().lower()
+        focused = next((c for c in eligible if target in c.name.lower()), None)
+
+    affinity = _WORK_KIND_AFFINITY.get(
+        resolved_kind,
+        ("claude", "codex", "opencode", "pi", "gemini", "agy"),
+    )
+
+    def sort_key(candidate: RouterCandidate) -> tuple[int, int, str]:
+        if focused is not None and candidate.id == focused.id:
+            return (0, 0, candidate.name.lower())
+        lower = candidate.name.lower()
+        rank = next(
+            (idx for idx, token in enumerate(affinity) if token in lower),
+            len(affinity),
+        )
+        return (1, rank, lower)
+
+    ordered = tuple(sorted(eligible, key=sort_key))
+    recommended = ordered[0]
+    if focused is not None and recommended.id == focused.id:
+        confidence = 1.0
+        rationale = f"Operator focused harness {recommended.name}."
+    else:
+        confidence = 0.85
+        rationale = (
+            f"Selected {recommended.name} for {resolved_kind.value} work "
+            f"based on prompt policy classification."
+        )
+
+    return RouterDecision(
+        model="deterministic-policy",
+        base_url="local://policy",
+        recommended_profile_id=recommended.id,
+        ranked_profile_ids=tuple(c.id for c in ordered),
+        rationale=rationale,
+        confidence=confidence,
+        eligible_profile_ids=eligible_ids,
+        constraints=("connected_profiles_only", "deterministic_prompt_policy"),
+    )
+
+
+def recommend_pipeline_for_prompt(
+    prompt: str,
+    candidates: tuple[RouterCandidate, ...],
+    *,
+    custom_harnesses: tuple[str, ...] = (),
+) -> tuple[RouterCandidate, ...]:
+    """Select an ordered multi-harness consecutive pipeline from connected candidates."""
+    eligible = tuple(c for c in candidates if c.readiness == "connected")
+    if not eligible:
+        raise RouterUnavailable("no eligible connected agent profiles")
+
+    if custom_harnesses:
+        selected: list[RouterCandidate] = []
+        seen_ids: set[str] = set()
+        for spec in custom_harnesses:
+            token = spec.strip().lower()
+            if not token:
+                continue
+            match = next(
+                (
+                    c
+                    for c in eligible
+                    if (c.id == spec.strip() or token in c.name.lower())
+                    and c.id not in seen_ids
+                ),
+                None,
+            )
+            if match is not None:
+                selected.append(match)
+                seen_ids.add(match.id)
+        if selected:
+            return tuple(selected)
+
+    role_order = (
+        _WORK_KIND_AFFINITY[WorkKind.READ_ONLY][0],
+        _WORK_KIND_AFFINITY[WorkKind.WORKSPACE_EDIT][0],
+        _WORK_KIND_AFFINITY[WorkKind.EXECUTION][0],
+    )
+    pipeline: list[RouterCandidate] = []
+    used: set[str] = set()
+    for preferred in role_order:
+        match = next(
+            (c for c in eligible if preferred in c.name.lower() and c.id not in used),
+            None,
+        )
+        if match is not None:
+            pipeline.append(match)
+            used.add(match.id)
+    for c in eligible:
+        if len(pipeline) >= 3:
+            break
+        if c.id not in used:
+            pipeline.append(c)
+            used.add(c.id)
+    return tuple(pipeline)

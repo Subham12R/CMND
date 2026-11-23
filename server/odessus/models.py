@@ -406,3 +406,82 @@ class Executor(Protocol):
         request: ExecutionRequest,
         evidence: "EvidenceWriter | None" = None,
     ) -> ExecutionResult: ...
+
+
+class WorkKind(StrEnum):
+    READ_ONLY = "read_only"
+    WORKSPACE_EDIT = "workspace_edit"
+    EXECUTION = "execution"
+    NETWORK_SYNC = "network_sync"
+
+
+class ExecutionPreset(StrEnum):
+    AUTO_ROUTE = "auto_route"
+    STAGE_PIPELINE = "stage_pipeline"
+    DOCKER_SANDBOX = "docker_sandbox"
+    CONTAINER_DOCKER = "container_docker"
+    AIRGAPPED = "airgapped"
+    TRUSTED_HOST = "trusted_host"
+
+
+@dataclass(frozen=True, slots=True)
+class CustomPolicyNeeds:
+    preset: ExecutionPreset = ExecutionPreset.AUTO_ROUTE
+    focus_profile_id: UUID | None = None
+    focus_harness_name: str | None = None
+    allow_hosts: tuple[str, ...] = ()
+    max_duration_seconds: int | None = None
+    max_memory_mb: int | None = None
+    sbx_mode: str = "direct_mount"
+    pipeline_harnesses: tuple[str, ...] = ()
+
+    def validate(self) -> None:
+        if self.sbx_mode not in {"direct_mount", "clone"}:
+            raise ValueError("sbx_mode must be direct_mount or clone")
+        if self.max_duration_seconds is not None and self.max_duration_seconds <= 0:
+            raise ValueError("max_duration_seconds must be positive")
+        if self.max_memory_mb is not None and self.max_memory_mb <= 0:
+            raise ValueError("max_memory_mb must be positive")
+
+    def document(self) -> dict[str, object]:
+        return {
+            "preset": self.preset.value,
+            "focus_profile_id": str(self.focus_profile_id) if self.focus_profile_id else None,
+            "focus_harness_name": self.focus_harness_name,
+            "allow_hosts": list(self.allow_hosts),
+            "max_duration_seconds": self.max_duration_seconds,
+            "max_memory_mb": self.max_memory_mb,
+            "sbx_mode": self.sbx_mode,
+            "pipeline_harnesses": list(self.pipeline_harnesses),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PromptPolicyAssessment:
+    work_kind: WorkKind
+    requirements: TaskRequirements
+    suggested_preset: ExecutionPreset
+    suggested_hosts: tuple[str, ...]
+    suggested_harness_role: str
+    rationale: str
+
+    def document(self) -> dict[str, object]:
+        return {
+            "work_kind": self.work_kind.value,
+            "suggested_preset": self.suggested_preset.value,
+            "suggested_hosts": list(self.suggested_hosts),
+            "suggested_harness_role": self.suggested_harness_role,
+            "rationale": self.rationale,
+            "requirements": {
+                "filesystem": self.requirements.filesystem.value,
+                "network": self.requirements.network.value,
+                "sensitivity": self.requirements.sensitivity.value,
+                "native_processes": self.requirements.native_processes,
+                "compiler": self.requirements.compiler,
+                "shell": self.requirements.shell,
+                "agent_cli": self.requirements.agent_cli,
+                "max_duration_seconds": self.requirements.max_duration_seconds,
+                "max_memory_mb": self.requirements.max_memory_mb,
+                "package_install": self.requirements.package_install,
+            },
+        }

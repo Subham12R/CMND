@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from odessus.models import (
+    AgentCliProfile,
+    AgentProfileReadiness,
     BackendKind,
+    CustomPolicyNeeds,
     ExecutionMode,
+    ExecutionPreset,
     ExecutionTier,
     FileSystemAccess,
     IsolationMode,
     NetworkAccess,
     PolicyDecision,
+    PromptPolicyAssessment,
     RepositoryProfile,
-    AgentCliProfile,
-    AgentProfileReadiness,
     Sensitivity,
     TaskRequirements,
+    WorkKind,
 )
 
 
@@ -256,3 +262,423 @@ def _isolation_mode_for(backend: BackendKind) -> IsolationMode:
     if backend == BackendKind.WSL2:
         return IsolationMode.WSL2
     raise ValueError(f"backend is not an isolated executor: {backend}")
+
+
+_HIGH_SENSITIVITY_SIGNALS = (
+    "production secret",
+    "private key",
+    "prod database",
+    "pii",
+    "credential rotation",
+    "production credentials",
+    "secret key",
+)
+_NETWORK_SIGNALS = (
+    "npm install",
+    "pip install",
+    "uv add",
+    "bun add",
+    "download",
+    "curl",
+    "fetch",
+    "http://",
+    "https://",
+    "upgrade dependencies",
+    "install package",
+    "package",
+)
+_EXECUTION_SIGNALS = (
+    "pytest",
+    "swift test",
+    "run tests",
+    "run the tests",
+    "build",
+    "compile",
+    "lint",
+    "verify",
+    "benchmark",
+    "execute",
+    "debug",
+    "test suite",
+)
+_EDIT_SIGNALS = (
+    "implement",
+    "refactor",
+    "fix",
+    "add ",
+    "create ",
+    "write ",
+    "edit ",
+    "update ",
+    "modify ",
+    "migrate",
+    "remove ",
+    "delete ",
+    "build ui",
+)
+_READ_ONLY_SIGNALS = (
+    "review",
+    "audit",
+    "explain",
+    "inspect",
+    "summarize",
+    "analyze",
+    "read ",
+    "find ",
+    "trace",
+    "list ",
+)
+
+
+def classify_prompt_requirements(
+    prompt: str,
+    *,
+    custom_needs: CustomPolicyNeeds | None = None,
+) -> PromptPolicyAssessment:
+    """Derive WorkKind, TaskRequirements, allowlisted hosts, and role from prompt text."""
+    if custom_needs is not None:
+        custom_needs.validate()
+
+    text = (prompt or "").strip().lower()
+    sensitivity = (
+        Sensitivity.HIGH
+        if any(sig in text for sig in _HIGH_SENSITIVITY_SIGNALS)
+        else Sensitivity.LOW
+    )
+
+    suggested_hosts: list[str] = []
+    if custom_needs and custom_needs.allow_hosts:
+        suggested_hosts.extend(custom_needs.allow_hosts)
+
+    has_network = any(sig in text for sig in _NETWORK_SIGNALS)
+    has_exec = any(sig in text for sig in _EXECUTION_SIGNALS)
+    has_edit = any(sig in text for sig in _EDIT_SIGNALS)
+    has_read = any(sig in text for sig in _READ_ONLY_SIGNALS)
+
+    if has_network:
+        if any(tok in text for tok in ("pip", "python", "uv ", "pytest", "pypi")):
+            suggested_hosts.extend(["pypi.org:443", "files.pythonhosted.org:443"])
+        if any(tok in text for tok in ("npm", "bun", "node", "yarn", "pnpm")):
+            suggested_hosts.append("registry.npmjs.org:443")
+        if "github" in text or "git clone" in text or "gh " in text:
+            suggested_hosts.append("github.com:443")
+        if not suggested_hosts:
+            suggested_hosts.append("pypi.org:443")
+        dedup_hosts = tuple(dict.fromkeys(suggested_hosts))
+        work_kind = WorkKind.NETWORK_SYNC
+        reqs = TaskRequirements(
+            filesystem=FileSystemAccess.SCOPED_WRITE,
+            network=NetworkAccess.ALLOWLISTED,
+            sensitivity=sensitivity,
+            native_processes=True,
+            shell=True,
+            agent_cli=True,
+            package_install=True,
+            max_duration_seconds=300,
+            max_memory_mb=1536,
+        )
+        preset = ExecutionPreset.DOCKER_SANDBOX
+        role = "implementer"
+        rationale = "Prompt requires package/network operations; allowlisted egress and scoped write enabled."
+    elif has_exec:
+        dedup_hosts = tuple(dict.fromkeys(suggested_hosts))
+        work_kind = WorkKind.EXECUTION
+        needs_compiler = any(tok in text for tok in ("build", "compile", "swift"))
+        reqs = TaskRequirements(
+            filesystem=FileSystemAccess.SCOPED_WRITE,
+            network=NetworkAccess.ALLOWLISTED if dedup_hosts else NetworkAccess.NONE,
+            sensitivity=sensitivity,
+            native_processes=True,
+            compiler=needs_compiler,
+            shell=True,
+            agent_cli=True,
+            max_duration_seconds=300,
+            max_memory_mb=1536,
+        )
+        preset = ExecutionPreset.CONTAINER_DOCKER
+        role = "verifier"
+        rationale = "Prompt runs builds, tests, or diagnostics; execution and scoped workspace write enabled."
+    elif has_edit:
+        dedup_hosts = tuple(dict.fromkeys(suggested_hosts))
+        work_kind = WorkKind.WORKSPACE_EDIT
+        reqs = TaskRequirements(
+            filesystem=FileSystemAccess.SCOPED_WRITE,
+            network=NetworkAccess.ALLOWLISTED if dedup_hosts else NetworkAccess.NONE,
+            sensitivity=sensitivity,
+            native_processes=True,
+            shell=True,
+            agent_cli=True,
+            max_duration_seconds=300,
+            max_memory_mb=1024,
+        )
+        preset = ExecutionPreset.STAGE_PIPELINE if "pipeline" in text else ExecutionPreset.AUTO_ROUTE
+        role = "implementer"
+        rationale = "Prompt edits or implements repository files; scoped workspace write enabled."
+    elif has_read:
+        dedup_hosts = tuple(dict.fromkeys(suggested_hosts))
+        work_kind = WorkKind.READ_ONLY
+        reqs = TaskRequirements(
+            filesystem=FileSystemAccess.READ_ONLY,
+            network=NetworkAccess.ALLOWLISTED if dedup_hosts else NetworkAccess.NONE,
+            sensitivity=sensitivity,
+            agent_cli=False,
+            max_duration_seconds=120,
+            max_memory_mb=512,
+        )
+        preset = ExecutionPreset.AUTO_ROUTE
+        role = "architect"
+        rationale = "Prompt is read-only inspection/review; least-privilege read-only policy selected."
+    else:
+        dedup_hosts = tuple(dict.fromkeys(suggested_hosts))
+        work_kind = WorkKind.WORKSPACE_EDIT
+        reqs = TaskRequirements(
+            filesystem=FileSystemAccess.SCOPED_WRITE,
+            network=NetworkAccess.ALLOWLISTED if dedup_hosts else NetworkAccess.NONE,
+            sensitivity=sensitivity,
+            native_processes=True,
+            agent_cli=True,
+            max_duration_seconds=300,
+            max_memory_mb=1024,
+        )
+        preset = ExecutionPreset.AUTO_ROUTE
+        role = "general"
+        rationale = "General repository work; balanced scoped-write policy selected."
+
+    if custom_needs is not None:
+        duration = custom_needs.max_duration_seconds or reqs.max_duration_seconds
+        memory = custom_needs.max_memory_mb or reqs.max_memory_mb
+        network = reqs.network
+        if custom_needs.preset == ExecutionPreset.AIRGAPPED:
+            network = NetworkAccess.NONE
+            dedup_hosts = ()
+        elif custom_needs.allow_hosts and network == NetworkAccess.NONE:
+            network = NetworkAccess.ALLOWLISTED
+        reqs = replace(
+            reqs,
+            network=network,
+            max_duration_seconds=duration,
+            max_memory_mb=memory,
+        )
+        if custom_needs.preset != ExecutionPreset.AUTO_ROUTE:
+            preset = custom_needs.preset
+
+    reqs.validate()
+    return PromptPolicyAssessment(
+        work_kind=work_kind,
+        requirements=reqs,
+        suggested_preset=preset,
+        suggested_hosts=dedup_hosts,
+        suggested_harness_role=role,
+        rationale=rationale,
+    )
+
+
+def decide_with_preset(
+    preset: ExecutionPreset,
+    requirements: TaskRequirements,
+    *,
+    agent_profile: AgentCliProfile | None = None,
+    repo_profile: RepositoryProfile | None = None,
+    launch_acknowledged: bool = False,
+    approval_granted: bool = False,
+    available_tier2_backends: tuple[BackendKind, ...] | None = None,
+    custom_needs: CustomPolicyNeeds | None = None,
+) -> PolicyDecision:
+    """Resolve policy decision cleanly under an operator preset or auto-route mode."""
+    requirements.validate()
+    repo = repo_profile or RepositoryProfile()
+    repo.validate()
+    if custom_needs is not None:
+        custom_needs.validate()
+
+    max_duration = max(300, custom_needs.max_duration_seconds or 300) if custom_needs else 300
+    max_memory = max(4096, custom_needs.max_memory_mb or 4096) if custom_needs else 4096
+
+    if preset == ExecutionPreset.TRUSTED_HOST:
+        if agent_profile is None:
+            return PolicyDecision(
+                selected_tier=ExecutionTier.BLOCKED,
+                selected_backend=BackendKind.NONE,
+                reasons=("trusted-host execution requires a connected agent profile",),
+                denied_capabilities=("connected agent profile",),
+            )
+        normalized = replace(
+            requirements,
+            network=NetworkAccess.HOST_DEFAULT,
+            agent_cli=True,
+        )
+        return decide_trusted_host(
+            normalized,
+            agent_profile,
+            launch_acknowledged=launch_acknowledged,
+        )
+
+    if preset == ExecutionPreset.AIRGAPPED:
+        normalized = replace(requirements, network=NetworkAccess.NONE)
+        backends = tuple(
+            b
+            for b in (
+                available_tier2_backends
+                if available_tier2_backends is not None
+                else (BackendKind.DOCKER,)
+            )
+            if b != BackendKind.DOCKER_SANDBOX
+        )
+        return decide(
+            normalized,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=backends,
+        )
+
+    if preset == ExecutionPreset.CONTAINER_DOCKER:
+        network = (
+            NetworkAccess.ALLOWLISTED
+            if requirements.network == NetworkAccess.HOST_DEFAULT
+            else requirements.network
+        )
+        normalized = replace(
+            requirements,
+            network=network,
+            native_processes=True if not requirements.agent_cli else requirements.native_processes,
+            agent_cli=requirements.agent_cli or requirements.native_processes,
+        )
+        backends = (
+            (BackendKind.DOCKER,)
+            if available_tier2_backends is None
+            else tuple(b for b in available_tier2_backends if b == BackendKind.DOCKER)
+        )
+        return decide(
+            normalized,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=backends,
+        )
+
+    if preset == ExecutionPreset.DOCKER_SANDBOX:
+        if (
+            available_tier2_backends is not None
+            and BackendKind.DOCKER_SANDBOX not in available_tier2_backends
+        ):
+            has_docker = BackendKind.DOCKER in available_tier2_backends
+            reason = (
+                "Docker Sandboxes (sbx) unavailable; container fallback available"
+                if has_docker
+                else "Docker Sandboxes (sbx) unavailable"
+            )
+            return PolicyDecision(
+                selected_tier=ExecutionTier.BLOCKED,
+                selected_backend=BackendKind.NONE,
+                reasons=(reason,),
+                denied_capabilities=("docker_sandbox backend",),
+            )
+        network = requirements.network
+        if network in (NetworkAccess.NONE, NetworkAccess.HOST_DEFAULT) and (
+            requirements.agent_cli or (custom_needs is not None and bool(custom_needs.allow_hosts))
+        ):
+            network = NetworkAccess.ALLOWLISTED
+        normalized = replace(requirements, network=network, agent_cli=True)
+        return decide(
+            normalized,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=(BackendKind.DOCKER_SANDBOX,),
+        )
+
+    if preset == ExecutionPreset.STAGE_PIPELINE:
+        if agent_profile is not None and (
+            available_tier2_backends is None
+            or BackendKind.TRUSTED_HOST in available_tier2_backends
+        ):
+            normalized = replace(
+                requirements,
+                network=NetworkAccess.HOST_DEFAULT,
+                agent_cli=True,
+            )
+            decision = decide_trusted_host(
+                normalized,
+                agent_profile,
+                launch_acknowledged=launch_acknowledged,
+            )
+            return replace(
+                decision,
+                reasons=decision.reasons + ("consecutive multi-harness pipeline",),
+            )
+        if agent_profile is None:
+            return PolicyDecision(
+                selected_tier=ExecutionTier.BLOCKED,
+                selected_backend=BackendKind.NONE,
+                reasons=("stage pipeline requires a connected agent profile",),
+                denied_capabilities=("connected agent profile",),
+            )
+        return decide(
+            replace(requirements, agent_cli=True),
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=available_tier2_backends,
+        )
+
+    # AUTO_ROUTE
+    if requirements.sensitivity == Sensitivity.HIGH:
+        return decide(
+            requirements,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=available_tier2_backends,
+        )
+    if (
+        available_tier2_backends is not None
+        and BackendKind.DOCKER_SANDBOX in available_tier2_backends
+        and requirements.network == NetworkAccess.ALLOWLISTED
+    ):
+        return decide(
+            requirements,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=available_tier2_backends,
+        )
+    if (
+        available_tier2_backends is not None
+        and BackendKind.DOCKER in available_tier2_backends
+        and requirements.network in (NetworkAccess.NONE, NetworkAccess.ALLOWLISTED)
+        and not requirements.agent_cli
+    ):
+        return decide(
+            requirements,
+            repo,
+            approval_granted=approval_granted,
+            max_duration_ceiling=max_duration,
+            max_memory_ceiling=max_memory,
+            available_tier2_backends=available_tier2_backends,
+        )
+    if agent_profile is not None:
+        normalized = replace(
+            requirements,
+            network=NetworkAccess.HOST_DEFAULT,
+            agent_cli=True,
+        )
+        return decide_trusted_host(
+            normalized,
+            agent_profile,
+            launch_acknowledged=launch_acknowledged,
+        )
+    return decide(
+        requirements,
+        repo,
+        approval_granted=approval_granted,
+        max_duration_ceiling=max_duration,
+        max_memory_ceiling=max_memory,
+        available_tier2_backends=available_tier2_backends,
+    )
