@@ -21,7 +21,7 @@ from odessus.apple_virtualization import (
 )
 from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
 from odessus.docker_executor import DockerExecutor, docker_doctor
-from odessus.docker_sandbox_executor import DockerSandboxExecutor, sbx_doctor
+from odessus.docker_sandbox_executor import DockerSandboxExecutor, DockerSandboxMode, sbx_doctor
 from odessus.egress_policy import EgressAllowlist, EgressAllowlistError
 from odessus.evidence import EvidenceWriter, _json_default
 from odessus.firecracker_executor import FirecrackerExecutor
@@ -134,6 +134,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     run_parser.add_argument("--session-id", default=None, help=argparse.SUPPRESS)
+    run_parser.add_argument(
+        "--sbx-mode",
+        choices=("direct_mount", "clone"),
+        default="direct_mount",
+        help=argparse.SUPPRESS,
+    )
+    run_parser.add_argument("--harness", default=None, help=argparse.SUPPRESS)
     run_parser.add_argument("guest_argv", nargs=argparse.REMAINDER)
 
     agent_parser = commands.add_parser(
@@ -700,12 +707,17 @@ def run_task(args) -> int:
     if os.environ.get("ODESSUS_DOCKER_SANDBOX") == "1":
         # Explicit opt-in: sbx policy is global to the host, so Odessus never
         # routes to it merely because the CLI happens to be installed.
-        executors["docker_sandbox"] = lambda ws, req, options=docker_options: (
+        sbx_mode = DockerSandboxMode(getattr(args, "sbx_mode", "direct_mount"))
+        harness_name = getattr(args, "harness", None)
+        executors["docker_sandbox"] = lambda ws, req, options=docker_options, m=sbx_mode, h=harness_name: (
             DockerSandboxExecutor(
                 ws,
                 req,
                 allowlist=options.get("allowlist"),
                 env=options.get("env"),
+                mode=m,
+                session_id=args.session_id,
+                harness_name=h,
             )
         )
     if apple_report.executor_available and apple_config is not None:

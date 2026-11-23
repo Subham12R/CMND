@@ -33,6 +33,7 @@ import re
 import subprocess
 import uuid
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -69,10 +70,19 @@ def _default_runner(args, timeout):
     )
 
 
+class DockerSandboxMode(StrEnum):
+    DIRECT_MOUNT = "direct_mount"
+    CLONE = "clone"
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxReport:
     available: bool
     issues: tuple[str, ...] = ()
+    installed: bool = True
+    authenticated: bool = True
+    fix: str | None = None
+    fallback_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,15 +105,36 @@ def sbx_doctor(
                 f"Docker Sandboxes CLI {sbx_bin!r} is not installed or not runnable "
                 "(macOS: brew trust docker/tap && brew install docker/tap/sbx)",
             ),
+            installed=False,
+            authenticated=False,
+            fix="brew trust docker/tap && brew install docker/tap/sbx",
+            fallback_mode="docker",
         )
     if result.returncode != 0:
+        stderr_lower = (result.stderr or "").lower()
         detail = (result.stderr or "").strip().splitlines()
         suffix = f": {detail[0][:200]}" if detail else ""
         issues = [f"sbx ls exited {result.returncode}{suffix}"]
-        if "not signed in" in (result.stderr or "").lower():
+        not_signed_in = "not signed in" in stderr_lower or "login" in stderr_lower
+        if not_signed_in:
             issues.append("sign in to Docker with 'sbx login' (an operator action)")
-        return SandboxReport(False, tuple(issues))
-    return SandboxReport(True)
+            return SandboxReport(
+                False,
+                tuple(issues),
+                installed=True,
+                authenticated=False,
+                fix="Run 'sbx login' to sign in to Docker Sandboxes",
+                fallback_mode="docker",
+            )
+        return SandboxReport(
+            False,
+            tuple(issues),
+            installed=True,
+            authenticated=True,
+            fix="Start OrbStack or Docker Desktop",
+            fallback_mode="docker",
+        )
+    return SandboxReport(True, installed=True, authenticated=True)
 
 
 def evaluate_sbx_policy(listing: str, allowlist: EgressAllowlist) -> PolicyEvaluation:
@@ -157,6 +188,9 @@ class DockerSandboxExecutor:
         sbx_bin: str = "sbx",
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         runner: CommandRunner | None = None,
+        mode: DockerSandboxMode | str = DockerSandboxMode.DIRECT_MOUNT,
+        session_id: str | None = None,
+        harness_name: str | None = None,
     ) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self.requirements = requirements
@@ -165,6 +199,9 @@ class DockerSandboxExecutor:
         self.sbx_bin = sbx_bin
         self.timeout_seconds = timeout_seconds
         self._run_fn: CommandRunner = runner or _default_runner
+        self.mode = DockerSandboxMode(mode)
+        self.session_id = session_id
+        self.harness_name = harness_name
         self._name: str | None = None
         self._policy: PolicyEvaluation | None = None
         self.cleanup_status = "clean"
@@ -260,10 +297,18 @@ class DockerSandboxExecutor:
     def _ensure_sandbox(self, evidence) -> str:
         if self._name is not None:
             return self._name
-        name = f"odessus-{uuid.uuid4().hex[:12]}"
+        if self.session_id:
+            clean_sid = re.sub(r"[^a-z0-9]", "", self.session_id.lower())[:12]
+            name = f"odessus-{clean_sid}-{uuid.uuid4().hex[:6]}"
+        else:
+            name = f"odessus-{uuid.uuid4().hex[:12]}"
+        create_args = ["create", "--name", name]
+        if self.mode == DockerSandboxMode.CLONE:
+            create_args.append("--clone")
+        create_args.extend(["shell", str(self.workspace_root)])
         try:
             created = self._run(
-                "create", "--name", name, "shell", str(self.workspace_root),
+                *create_args,
                 timeout=LIFECYCLE_TIMEOUT_SECONDS,
             )
         except (OSError, subprocess.SubprocessError) as error:
@@ -276,17 +321,28 @@ class DockerSandboxExecutor:
             raise RuntimeError(f"sbx create exited {created.returncode}{suffix}")
 
         self._name = name
+        labels: dict[str, str] = {}
+        if self.session_id:
+            labels["odessus.session"] = self.session_id
+        if self.harness_name:
+            labels["odessus.harness"] = self.harness_name
         self._event(
             evidence,
             "docker_sandbox_started",
             {
                 "sandbox": name,
                 "isolation": "docker_sandbox",
+                "sandbox_mode": self.mode.value,
                 "network": "allowlisted",
                 "network_enforcement": "sbx_global_policy_verified",
                 "allowlist": list(self.allowlist.values),
                 "policy_rules_seen": list(self._policy.rules) if self._policy else [],
-                "workspace_mount": "disposable_session_copy",
+                "workspace_mount": (
+                    "clone"
+                    if self.mode == DockerSandboxMode.CLONE
+                    else "disposable_session_copy"
+                ),
+                "labels": labels,
             },
         )
         return name
@@ -376,3 +432,37 @@ class DockerSandboxExecutor:
             self.cleanup_status = "clean"
         else:
             self.cleanup_status = "incomplete"
+
+
+def remove_session_sandboxes(
+    session_id: str,
+    *,
+    sbx_bin: str = "sbx",
+    runner: CommandRunner | None = None,
+) -> tuple[str, ...]:
+    """Force-remove every sbx sandbox belonging to ``session_id``."""
+    clean_sid = re.sub(r"[^a-z0-9]", "", session_id.lower())[:12]
+    if not clean_sid:
+        return ()
+    prefix = f"odessus-{clean_sid}-"
+    run = runner or _default_runner
+    try:
+        listing = run([sbx_bin, "--no-input", "ls"], 10.0)
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if listing.returncode != 0:
+        return ()
+    removed: list[str] = []
+    for raw in (listing.stdout or "").splitlines():
+        for token in raw.split():
+            if token.startswith(prefix):
+                try:
+                    res = run(
+                        [sbx_bin, "--no-input", "rm", "--force", token],
+                        LIFECYCLE_TIMEOUT_SECONDS,
+                    )
+                    if res.returncode == 0:
+                        removed.append(token)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    return tuple(dict.fromkeys(removed))

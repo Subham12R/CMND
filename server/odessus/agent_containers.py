@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from odessus.container_runtime import resolve_container_runtime
+from odessus.docker_sandbox_executor import sbx_doctor
 from odessus.doctor import DEFAULT_PROXY_BINARY
 from odessus.images import DockerImageError, resolve_docker_image
 from odessus.secrets import SecretsError, default_secrets_path, load_secrets
@@ -41,6 +42,15 @@ AGENT_CONTAINERS: dict[str, AgentContainer] = {
     ),
 }
 
+AGENT_PROVIDER_HOSTS: dict[str, tuple[str, ...]] = {
+    "claude": ("api.anthropic.com:443",),
+    "codex": ("api.openai.com:443",),
+    "opencode": ("api.anthropic.com:443", "api.openai.com:443"),
+    "gemini": ("generativelanguage.googleapis.com:443",),
+    "pi": ("api.anthropic.com:443", "api.openai.com:443"),
+    "agy": ("generativelanguage.googleapis.com:443",),
+}
+
 TASK_JSON = '{"filesystem": "scoped_write", "network": "allowlisted", "agent_cli": true, "native_processes": true}\n'
 
 
@@ -51,6 +61,8 @@ class IsolationOption:
     reason: str | None = None
     fix: str | None = None
     can_start_runtime: bool = False
+    fallback_mode: str | None = None
+    modes: tuple[str, ...] = ()
 
     def document(self) -> dict[str, object]:
         return {
@@ -59,6 +71,8 @@ class IsolationOption:
             "reason": self.reason,
             "fix": self.fix,
             "can_start_runtime": self.can_start_runtime,
+            "fallback_mode": self.fallback_mode,
+            "modes": list(self.modes),
         }
 
 
@@ -100,6 +114,35 @@ def docker_option(agent_name: str, *, secrets_path: Path | None = None) -> Isola
     return IsolationOption("docker", True)
 
 
+def sbx_option(
+    agent_name: str,
+    *,
+    sbx_bin: str = "sbx",
+    runner=None,
+) -> IsolationOption:
+    """Whether Docker Sandboxes (sbx microVM) can run right now, with truthful fallback."""
+    report = sbx_doctor(sbx_bin=sbx_bin, runner=runner)
+    if report.available:
+        return IsolationOption(
+            "docker_sandbox",
+            True,
+            modes=("direct_mount", "clone"),
+        )
+    fallback = report.fallback_mode
+    if fallback == "docker" and not docker_option(agent_name).available:
+        runtime = resolve_container_runtime()
+        if not runtime.available:
+            fallback = None
+    return IsolationOption(
+        "docker_sandbox",
+        False,
+        reason=report.issues[0] if report.issues else "Docker Sandboxes unavailable",
+        fix=report.fix,
+        fallback_mode=fallback,
+        modes=("direct_mount", "clone"),
+    )
+
+
 def start_runtime() -> str | None:
     """Open the installed runtime app; the doctor confirms when it is up."""
     app = startable_runtime()
@@ -119,6 +162,9 @@ def isolated_argv(
     sessions_root: Path,
     session_hex: str,
     image_reference: str,
+    extra_allow_hosts: tuple[str, ...] = (),
+    sbx_mode: str | None = None,
+    harness_name: str | None = None,
 ) -> list[str]:
     argv = [
         python, "-m", "odessus", "run",
@@ -132,7 +178,11 @@ def isolated_argv(
         "--secret", spec.secret,
         "--json",
     ]
-    for host in spec.allow_hosts:
+    if sbx_mode:
+        argv += ["--sbx-mode", sbx_mode]
+    if harness_name:
+        argv += ["--harness", harness_name]
+    for host in dict.fromkeys((*spec.allow_hosts, *extra_allow_hosts)):
         argv += ["--allow-host", host]
     argv += ["--", *(part.replace("{prompt}", prompt) for part in spec.argv)]
     return argv
