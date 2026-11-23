@@ -240,7 +240,10 @@ struct TerminalSessionView: View {
         let closedSet = model.closedTerminalPanes[session.id] ?? []
         if let replay = model.replayingPane[session.id],
            let found = allPanes.first(where: { $0.pane == replay }) {
-            return [found]
+            let liveCount = allPanes.filter { !closedSet.contains($0.pane) && $0.closed != true && $0.status != "queued" }.count
+            if !session.isActive || liveCount <= 1 || found.closed == true {
+                return [found]
+            }
         }
         return allPanes.filter { pane in
             if closedSet.contains(pane.pane) { return false }

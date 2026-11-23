@@ -132,8 +132,11 @@ extension AppModel {
             return
         }
         pendingAgent = nil
+        replayingPane[sessionId] = nil
+        closedTerminalPanes[sessionId]?.remove(pane)
         focusedPane[sessionId] = pane
         await refreshPanes()
+        await refreshSessionMemory()
         notify(.success, "\(profile(profileId).map(label(for:)) ?? "Agent") joined the session")
     }
 

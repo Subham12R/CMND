@@ -1010,7 +1010,7 @@ struct Transcript: View {
     let evidence: SessionEvidence?
     @State private var showsRaw = false
     @State private var showsSteps = false
-    @State private var showsRawTranscript = false
+    @State private var showsRawTranscript = true
 
     var body: some View {
         let steps = SessionSteps.derive(
@@ -1570,6 +1570,7 @@ struct Inspector: View {
         let panes = model.panes[sessionId] ?? []
         let viewMode = session.map { model.effectiveViewMode(for: $0) } ?? .chat
         let hasEmbeddedTerminal = viewMode != .terminals && (model.isTerminal(sessionId) || !panes.isEmpty)
+        let merkleStageCount = max(memory?.stageHistory.count ?? 0, panes.count)
 
         VStack(spacing: 0) {
             GitHeader(context: evidence?.gitContext, state: session?.state)
@@ -1577,7 +1578,7 @@ struct Inspector: View {
                 InspectorTab(title: "Changes", count: evidence?.changes?.count, isOn: tab == .changes) { tab = .changes }
                 InspectorTab(
                     title: "Merkle",
-                    count: memory?.stageHistory.count,
+                    count: merkleStageCount,
                     isOn: tab == .merkle,
                     hasAlert: memory?.errorProvenance.hasError == true
                 ) { tab = .merkle }
@@ -1589,7 +1590,7 @@ struct Inspector: View {
             Group {
                 switch tab {
                 case .changes: ChangesList(evidence: evidence)
-                case .merkle: MerkleEvidenceView(evidence: evidence, memory: memory)
+                case .merkle: MerkleEvidenceView(evidence: evidence, memory: memory, panes: panes)
                 case .details:
                     if let session { DetailsList(session: session, context: evidence?.gitContext) }
                 }
@@ -1743,6 +1744,7 @@ struct MerkleEvidenceView: View {
     @Environment(AppModel.self) private var model
     let evidence: SessionEvidence?
     let memory: SessionMemoryDocument?
+    var panes: [AgentPane] = []
 
     var body: some View {
         if memory == nil && evidence?.merkleRoot == nil {
@@ -1818,6 +1820,42 @@ struct MerkleEvidenceView: View {
                         .padding(10)
                         .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.25)))
+                    }
+
+                    if !panes.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Connected Terminals (\(panes.count))")
+                                .font(Theme.caption.weight(.semibold))
+                                .foregroundStyle(Theme.subtle)
+                            ForEach(panes) { pane in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        PaneStatusDot(status: pane.status)
+                                        Text("\(pane.name) #\(pane.pane)")
+                                            .font(Theme.small.weight(.semibold))
+                                        Spacer()
+                                        Text(pane.status.replacingOccurrences(of: "_", with: " "))
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(pane.needsPermission ? .orange : Theme.muted)
+                                    }
+                                    if let root = pane.merkleRoot {
+                                        Text("Merkle Root: \(String(root.prefix(12)))")
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(Theme.muted)
+                                    }
+                                    if let sid = pane.harnessSessionId {
+                                        Text("Harness Session ID: \(sid)")
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(Theme.subtle)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                .padding(9)
+                                .card(radius: 8)
+                            }
+                        }
                     }
 
                     if let memory, !memory.stageHistory.isEmpty {
