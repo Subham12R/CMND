@@ -4,9 +4,11 @@ import unittest
 from pathlib import Path
 
 from odessus.merkle import (
+    _CHUNK_STORE,
     ErrorRecord,
     MerkleTree,
     chunk_text,
+    clear_chunk_cache,
     hamming_distance,
     possession_filter,
 )
@@ -284,6 +286,31 @@ class MerkleTreeTests(unittest.TestCase):
         # Secret and excluded dir preserved
         self.assertTrue((self.root / "untracked_dir/.env").exists())
         self.assertTrue((self.root / "untracked_dir/.git/config").exists())
+
+    def test_secrets_hashed_when_included_are_never_chunked_or_cached(self):
+        clear_chunk_cache()
+        write(self.root, ".env", "SUPER_SECRET_VALUE=dont_cache_me\n")
+        write(self.root, ".env.example", "EXAMPLE_KEY=ok\n")
+        tree = MerkleTree.build(self.root, exclude_secrets=False)
+        self.assertIn(".env", tree.file_paths)
+        self.assertIn(".env.example", tree.file_paths)
+        self.assertEqual(tree.file_chunk_hashes(".env"), ())
+        self.assertTrue(len(tree.file_chunk_hashes(".env.example")) > 0)
+        self.assertFalse(any("SUPER_SECRET_VALUE" in v for v in _CHUNK_STORE.values()))
+        # Also verify update() does not chunk secrets
+        write(self.root, ".env", "SUPER_SECRET_VALUE=changed_secret\n")
+        updated, diff = tree.update(self.root, exclude_secrets=False)
+        self.assertIn(".env", diff.modified)
+        self.assertEqual(updated.file_chunk_hashes(".env"), ())
+        self.assertFalse(any("changed_secret" in v for v in _CHUNK_STORE.values()))
+
+    def test_rollback_rejects_path_traversal(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        tree = MerkleTree.build(self.root)
+        with self.assertRaises(ValueError):
+            tree.rollback(self.root, "../outside.txt")
+        with self.assertRaises(ValueError):
+            tree.rollback(self.root, "/etc/passwd")
 
 
 class SimhashTests(unittest.TestCase):

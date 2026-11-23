@@ -6,7 +6,7 @@ from io import StringIO
 from pathlib import Path
 
 from odessus.cli import EXIT_FAILED, EXIT_OK, main
-from odessus.merkle import ErrorRecord, MerkleTree
+from odessus.merkle import ErrorRecord, MerkleTree, TreeDiff
 from odessus.session_memory import (
     ErrorProvenance,
     SessionMemory,
@@ -292,3 +292,69 @@ class CliTreeTests(unittest.TestCase):
                 ["tree", "rollback", "nonexistent-root", "--workspace", str(ws)]
             )
             self.assertEqual(code, EXIT_FAILED)
+
+    def test_load_tree_snapshot_rejects_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            self.assertIsNone(load_tree_snapshot(ws, "../../etc/passwd"))
+            self.assertIsNone(load_tree_snapshot(ws, "../secret"))
+
+    def test_scoped_cli_rollback_updates_merkle_root_to_actual_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "a.py").write_text("a1\n")
+            (ws / "b.py").write_text("b1\n")
+            tree1 = MerkleTree.build(ws)
+            save_tree_snapshot(ws, tree1)
+
+            (ws / "a.py").write_text("a2\n")
+            (ws / "b.py").write_text("b2\n")
+            tree2 = MerkleTree.build(ws)
+            mem = SessionMemory(
+                session_id="scoped-sess",
+                merkle_root=tree2.root_hash,
+                error_provenance=ErrorProvenance(
+                    has_error=True,
+                    failed_stage=0,
+                    culprit_paths=("a.py",),
+                    error_excerpt="error in a",
+                    exit_code=1,
+                ),
+            )
+            mem.save(ws)
+
+            code, out_json, _ = run_cli(
+                ["tree", "rollback", tree1.root_hash, "a.py", "--workspace", str(ws), "--json"]
+            )
+            self.assertEqual(code, EXIT_OK)
+            data = json.loads(out_json)
+            expected_actual = MerkleTree.build(ws).root_hash
+            self.assertNotEqual(expected_actual, tree1.root_hash)
+            self.assertEqual(data["actual_root_hash"], expected_actual)
+            reloaded = SessionMemory.load(ws)
+            self.assertEqual(reloaded.merkle_root, expected_actual)
+            self.assertFalse(reloaded.error_provenance.has_error)
+
+    def test_cumulative_diff_handles_add_modify_and_remove(self):
+        mem = SessionMemory(session_id="cum-sess")
+        mem.record_stage_completion(
+            StageRecord(index=0, profile_name="claude", status="completed"),
+            "r1",
+            TreeDiff(added=("new.py",), modified=("old.py",), removed=()),
+        )
+        # Modifying an added file in stage 1 keeps it only in added
+        mem.record_stage_completion(
+            StageRecord(index=1, profile_name="codex", status="completed"),
+            "r2",
+            TreeDiff(added=(), modified=("new.py",), removed=()),
+        )
+        self.assertEqual(mem.cumulative_diff["added"], ["new.py"])
+        self.assertEqual(mem.cumulative_diff["modified"], ["old.py"])
+        # Removing an added file cancels out completely
+        mem.record_stage_completion(
+            StageRecord(index=2, profile_name="codex", status="completed"),
+            "r3",
+            TreeDiff(added=(), modified=(), removed=("new.py",)),
+        )
+        self.assertEqual(mem.cumulative_diff["added"], [])
+        self.assertEqual(mem.cumulative_diff["removed"], [])

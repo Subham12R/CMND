@@ -20,6 +20,8 @@ import fnmatch
 import hashlib
 import os
 import stat
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -49,13 +51,22 @@ SECRET_FILE_PATTERNS = (
     "id_rsa*",
     "id_ed25519*",
     "id_ecdsa*",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
     "secrets.env",
+)
+_SECRET_NAME_EXCEPTIONS = frozenset(
+    {".env.example", ".env.sample", ".env.template", ".env.dist"}
 )
 _READ_CHUNK = 1024 * 1024
 _FILE, _LINK, _DIR = "F", "L", "D"
 
 
 def _is_secret_name(name: str) -> bool:
+    if name in _SECRET_NAME_EXCEPTIONS:
+        return False
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILE_PATTERNS)
 
 
@@ -86,7 +97,45 @@ class Chunk:
     digest: str
 
 
-_CHUNK_STORE: dict[str, str] = {}
+MAX_CHUNK_CACHE_ENTRIES = 8192
+MAX_CHUNK_CACHE_BYTES = 32 * 1024 * 1024
+_CHUNK_STORE: OrderedDict[str, str] = OrderedDict()
+_CHUNK_STORE_BYTES = 0
+_CHUNK_LOCK = threading.Lock()
+
+
+def _cache_put(digest: str, text: str) -> None:
+    global _CHUNK_STORE_BYTES
+    text_bytes = len(text.encode("utf-8", "surrogateescape"))
+    if text_bytes > MAX_CHUNK_CACHE_BYTES:
+        return
+    with _CHUNK_LOCK:
+        if digest in _CHUNK_STORE:
+            _CHUNK_STORE.move_to_end(digest)
+            return
+        _CHUNK_STORE[digest] = text
+        _CHUNK_STORE_BYTES += text_bytes
+        while (
+            len(_CHUNK_STORE) > MAX_CHUNK_CACHE_ENTRIES
+            or _CHUNK_STORE_BYTES > MAX_CHUNK_CACHE_BYTES
+        ):
+            _, evicted = _CHUNK_STORE.popitem(last=False)
+            _CHUNK_STORE_BYTES -= len(evicted.encode("utf-8", "surrogateescape"))
+
+
+def _cache_get(digest: str) -> str | None:
+    with _CHUNK_LOCK:
+        value = _CHUNK_STORE.get(digest)
+        if value is not None:
+            _CHUNK_STORE.move_to_end(digest)
+        return value
+
+
+def clear_chunk_cache() -> None:
+    global _CHUNK_STORE_BYTES
+    with _CHUNK_LOCK:
+        _CHUNK_STORE.clear()
+        _CHUNK_STORE_BYTES = 0
 
 
 def chunk_text(text: str, *, max_lines: int = 40, max_chars: int = 2000) -> list[Chunk]:
@@ -110,8 +159,7 @@ def chunk_text(text: str, *, max_lines: int = 40, max_chars: int = 2000) -> list
     chunks: list[Chunk] = []
     for index, piece in enumerate(pieces):
         digest = hashlib.sha256(piece.encode("utf-8", "surrogateescape")).hexdigest()
-        if digest not in _CHUNK_STORE:
-            _CHUNK_STORE[digest] = piece
+        _cache_put(digest, piece)
         chunks.append(Chunk(index, piece, digest))
     return chunks
 
@@ -125,7 +173,7 @@ def _chunk_and_cache_file(path: Path) -> tuple[str, ...]:
     chunks = chunk_text(text)
     if not chunks:
         empty_digest = hashlib.sha256(b"").hexdigest()
-        _CHUNK_STORE[empty_digest] = ""
+        _cache_put(empty_digest, "")
         return (empty_digest,)
     return tuple(c.digest for c in chunks)
 
@@ -242,7 +290,8 @@ class MerkleTree:
                         continue
                     files[child_relative] = entries[name][1]
                     mtimes[child_relative] = (st.st_mtime_ns, st.st_size)
-                    file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
+                    if not _is_secret_name(name):
+                        file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
             dirs[relative] = entries
             dir_hashes[relative] = _hash_directory(entries)
             return dir_hashes[relative]
@@ -323,6 +372,8 @@ class MerkleTree:
         """Resolves culprit paths to specific chunk hashes."""
         chunks: list[str] = []
         for path in error_paths:
+            if _is_secret_name(Path(path).name):
+                continue
             if path in self._file_chunks:
                 chunks.extend(self._file_chunks[path])
             elif self._root_path is not None:
@@ -406,10 +457,11 @@ class MerkleTree:
                         file_hash = self._files[child_relative]
                         entries[name] = (_FILE, file_hash)
                         files[child_relative] = file_hash
-                        if child_relative in self._file_chunks:
-                            file_chunks[child_relative] = self._file_chunks[child_relative]
-                        else:
-                            file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
+                        if not _is_secret_name(name):
+                            if child_relative in self._file_chunks:
+                                file_chunks[child_relative] = self._file_chunks[child_relative]
+                            else:
+                                file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
                     else:
                         try:
                             file_hash = _hash_file(Path(child.path))
@@ -418,7 +470,8 @@ class MerkleTree:
                             continue
                         entries[name] = (_FILE, file_hash)
                         files[child_relative] = file_hash
-                        file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
+                        if not _is_secret_name(name):
+                            file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
             dirs[relative] = entries
             if relative in self._dirs and entries == self._dirs[relative] and relative in self._dir_hashes:
                 dir_hashes[relative] = self._dir_hashes[relative]
@@ -469,11 +522,28 @@ class MerkleTree:
         # Normalize relative path preserving leading dots in filenames
         rel_normalized: str | None = None
         if rel_path is not None:
-            cleaned = rel_path.strip()
+            cleaned = str(rel_path).strip()
             if cleaned and cleaned not in (".", "/"):
-                norm = os.path.normpath(cleaned).lstrip("/")
-                if norm and norm != ".":
-                    rel_normalized = norm
+                if os.path.isabs(cleaned):
+                    abs_cand = Path(cleaned).resolve()
+                    if abs_cand == workspace_root:
+                        cleaned = "."
+                    elif abs_cand.is_relative_to(workspace_root):
+                        cleaned = abs_cand.relative_to(workspace_root).as_posix()
+                    else:
+                        raise ValueError(f"rollback path escapes workspace: {rel_path}")
+                if cleaned != ".":
+                    norm = os.path.normpath(cleaned)
+                    if norm == ".." or norm.startswith("../") or norm.startswith("..\\"):
+                        raise ValueError(f"rollback path escapes workspace: {rel_path}")
+                    if norm and norm != ".":
+                        lexical = Path(os.path.abspath(str(workspace_root / norm)))
+                        if lexical != workspace_root and not lexical.is_relative_to(workspace_root):
+                            raise ValueError(f"rollback path escapes workspace: {rel_path}")
+                        parent_resolved = (workspace_root / norm).parent.resolve()
+                        if parent_resolved != workspace_root and not parent_resolved.is_relative_to(workspace_root):
+                            raise ValueError(f"rollback path escapes workspace: {rel_path}")
+                        rel_normalized = norm
 
         def is_excluded_dir_path(p: Path) -> bool:
             return any(part in DEFAULT_EXCLUDED_DIRECTORIES for part in p.parts)
@@ -482,8 +552,18 @@ class MerkleTree:
             if is_excluded_dir_path(dir_path) or _is_secret_name(dir_path.name):
                 return
             for root_dir, dirs, files in os.walk(dir_path, topdown=True):
-                dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRECTORIES]
                 cur_dir = Path(root_dir)
+                kept_dirs = []
+                for d in dirs:
+                    if d in DEFAULT_EXCLUDED_DIRECTORIES:
+                        continue
+                    d_path = cur_dir / d
+                    if d_path.is_symlink():
+                        if not _is_secret_name(d):
+                            d_path.unlink()
+                        continue
+                    kept_dirs.append(d)
+                dirs[:] = kept_dirs
                 for f in files:
                     if _is_secret_name(f):
                         continue
@@ -524,7 +604,7 @@ class MerkleTree:
                 os.symlink(target_tree._symlinks[rel], dest)
             else:
                 chunk_digests = target_tree._file_chunks.get(rel, ())
-                content = "".join(_CHUNK_STORE.get(d, "") for d in chunk_digests)
+                content = "".join(_cache_get(d) or "" for d in chunk_digests)
                 dest.write_bytes(content.encode("utf-8", "surrogateescape"))
 
         def remove_file(dest: Path) -> None:

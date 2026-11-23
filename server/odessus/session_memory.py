@@ -8,6 +8,7 @@ Provides cryptographic provenance, stage history tracking, and tree snapshot per
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,11 +19,20 @@ from odessus.merkle import (
     ErrorRecord,
     MerkleTree,
     TreeDiff,
-    _CHUNK_STORE,
+    _cache_get,
+    _cache_put,
+    _is_secret_name,
 )
 
 SESSION_MEMORY_FILE = "session_memory.json"
 ODESSUS_DIR_NAME = ".odessus"
+_SAFE_ID_RE = re.compile(r"[0-9a-fA-F_-]{1,128}")
+
+
+def _validate_safe_id(value: str, label: str) -> str:
+    if not isinstance(value, str) or not _SAFE_ID_RE.fullmatch(value):
+        raise ValueError(f"invalid {label}: {value!r}")
+    return value
 
 
 @dataclass
@@ -34,6 +44,8 @@ class StageRecord:
     root_before: str = ""
     root_after: str = ""
     modified_paths: tuple[str, ...] = ()
+    harness_session_id: str = ""
+    pane_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +56,8 @@ class StageRecord:
             "root_before": self.root_before,
             "root_after": self.root_after,
             "modified_paths": list(self.modified_paths),
+            "harness_session_id": self.harness_session_id,
+            "pane_id": self.pane_id,
         }
 
     @classmethod
@@ -56,6 +70,8 @@ class StageRecord:
             root_before=str(data.get("root_before", "")),
             root_after=str(data.get("root_after", "")),
             modified_paths=tuple(data.get("modified_paths", ())),
+            harness_session_id=str(data.get("harness_session_id", "")),
+            pane_id=str(data.get("pane_id", "")),
         )
 
 
@@ -219,16 +235,23 @@ class SessionMemory:
         self.merkle_root = new_merkle_root
         self.active_stage = None
         if diff is not None:
+            prev_added = set(self.cumulative_diff.get("added", []))
+            prev_modified = set(self.cumulative_diff.get("modified", []))
+            prev_removed = set(self.cumulative_diff.get("removed", []))
+            d_added, d_modified, d_removed = (
+                set(diff.added),
+                set(diff.modified),
+                set(diff.removed),
+            )
+            new_added = (prev_added | (d_added - prev_removed)) - d_removed
+            new_removed = (prev_removed | (d_removed - prev_added)) - d_added
+            new_modified = (
+                (prev_modified | d_modified | (prev_removed & d_added)) - new_added
+            ) - new_removed
             self.cumulative_diff = {
-                "added": sorted(
-                    (set(self.cumulative_diff["added"]) | set(diff.added)) - set(diff.removed)
-                ),
-                "modified": sorted(
-                    (set(self.cumulative_diff["modified"]) | set(diff.modified)) - set(diff.removed)
-                ),
-                "removed": sorted(
-                    (set(self.cumulative_diff["removed"]) | set(diff.removed)) - set(diff.added)
-                ),
+                "added": sorted(new_added),
+                "modified": sorted(new_modified),
+                "removed": sorted(new_removed),
             }
 
     def update_cumulative_diff_from_trees(
@@ -243,25 +266,36 @@ class SessionMemory:
 
 
 def save_tree_snapshot(workspace_root: Path, tree: MerkleTree) -> Path:
+    root_hash = _validate_safe_id(tree.root_hash, "root_hash")
     odessus_dir = workspace_root / ODESSUS_DIR_NAME
     trees_dir = odessus_dir / "trees"
     chunks_dir = odessus_dir / "chunks"
     trees_dir.mkdir(parents=True, exist_ok=True)
     chunks_dir.mkdir(parents=True, exist_ok=True)
+    trees_resolved = trees_dir.resolve()
+    chunks_resolved = chunks_dir.resolve()
 
-    for chunk_tuple in tree._file_chunks.values():
+    for rel_path, chunk_tuple in tree._file_chunks.items():
+        if _is_secret_name(Path(rel_path).name):
+            continue
         for digest in chunk_tuple:
-            if digest in _CHUNK_STORE:
-                chunk_file = chunks_dir / digest
+            safe_digest = _validate_safe_id(digest, "chunk digest")
+            chunk_text_val = _cache_get(safe_digest)
+            if chunk_text_val is not None:
+                chunk_file = chunks_dir / safe_digest
+                if chunk_file.resolve().parent != chunks_resolved:
+                    raise ValueError(f"chunk path escapes store: {safe_digest}")
                 if not chunk_file.exists():
                     chunk_file.write_text(
-                        _CHUNK_STORE[digest],
+                        chunk_text_val,
                         encoding="utf-8",
                         errors="surrogateescape",
                     )
 
-    tree_path = trees_dir / f"{tree.root_hash}.json"
-    temp_file = trees_dir / f"{tree.root_hash}.{uuid.uuid4().hex}.tmp"
+    tree_path = trees_dir / f"{root_hash}.json"
+    if tree_path.resolve().parent != trees_resolved:
+        raise ValueError(f"tree path escapes store: {root_hash}")
+    temp_file = trees_dir / f"{root_hash}.{uuid.uuid4().hex}.tmp"
     with temp_file.open("w", encoding="utf-8") as f:
         json.dump(tree.to_dict(), f, indent=2)
         f.write("\n")
@@ -270,9 +304,16 @@ def save_tree_snapshot(workspace_root: Path, tree: MerkleTree) -> Path:
 
 
 def load_tree_snapshot(workspace_root: Path, root_hash: str) -> MerkleTree | None:
+    try:
+        safe_root = _validate_safe_id(root_hash, "root_hash")
+    except ValueError:
+        return None
     odessus_dir = workspace_root / ODESSUS_DIR_NAME
-    tree_path = odessus_dir / "trees" / f"{root_hash}.json"
+    trees_dir = odessus_dir / "trees"
+    tree_path = trees_dir / f"{safe_root}.json"
     if not tree_path.exists():
+        return None
+    if tree_path.resolve().parent != trees_dir.resolve():
         return None
     try:
         with tree_path.open("r", encoding="utf-8") as f:
@@ -281,14 +322,25 @@ def load_tree_snapshot(workspace_root: Path, root_hash: str) -> MerkleTree | Non
 
         chunks_dir = odessus_dir / "chunks"
         if chunks_dir.exists():
+            chunks_resolved = chunks_dir.resolve()
             for chunk_tuple in tree._file_chunks.values():
                 for digest in chunk_tuple:
-                    if digest not in _CHUNK_STORE:
-                        chunk_file = chunks_dir / digest
-                        if chunk_file.exists():
+                    try:
+                        safe_digest = _validate_safe_id(digest, "chunk digest")
+                    except ValueError:
+                        continue
+                    if _cache_get(safe_digest) is None:
+                        chunk_file = chunks_dir / safe_digest
+                        if (
+                            chunk_file.exists()
+                            and chunk_file.resolve().parent == chunks_resolved
+                        ):
                             try:
-                                _CHUNK_STORE[digest] = chunk_file.read_text(
-                                    encoding="utf-8", errors="surrogateescape"
+                                _cache_put(
+                                    safe_digest,
+                                    chunk_file.read_text(
+                                        encoding="utf-8", errors="surrogateescape"
+                                    ),
                                 )
                             except OSError:
                                 pass

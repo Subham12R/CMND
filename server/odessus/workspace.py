@@ -28,7 +28,7 @@ def _excluded_relative_paths(
     root: Path,
     sessions_root: Path | None = None,
 ) -> frozenset[Path]:
-    exclusions = {Path(".odessus") / "sessions"}
+    exclusions = {Path(".odessus"), Path(".odessus") / "sessions"}
     if sessions_root is not None:
         candidate = sessions_root.expanduser().resolve()
         try:

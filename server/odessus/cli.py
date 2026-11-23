@@ -1309,7 +1309,8 @@ def run_tree_trace_error(args) -> int:
 
 
 def run_tree_rollback(args) -> int:
-    from odessus.session_memory import SessionMemory, load_tree_snapshot
+    from odessus.merkle import MerkleTree
+    from odessus.session_memory import SessionMemory, load_tree_snapshot, save_tree_snapshot
 
     workspace = args.workspace.expanduser().resolve()
     root_hash = args.root_hash.strip()
@@ -1333,17 +1334,30 @@ def run_tree_rollback(args) -> int:
             print(f"Rollback failed: {err}", file=sys.stderr)
         return EXIT_FAILED
 
+    actual_tree = MerkleTree.build(workspace)
+    if actual_tree.root_hash != root_hash:
+        save_tree_snapshot(workspace, actual_tree)
+
     memory = SessionMemory.load(workspace)
     if memory is not None:
-        memory.merkle_root = root_hash
-        if relative_path is None:
+        memory.merkle_root = actual_tree.root_hash
+        if relative_path is None or relative_path.strip() in ("", ".", "/"):
             memory.clear_error()
+        elif memory.error_provenance.has_error and memory.error_provenance.culprit_paths:
+            norm_rel = os.path.normpath(relative_path.strip()).lstrip("/")
+            prefix = f"{norm_rel}/"
+            if all(
+                p == norm_rel or p.startswith(prefix)
+                for p in memory.error_provenance.culprit_paths
+            ):
+                memory.clear_error()
         memory.save(workspace)
 
     if args.json:
         _print_json({
             "status": "ok",
             "root_hash": root_hash,
+            "actual_root_hash": actual_tree.root_hash,
             "relative_path": relative_path,
         })
     else:
