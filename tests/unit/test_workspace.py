@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.workspace import (
+from cmnd.workspace import (
     WorkspacePathError,
     create_workspace,
     resolve_workspace_path,
@@ -55,7 +55,7 @@ class WorkspaceTests(unittest.TestCase):
             root = Path(directory)
             source = root / "source"
             source.mkdir()
-            sessions = source / ".odessus" / "sessions"
+            sessions = source / ".cmnd" / "sessions"
             sessions.mkdir(parents=True)
             (sessions / "old-result.json").write_text("runtime state\n")
             managed_sessions = root / "managed-sessions"
@@ -65,7 +65,7 @@ class WorkspaceTests(unittest.TestCase):
 
             try:
                 self.assertFalse(
-                    (snapshot.workspace_root / ".odessus" / "sessions").exists()
+                    (snapshot.workspace_root / ".cmnd" / "sessions").exists()
                 )
                 self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
             finally:

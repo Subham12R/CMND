@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from uuid import UUID
 
-from odessus.models import AgentCliProfile, AgentProfileReadiness
-from odessus.profiles import (
+from cmnd.models import AgentCliProfile, AgentProfileReadiness
+from cmnd.profiles import (
     DEFAULT_VERSION_ARGV,
     DiscoveredExecutable,
     ProfileService,

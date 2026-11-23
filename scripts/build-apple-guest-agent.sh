@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-output=${ODESSUS_GUEST_OUTPUT:-"$repo_root/dist/odessus-guest"}
+output=${CMND_GUEST_OUTPUT:-"$repo_root/dist/cmnd-guest"}
 if [[ "$output" != /* ]]; then
   output="$repo_root/$output"
 fi

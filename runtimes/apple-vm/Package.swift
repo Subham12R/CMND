@@ -2,20 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "OdessusAppleVM",
+    name: "CMNDAppleVM",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "odessus-apple-vm", targets: ["OdessusAppleVM"]),
+        .executable(name: "cmnd-apple-vm", targets: ["CMNDAppleVM"]),
     ],
     targets: [
-        .target(name: "OdessusAppleVMCore"),
+        .target(name: "CMNDAppleVMCore"),
         .executableTarget(
-            name: "OdessusAppleVM",
-            dependencies: ["OdessusAppleVMCore"]
+            name: "CMNDAppleVM",
+            dependencies: ["CMNDAppleVMCore"]
         ),
         .testTarget(
-            name: "OdessusAppleVMTests",
-            dependencies: ["OdessusAppleVMCore"]
+            name: "CMNDAppleVMTests",
+            dependencies: ["CMNDAppleVMCore"]
         ),
     ]
 )

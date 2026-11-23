@@ -1,4 +1,4 @@
-# Odessus Documentation Hub
+# CMND Documentation Hub
 
 Unified index of all operator guides, architectural references, research notes, proofs, and historical design specs.
 
@@ -20,7 +20,7 @@ Unified index of all operator guides, architectural references, research notes, 
 | Guide | Audience | Summary |
 | --- | --- | --- |
 | [`guides/operator-guide.md`](guides/operator-guide.md) | Operators & developers | Control store setup, launching OpenTUI (`apps/tui/`) or macOS app (`apps/macos/`), trusted-host MVP workflow, and troubleshooting |
-| [`guides/agent-contract.md`](guides/agent-contract.md) | Agent CLI integrators | `odessus schema task` and `odessus run` JSON contracts, exit codes, secret injection, and hard safety boundaries |
+| [`guides/agent-contract.md`](guides/agent-contract.md) | Agent CLI integrators | `cmnd schema task` and `cmnd run` JSON contracts, exit codes, secret injection, and hard safety boundaries |
 | [`guides/apple-vm-assets.md`](guides/apple-vm-assets.md) | macOS VM operators | Building the signed Swift helper (`runtimes/apple-vm/`), Go guest agent (`runtimes/guest-agent/`), and Ubuntu ARM64 VM assets |
 
 ---

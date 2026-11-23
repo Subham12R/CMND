@@ -1,13 +1,13 @@
 {
-  "name": "@odessus/tui",
+  "name": "@cmnd/tui",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.0",
   "scripts": {
     "start": "bun run src/index.tsx",
-    "start:local": "cd .. && uv run odessus tui --auto-start-backends",
-    "start:adapter": "cd .. && uv run odessus tui-adapter",
-    "backends:doctor": "cd .. && uv run odessus backends doctor --json",
+    "start:local": "cd .. && uv run cmnd tui --auto-start-backends",
+    "start:adapter": "cd .. && uv run cmnd tui-adapter",
+    "backends:doctor": "cd .. && uv run cmnd backends doctor --json",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

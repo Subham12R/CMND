@@ -1,8 +1,8 @@
-# Odessus Agent Integration Contract
+# CMND Agent Integration Contract
 
-Odessus is the execution plane for coding agents. Agent CLIs (Codex, Claude
+CMND is the execution plane for coding agents. Agent CLIs (Codex, Claude
 Code, OpenCode, or any process that can run a binary and read JSON) drive it
-through two stable commands. Odessus performs **no model inference, holds no
+through two stable commands. CMND performs **no model inference, holds no
 provider credentials, and never executes agent intent directly** — every
 request passes through the deterministic policy engine and returns replayable
 evidence.
@@ -10,12 +10,12 @@ evidence.
 ## Commands
 
 ```bash
-odessus schema task                      # machine-readable request schema
-odessus run --repository <path> --task <task.json> --json
-odessus run --repository <path> --task <task.json> --exec -- <command...>
+cmnd schema task                      # machine-readable request schema
+cmnd run --repository <path> --task <task.json> --json
+cmnd run --repository <path> --task <task.json> --exec -- <command...>
 ```
 
-Generate a task request with `odessus schema task`; validate it locally; submit
+Generate a task request with `cmnd schema task`; validate it locally; submit
 it with `run`. Unknown fields, bad enum values, and non-numeric limits are
 rejected before any workspace is touched.
 
@@ -66,19 +66,19 @@ on stdout with exit code `3` — never a traceback.
 
 ## Secrets
 
-Agent CLIs need provider credentials. Odessus never stores them in images or
+Agent CLIs need provider credentials. CMND never stores them in images or
 evidence:
 
 ```bash
 # one-time setup — file must be chmod 600
-mkdir -p ~/.odessus && printf 'ANTHROPIC_API_KEY=sk-ant-…\n' > ~/.odessus/secrets.env
-chmod 600 ~/.odessus/secrets.env
+mkdir -p ~/.cmnd && printf 'ANTHROPIC_API_KEY=sk-ant-…\n' > ~/.cmnd/secrets.env
+chmod 600 ~/.cmnd/secrets.env
 
-odessus run … --secret ANTHROPIC_API_KEY --exec -- claude -p "fix the test"
+cmnd run … --secret ANTHROPIC_API_KEY --exec -- claude -p "fix the test"
 ```
 
-`--secret KEY` (repeatable) pulls named keys from `~/.odessus/secrets.env`
-(override: `ODESSUS_SECRETS_FILE`) and injects them as environment variables
+`--secret KEY` (repeatable) pulls named keys from `~/.cmnd/secrets.env`
+(override: `CMND_SECRETS_FILE`) and injects them as environment variables
 into that session's container only. Every evidence write is scrubbed: if a
 secret value ever shows up in output, it is stored as `[REDACTED]`.
 
@@ -92,5 +92,5 @@ secret value ever shows up in output, it is stored as `[REDACTED]`.
   explicit approval (`--approve-high`).
 - Every session runs in a disposable copy of the repository; the original
   checkout is hash-verified before and after (`original_unchanged`).
-- Concurrent sessions are bounded (`ODESSUS_MAX_SESSIONS`, default `4`);
+- Concurrent sessions are bounded (`CMND_MAX_SESSIONS`, default `4`);
   saturated capacity returns a structured blocked result instead of queueing.

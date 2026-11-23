@@ -1,7 +1,7 @@
 import subprocess
 import unittest
 
-from odessus.container_runtime import (
+from cmnd.container_runtime import (
     ContainerRuntimeKind,
     resolve_container_runtime,
 )

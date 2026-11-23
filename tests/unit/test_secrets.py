@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from odessus.secrets import SecretsError, default_secrets_path, load_secrets
+from cmnd.secrets import SecretsError, default_secrets_path, load_secrets
 
 
 def write_store(directory: Path, body: str, mode: int = 0o600) -> Path:
@@ -64,7 +64,7 @@ class LoadSecretsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = write_store(Path(directory), "B=2\n")
             with mock.patch.dict(
-                os.environ, {"ODESSUS_SECRETS_FILE": str(path)}
+                os.environ, {"CMND_SECRETS_FILE": str(path)}
             ):
                 self.assertEqual(default_secrets_path(), path)
                 self.assertEqual(load_secrets(), {"B": "2"})

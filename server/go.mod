@@ -1,3 +1,3 @@
-module github.com/odessus/v2
+module github.com/cmnd/v2
 
 go 1.26.5

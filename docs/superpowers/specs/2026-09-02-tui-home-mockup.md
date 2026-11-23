@@ -1,4 +1,4 @@
-# Odessus TUI Home — Mockup-Conforming Spec
+# CMND TUI Home — Mockup-Conforming Spec
 
 **Date:** 2026-09-02 (rev 2 — pi picker integrated)
 **Status:** Proposed
@@ -12,13 +12,13 @@ command picker — palette, context row, status rows).
 
 | Region (mockup) | Extracted text | Disposition in this spec |
 | --- | --- | --- |
-| Title bar | `- Odessus` (left), `Session`, `Overview` | Adopted: brand + tab strip |
+| Title bar | `- CMND` (left), `Session`, `Overview` | Adopted: brand + tab strip |
 | Right sidebar | `Agents` / `Breeze` | Adopted: connected-profile list |
 | Bottom prompt | `Describe What you wnna build!` | Adopted: launch prompt (typo fixed) |
 | Bottom status | `4 Active Agents` · `Out: 164K In: 32K` | Adopted: capacity + token counters |
-| Top status row | `MCP: 3 servers enabled` · `ponytail: 4` · `$30/mo` | Mapped: `Extensions: N` · `Approvals: M pending`; plan/ponytail dropped (no Odessus equivalent) |
+| Top status row | `MCP: 3 servers enabled` · `ponytail: 4` · `$30/mo` | Mapped: `Extensions: N` · `Approvals: M pending`; plan/ponytail dropped (no CMND equivalent) |
 | Stats row | `165k 130k R2.8M CH99.7% $0.054 …` | Skipped: provider telemetry, not collected in Phase 1 |
-| Context line | `/Dev/Odessus (feat/local-only-sandbox-backends)` | Adopted: repository + branch row |
+| Context line | `/Dev/CMND (feat/local-only-sandbox-backends)` | Adopted: repository + branch row |
 | Picker | `/ml` filter, `(1/53)`, `[v]`/`[u]`/`[l]` rows, subtitles | Adopted: command palette (§5) |
 | Status line | `stall 1x` · `TPS 72.8 tok/s` · `TTFT 2.1s` · `524k (U+R)` · `$3.2k` | Skipped: perf/cost telemetry (see §8) |
 
@@ -36,8 +36,8 @@ policy.
 
 ```text
 ┌───────────────────────────────────────────────┬──────────────┐
-│ - Odessus        Session  Overview  Approvals │  Agents      │
-│ /Dev/Odessus (feat/local-only-sandbox-backends)│  ● Breeze    │
+│ - CMND        Session  Overview  Approvals │  Agents      │
+│ /Dev/CMND (feat/local-only-sandbox-backends)│  ● Breeze    │
 │ Extensions: 2 · Approvals: 1 pending          │  ○ pi        │
 │                                                │  ○ claude    │
 │  [session output / task view, or empty state]  │  ○ codex     │
@@ -48,7 +48,7 @@ policy.
 └───────────────────────────────────────────────────────────────┘
 ```
 
-1. **Title bar** (1 row): `- Odessus` brand left; right-of-center tab strip via
+1. **Title bar** (1 row): `- CMND` brand left; right-of-center tab strip via
    OpenTUI `tab_select`: **Session · Overview · Approvals · Extensions**.
    `Profiles` is removed from the nav — the sidebar replaces it (decision 1).
    Current F1–F5 keys remap: F1 Session, F2 Overview, F3 Approvals,
@@ -92,10 +92,10 @@ column):
 - `profile-select` — change the launch target in the Agents sidebar
 - `quit` — exit
 
-Row glyphs follow the reference's `[v]`/`[u]`/`[l]` pattern mapped to Odessus
+Row glyphs follow the reference's `[v]`/`[u]`/`[l]` pattern mapped to CMND
 semantics: `[v]` available, `[u]` unavailable with named reason, `[l]`
 last-used. The reference's package-source column is replaced by glyph +
-subtitle; no npm/adapter sourcing exists in Odessus.
+subtitle; no npm/adapter sourcing exists in CMND.
 
 ## Palette (colors)
 
@@ -141,7 +141,7 @@ the mockup black as equivalent to the existing near-black canvas.
 
 - Layout geometry (exact column widths, sidebar position) is inferred from OCR
   positions, not pixels — final widths are implementation freedom.
-- `- Odessus` assumed plain title-bar text; no window-chrome work.
+- `- CMND` assumed plain title-bar text; no window-chrome work.
 - The pi stats rows (`165k 130k …`, `stall`, `TPS`, `TTFT`, `$3.2k`) and the
   `$30/mo` plan indicator are not reproduced — provider telemetry. Branch name
   in the context row is deferred until the control plane exposes it.

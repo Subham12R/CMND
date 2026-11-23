@@ -7,22 +7,22 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from odessus.apple_virtualization import (
+from cmnd.apple_virtualization import (
     AppleVirtualizationConfig,
     AppleVirtualizationReport,
 )
-from odessus.cli import main
-from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
-from odessus.control_store import (
+from cmnd.cli import main
+from cmnd.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
+from cmnd.control_store import (
     AgentCliProfileResult,
     ManagedSessionListResult,
     ManagedSessionResult,
 )
-from odessus.host_capabilities import HostBackendReport
-from odessus.images import DockerImage, DockerImageError
-from odessus.local_backends import LocalBackendStartupReport
-from odessus.microvm import MicrovmDoctorReport
-from odessus.models import (
+from cmnd.host_capabilities import HostBackendReport
+from cmnd.images import DockerImage, DockerImageError
+from cmnd.local_backends import LocalBackendStartupReport
+from cmnd.microvm import MicrovmDoctorReport
+from cmnd.models import (
     CapabilityReport,
     ExecutionResult,
     IsolationMode,
@@ -156,7 +156,7 @@ class AgentCommandTests(unittest.TestCase):
             executable.chmod(0o700)
 
             with mock.patch(
-                "odessus.cli.ProfileService.probe",
+                "cmnd.cli.ProfileService.probe",
                 side_effect=AssertionError("probe should be gated"),
             ) as probe:
                 code, out = run_cli(
@@ -197,7 +197,7 @@ class AgentCommandTests(unittest.TestCase):
             store = _AgentCliStore()
             sessions_root = root / "sessions"
 
-            with mock.patch("odessus.cli.default_store", return_value=store):
+            with mock.patch("cmnd.cli.default_store", return_value=store):
                 code, out = run_cli(
                     [
                         "agent",
@@ -312,7 +312,7 @@ class RunCommandTests(unittest.TestCase):
             def execute(self, request, evidence=None):
                 return ExecutionResult("succeeded", value="sha256:abc")
 
-        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+        with mock.patch("cmnd.cli.DockerExecutor", _FakeFactory()):
             code, out = run_cli(
                 [
                     "run",
@@ -344,7 +344,7 @@ class RunCommandTests(unittest.TestCase):
             def execute(self, request, evidence=None):
                 return ExecutionResult("succeeded")
 
-        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+        with mock.patch("cmnd.cli.DockerExecutor", _FakeFactory()):
             code, out = run_cli(
                 [
                     "run",
@@ -357,7 +357,7 @@ class RunCommandTests(unittest.TestCase):
                     "--allow-host",
                     "api.example.com:443",
                     "--egress-proxy-binary",
-                    "/opt/odessus-egress-proxy",
+                    "/opt/cmnd-egress-proxy",
                     "--json",
                 ]
             )
@@ -367,7 +367,7 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(captured["allowlist"].values, ("api.example.com:443",))
         self.assertEqual(
             captured["egress_proxy_binary"],
-            Path("/opt/odessus-egress-proxy"),
+            Path("/opt/cmnd-egress-proxy"),
         )
 
     def test_run_agent_cli_blocked_when_docker_refuses(self):
@@ -387,7 +387,7 @@ class RunCommandTests(unittest.TestCase):
                     error="docker daemon is not reachable",
                 )
 
-        with mock.patch("odessus.cli.DockerExecutor", _RefusingFactory()):
+        with mock.patch("cmnd.cli.DockerExecutor", _RefusingFactory()):
             code, out = run_cli(
                 [
                     "run",
@@ -439,7 +439,7 @@ class ExecCommandTests(unittest.TestCase):
                 captured["operation"] = request.operation
                 return ExecutionResult("succeeded")
 
-        with mock.patch("odessus.cli.DockerExecutor", _FakeFactory()):
+        with mock.patch("cmnd.cli.DockerExecutor", _FakeFactory()):
             code, out = run_cli(
                 [
                     "run",
@@ -500,10 +500,10 @@ class ExecCommandTests(unittest.TestCase):
 
 class SandboxDoctorCliTests(unittest.TestCase):
     def test_missing_sbx_is_truthful_exit_two(self):
-        from odessus.docker_sandbox_executor import SandboxReport
+        from cmnd.docker_sandbox_executor import SandboxReport
 
         with mock.patch(
-            "odessus.cli.sbx_doctor",
+            "cmnd.cli.sbx_doctor",
             return_value=SandboxReport(False, ("sbx is not installed",)),
         ):
             code, out = run_cli(["sandbox", "doctor", "--json"])
@@ -515,9 +515,9 @@ class SandboxDoctorCliTests(unittest.TestCase):
         self.assertIn("not installed", doc["issues"][0])
 
     def test_ready_sbx_exits_zero(self):
-        from odessus.docker_sandbox_executor import SandboxReport
+        from cmnd.docker_sandbox_executor import SandboxReport
 
-        with mock.patch("odessus.cli.sbx_doctor", return_value=SandboxReport(True)):
+        with mock.patch("cmnd.cli.sbx_doctor", return_value=SandboxReport(True)):
             code, out = run_cli(["sandbox", "doctor", "--json"])
 
         self.assertEqual(code, 0)
@@ -585,7 +585,7 @@ class SchemaCommandTests(unittest.TestCase):
             ready=False,
             issues=("/dev/kvm is unavailable",),
         )
-        with mock.patch("odessus.cli.host_backend", return_value=host_report):
+        with mock.patch("cmnd.cli.host_backend", return_value=host_report):
             code, out = run_cli(["microvm", "doctor", "--json"])
 
         doc = json.loads(out)
@@ -613,7 +613,7 @@ class AppleVirtualizationCliTests(unittest.TestCase):
                 path.write_text("fixture", encoding="utf-8")
             helper.chmod(0o755)
             with mock.patch(
-                "odessus.cli.apple_virtualization_doctor",
+                "cmnd.cli.apple_virtualization_doctor",
                 return_value=AppleVirtualizationReport(
                     host_capable=True,
                     executor_available=True,
@@ -680,16 +680,16 @@ class AppleVirtualizationCliTests(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "odessus.cli.load_apple_virtualization_config",
+                    "cmnd.cli.load_apple_virtualization_config",
                     return_value=(config, ()),
                     create=True,
                 ),
                 mock.patch(
-                    "odessus.cli.apple_virtualization_doctor",
+                    "cmnd.cli.apple_virtualization_doctor",
                     return_value=report,
                 ),
                 mock.patch(
-                    "odessus.cli.AppleVirtualizationExecutor",
+                    "cmnd.cli.AppleVirtualizationExecutor",
                     FakeAppleExecutor,
                     create=True,
                 ),
@@ -736,19 +736,19 @@ class TuiCommandTests(unittest.TestCase):
         )
 
     def test_tui_is_blocked_when_bun_is_missing(self):
-        with mock.patch("odessus.cli.shutil.which", return_value=None):
+        with mock.patch("cmnd.cli.shutil.which", return_value=None):
             code = main(["tui"])
 
         self.assertEqual(code, 2)
 
     def test_tui_reports_a_start_failure_without_traceback(self):
         with (
-            mock.patch("odessus.cli.shutil.which", return_value="/opt/bin/bun"),
+            mock.patch("cmnd.cli.shutil.which", return_value="/opt/bin/bun"),
             mock.patch(
-                "odessus.cli.prepare_local_backends",
+                "cmnd.cli.prepare_local_backends",
                 return_value=self._startup_report(),
             ),
-            mock.patch("odessus.cli.subprocess.run", side_effect=OSError),
+            mock.patch("cmnd.cli.subprocess.run", side_effect=OSError),
         ):
             code = main(["tui"])
 
@@ -756,14 +756,14 @@ class TuiCommandTests(unittest.TestCase):
 
     def test_tui_launches_bun_with_fixed_argv(self):
         completed = mock.Mock(returncode=0)
-        which = lambda name: "/opt/bin/bun" if name == "bun" else "/opt/bin/odessus"
+        which = lambda name: "/opt/bin/bun" if name == "bun" else "/opt/bin/cmnd"
         with (
-            mock.patch("odessus.cli.shutil.which", side_effect=which),
+            mock.patch("cmnd.cli.shutil.which", side_effect=which),
             mock.patch(
-                "odessus.cli.prepare_local_backends",
+                "cmnd.cli.prepare_local_backends",
                 return_value=self._startup_report(),
             ),
-            mock.patch("odessus.cli.subprocess.run", return_value=completed) as run,
+            mock.patch("cmnd.cli.subprocess.run", return_value=completed) as run,
         ):
             code = main(["tui"])
 
@@ -771,21 +771,21 @@ class TuiCommandTests(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ["/opt/bin/bun", "run", "start"])
         self.assertEqual(run.call_args.kwargs["check"], False)
-        self.assertTrue(run.call_args.kwargs["env"]["ODESSUS_REPOSITORY"])
+        self.assertTrue(run.call_args.kwargs["env"]["CMND_REPOSITORY"])
         self.assertEqual(
-            run.call_args.kwargs["env"]["ODESSUS_TUI_ADAPTER"],
-            "/opt/bin/odessus",
+            run.call_args.kwargs["env"]["CMND_TUI_ADAPTER"],
+            "/opt/bin/cmnd",
         )
 
     def test_tui_auto_start_requests_local_backend_startup(self):
         completed = mock.Mock(returncode=0)
         with (
-            mock.patch("odessus.cli.shutil.which", side_effect=lambda name: "/opt/bin/" + name),
+            mock.patch("cmnd.cli.shutil.which", side_effect=lambda name: "/opt/bin/" + name),
             mock.patch(
-                "odessus.cli.prepare_local_backends",
+                "cmnd.cli.prepare_local_backends",
                 return_value=self._startup_report(),
             ) as prepare,
-            mock.patch("odessus.cli.subprocess.run", return_value=completed),
+            mock.patch("cmnd.cli.subprocess.run", return_value=completed),
         ):
             code = main(["tui", "--auto-start-backends"])
 
@@ -795,7 +795,7 @@ class TuiCommandTests(unittest.TestCase):
     def test_backend_doctor_reports_local_readiness(self):
         report = self._startup_report()
         with mock.patch(
-            "odessus.cli.prepare_local_backends",
+            "cmnd.cli.prepare_local_backends",
             return_value=report,
         ) as prepare:
             code, out = run_cli(["backends", "doctor", "--json"])
@@ -817,8 +817,8 @@ class DockerPinCliTests(unittest.TestCase):
         )
         image = DockerImage("ubuntu", "sha256:" + "a" * 64)
         with (
-            mock.patch("odessus.cli.docker_doctor", return_value=report),
-            mock.patch("odessus.cli.resolve_docker_image", return_value=image) as resolve,
+            mock.patch("cmnd.cli.docker_doctor", return_value=report),
+            mock.patch("cmnd.cli.resolve_docker_image", return_value=image) as resolve,
         ):
             code, out = run_cli(
                 ["docker", "pin", "--image", "ubuntu:24.04", "--json"]
@@ -840,9 +840,9 @@ class DockerPinCliTests(unittest.TestCase):
             docker_prefix=("docker", "--context", "orbstack"),
         )
         with (
-            mock.patch("odessus.cli.docker_doctor", return_value=report),
+            mock.patch("cmnd.cli.docker_doctor", return_value=report),
             mock.patch(
-                "odessus.cli.resolve_docker_image",
+                "cmnd.cli.resolve_docker_image",
                 side_effect=DockerImageError("image is not present locally"),
             ),
         ):
@@ -858,7 +858,7 @@ class DockerPinCliTests(unittest.TestCase):
 class DockerDoctorCliTests(unittest.TestCase):
     def test_unreachable_daemon_is_truthful_exit_two(self):
         with mock.patch(
-            "odessus.cli.docker_doctor",
+            "cmnd.cli.docker_doctor",
             return_value=MicrovmDoctorReport(
                 available=False,
                 issues=("Docker daemon is not reachable",),

@@ -2,8 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
-from odessus.models import FileSystemAccess, NetworkAccess
-from odessus.tasks import TaskValidationError, load_task
+from cmnd.models import FileSystemAccess, NetworkAccess
+from cmnd.tasks import TaskValidationError, load_task
 
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"

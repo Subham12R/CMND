@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from uuid import UUID
 
-from odessus.models import (
+from cmnd.models import (
     BackendKind,
     CustomPolicyNeeds,
     ExecutionPreset,
@@ -18,7 +18,7 @@ from odessus.models import (
     IsolationMode,
     WorkKind,
 )
-from odessus.policy import (
+from cmnd.policy import (
     classify_prompt_requirements,
     decide,
     decide_trusted_host,

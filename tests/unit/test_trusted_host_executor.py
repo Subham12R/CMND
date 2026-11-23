@@ -3,15 +3,15 @@ import unittest
 from pathlib import Path
 from uuid import UUID
 
-from odessus.evidence import EvidenceWriter
-from odessus.host_process import HostProcessResult
-from odessus.models import (
+from cmnd.evidence import EvidenceWriter
+from cmnd.host_process import HostProcessResult
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ExecutionRequest,
     OperationKind,
 )
-from odessus.trusted_host_executor import TrustedHostExecutor
+from cmnd.trusted_host_executor import TrustedHostExecutor
 
 
 class _Supervisor:

@@ -10,9 +10,9 @@ from unittest import mock
 from pathlib import Path
 from uuid import UUID
 
-from odessus.control_plane import LaunchSessionResult
-from odessus.host_capabilities import HostBackendReport
-from odessus.control_store import (
+from cmnd.control_plane import LaunchSessionResult
+from cmnd.host_capabilities import HostBackendReport
+from cmnd.control_store import (
     AgentCliProfileListResult,
     AgentCliProfileResult,
     ApprovalGrantResult,
@@ -23,8 +23,8 @@ from odessus.control_store import (
     ExtensionResult,
     ManagedSessionListResult,
 )
-from odessus.extensions import ExtensionManifest
-from odessus.models import (
+from cmnd.extensions import ExtensionManifest
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ApprovalGrant,
@@ -38,9 +38,9 @@ from odessus.models import (
     OutputCursor,
     OutputPage,
 )
-from odessus.profiles import DiscoveredExecutable, ProfileService
-from odessus.router import RouterDecision, RouterUnavailable
-from odessus.stdio import PROTOCOL_VERSION, StdioAdapter, serve_stdio
+from cmnd.profiles import DiscoveredExecutable, ProfileService
+from cmnd.router import RouterDecision, RouterUnavailable
+from cmnd.stdio import PROTOCOL_VERSION, StdioAdapter, serve_stdio
 
 
 class _SessionControlPlane:
@@ -120,7 +120,7 @@ class _Store:
     def health(self):
         return ControlStoreHealth(
             available=True,
-            database="odessus",
+            database="cmnd",
             vector_version="0.8.6",
         )
 
@@ -241,7 +241,7 @@ class StdioAdapterTests(unittest.TestCase):
             ready=False,
             issues=("Hyper-V is disabled",),
         )
-        with mock.patch("odessus.control_plane.detect_host_backend", return_value=report):
+        with mock.patch("cmnd.control_plane.detect_host_backend", return_value=report):
             response = StdioAdapter(_Store()).handle(
                 {"version": PROTOCOL_VERSION, "id": "1", "method": "overview"}
             )
@@ -260,7 +260,7 @@ class StdioAdapterTests(unittest.TestCase):
             ready=False,
             issues=("Apple Virtualization rootfs is missing",),
         )
-        with mock.patch("odessus.control_plane.detect_host_backend", return_value=report):
+        with mock.patch("cmnd.control_plane.detect_host_backend", return_value=report):
             response = StdioAdapter(_Store()).handle(
                 {"version": PROTOCOL_VERSION, "id": "1", "method": "overview"}
             )
@@ -456,7 +456,7 @@ class StdioAdapterTests(unittest.TestCase):
 
     def test_invalid_router_configuration_fails_closed_at_route_boundary(self):
         service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
-        with mock.patch.dict(os.environ, {"ODESSUS_ROUTER_BASE_URL": "https://router.example"}):
+        with mock.patch.dict(os.environ, {"CMND_ROUTER_BASE_URL": "https://router.example"}):
             adapter = StdioAdapter(_Store(), profile_service=service)
             response = adapter.handle({
                 "version": PROTOCOL_VERSION,
@@ -897,7 +897,7 @@ class ProfileTruthTests(unittest.TestCase):
 
 class StreamLaunchTests(unittest.TestCase):
     def test_stream_template_only_replaces_default_templates(self):
-        from odessus.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
+        from cmnd.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
 
         def profile(name, template):
             return AgentCliProfile(
@@ -1079,7 +1079,7 @@ class _PipelineRpcControlPlane(_PaneControlPlane):
         return {
             "version": 1,
             "session_id": str(session_id),
-            "project": "Odessus",
+            "project": "CMND",
             "objective": "Verify pipeline",
             "merkle_root": "abc123",
             "stage_history": [],
@@ -1195,7 +1195,7 @@ class PipelineAndPolicyRpcTests(TerminalMethodTests):
             def health(self):
                 return ControlStoreHealth(
                     available=False,
-                    database="odessus",
+                    database="cmnd",
                     reason="PostgreSQL control store is unavailable",
                 )
 
@@ -1205,8 +1205,8 @@ class PipelineAndPolicyRpcTests(TerminalMethodTests):
             startup_reason="PostgreSQL control store is unavailable",
         )
         with (
-            mock.patch("odessus.stdio.shutil.which", return_value=None),
-            mock.patch("odessus.stdio.Path.is_file", return_value=False),
+            mock.patch("cmnd.stdio.shutil.which", return_value=None),
+            mock.patch("cmnd.stdio.Path.is_file", return_value=False),
         ):
             blocked = self.call(down_adapter, "store_start", {})
         self.assertEqual(blocked["status"], "blocked")

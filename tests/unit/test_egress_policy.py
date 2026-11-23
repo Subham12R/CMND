@@ -1,6 +1,6 @@
 import unittest
 
-from odessus.egress_policy import (
+from cmnd.egress_policy import (
     EgressAllowlist,
     EgressAllowlistError,
     EgressDestination,

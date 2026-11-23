@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
-from odessus.control_store import ControlStore
-from odessus.models import (
+from cmnd.control_store import ControlStore
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ExecutionMode,
@@ -17,7 +17,7 @@ from odessus.models import (
     ApprovalStatus,
     Capability,
 )
-from odessus.extensions import ExtensionManifest
+from cmnd.extensions import ExtensionManifest
 
 
 class _Cursor:
@@ -102,24 +102,24 @@ class ControlStoreHealthTests(unittest.TestCase):
             return connection
 
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=connect,
         )
 
         health = store.health()
 
         self.assertTrue(health.available)
-        self.assertEqual(health.database, "odessus")
+        self.assertEqual(health.database, "cmnd")
         self.assertEqual(health.vector_version, "0.8.6")
         self.assertIsNone(health.reason)
-        self.assertEqual(calls, [("host=/private/tmp/odessus-postgres dbname=odessus", 2)])
+        self.assertEqual(calls, [("host=/private/tmp/cmnd-postgres dbname=cmnd", 2)])
         self.assertIn("pg_extension", connection.cursor_instance.executed[0])
 
     def test_health_reports_named_unavailable_state_when_pgvector_is_missing(self):
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: _Connection(None),
         )
 
@@ -134,8 +134,8 @@ class ControlStoreHealthTests(unittest.TestCase):
             raise RuntimeError(f"cannot reach {conninfo}")
 
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=unavailable,
         )
 
@@ -157,8 +157,8 @@ class ControlStoreProfileTests(unittest.TestCase):
             readiness=AgentProfileReadiness.CONNECTED,
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -167,7 +167,7 @@ class ControlStoreProfileTests(unittest.TestCase):
         self.assertTrue(result.available)
         self.assertEqual(result.profile, profile)
         query = connection.cursor_instance.executed[0]
-        self.assertIn("odessus_agent_cli_profiles", query)
+        self.assertIn("cmnd_agent_cli_profiles", query)
         self.assertIn("ON CONFLICT", query)
         self.assertNotIn("/opt/homebrew/bin/pi", query)
 
@@ -186,8 +186,8 @@ class ControlStoreProfileTests(unittest.TestCase):
             ]
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -216,8 +216,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
             [(session_id, {"paths": ["src/"]}, now + timedelta(minutes=5), "approval_pending")]
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -227,7 +227,7 @@ class ControlStoreApprovalTests(unittest.TestCase):
         self.assertEqual(result.grant, grant)
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertIn("FOR UPDATE", queries)
-        self.assertIn("INSERT INTO odessus_approval_grants", queries)
+        self.assertIn("INSERT INTO cmnd_approval_grants", queries)
         self.assertIn("status = 'approved'", queries)
         self.assertIn("state = 'running'", queries)
 
@@ -237,8 +237,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
         now = datetime(2026, 8, 27, 12, 6, tzinfo=timezone.utc)
         connection = _SequenceConnection([(session_id, "approval_pending")])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -254,8 +254,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
     def test_expire_rejects_naive_clock_before_database_access(self):
         calls = []
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda *args, **kwargs: calls.append((args, kwargs)),
         )
 
@@ -285,8 +285,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
             "cancelled",
         )])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -313,8 +313,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
             )],
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -341,8 +341,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
             "pending",
         )])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -357,8 +357,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
         session_id = UUID("d1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
         connection = _SequenceConnection([(session_id, "approval_pending")])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -384,8 +384,8 @@ class ControlStoreApprovalTests(unittest.TestCase):
         )
         connection = _SequenceConnection([(request.session_id,), (request.id,)])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -396,7 +396,7 @@ class ControlStoreApprovalTests(unittest.TestCase):
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertIn("state = 'approval_pending'", queries)
         self.assertIn("state = 'running'", queries)
-        self.assertIn("INSERT INTO odessus_capability_requests", queries)
+        self.assertIn("INSERT INTO cmnd_capability_requests", queries)
 
 
 class ControlStoreExtensionTests(unittest.TestCase):
@@ -415,8 +415,8 @@ class ControlStoreExtensionTests(unittest.TestCase):
             )
             connection = _SequenceConnection([])
             store = ControlStore(
-                socket_directory=Path("/private/tmp/odessus-postgres"),
-                database="odessus",
+                socket_directory=Path("/private/tmp/cmnd-postgres"),
+                database="cmnd",
                 connect=lambda conninfo, *, connect_timeout: connection,
             )
 
@@ -425,7 +425,7 @@ class ControlStoreExtensionTests(unittest.TestCase):
         self.assertTrue(result.available)
         self.assertEqual(result.extension, manifest)
         query = connection.cursor_instance.executed[0]
-        self.assertIn("odessus_extensions", query)
+        self.assertIn("cmnd_extensions", query)
         self.assertIn("ON CONFLICT", query)
         self.assertNotIn("fixture", query)
 
@@ -448,8 +448,8 @@ class ControlStoreExtensionTests(unittest.TestCase):
                 )],
             )
             store = ControlStore(
-                socket_directory=Path("/private/tmp/odessus-postgres"),
-                database="odessus",
+                socket_directory=Path("/private/tmp/cmnd-postgres"),
+                database="cmnd",
                 connect=lambda conninfo, *, connect_timeout: connection,
             )
 
@@ -483,8 +483,8 @@ class ControlStoreSessionTests(unittest.TestCase):
             ],
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -499,8 +499,8 @@ class ControlStoreSessionTests(unittest.TestCase):
         session_id = UUID("d1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
         connection = _SequenceConnection([(session_id,)])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -525,8 +525,8 @@ class ControlStoreSessionTests(unittest.TestCase):
         )
         connection = _SequenceConnection([(4,)])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -538,7 +538,7 @@ class ControlStoreSessionTests(unittest.TestCase):
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertIn("pg_advisory_xact_lock", queries)
         self.assertIn("approval_pending", queries)
-        self.assertNotIn("INSERT INTO odessus_managed_sessions", queries)
+        self.assertNotIn("INSERT INTO cmnd_managed_sessions", queries)
 
     def test_capacity_reservation_inserts_when_a_slot_is_available(self):
         session = ManagedSession(
@@ -553,8 +553,8 @@ class ControlStoreSessionTests(unittest.TestCase):
         )
         connection = _SequenceConnection([(3,), (session.id,)])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -563,14 +563,14 @@ class ControlStoreSessionTests(unittest.TestCase):
         self.assertTrue(result.available)
         self.assertEqual(result.session, session)
         queries = "\n".join(connection.cursor_instance.executed)
-        self.assertIn("INSERT INTO odessus_managed_sessions", queries)
+        self.assertIn("INSERT INTO cmnd_managed_sessions", queries)
 
     def test_finishing_a_session_cannot_overwrite_cancellation(self):
         session_id = UUID("d1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
         connection = _SequenceConnection([None])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -597,8 +597,8 @@ class ControlStoreSessionTests(unittest.TestCase):
         )
         connection = _SequenceConnection([(session.id,), None])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -610,7 +610,7 @@ class ControlStoreSessionTests(unittest.TestCase):
         self.assertTrue(cancelled.available)
         self.assertIsNone(cancelled.session)
         queries = "\n".join(connection.cursor_instance.executed)
-        self.assertIn("INSERT INTO odessus_managed_sessions", queries)
+        self.assertIn("INSERT INTO cmnd_managed_sessions", queries)
         self.assertIn("ON CONFLICT (id) DO NOTHING", queries)
         self.assertIn("state = 'cancelled'", queries)
         self.assertIn("state IN ('queued', 'running', 'approval_pending')", queries)
@@ -622,8 +622,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
             [("0.8.6",), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (10,), (10,)]
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -634,12 +634,12 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertEqual(schema.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
         self.assertTrue(schema.initial_migration_applied)
         queries = "\n".join(connection.cursor_instance.executed)
-        self.assertIn("odessus_schema_migrations", queries)
-        self.assertIn("odessus_agent_cli_profiles", queries)
-        self.assertIn("odessus_managed_sessions", queries)
-        self.assertIn("odessus_capability_requests", queries)
-        self.assertIn("odessus_approval_grants", queries)
-        self.assertIn("odessus_extensions", queries)
+        self.assertIn("cmnd_schema_migrations", queries)
+        self.assertIn("cmnd_agent_cli_profiles", queries)
+        self.assertIn("cmnd_managed_sessions", queries)
+        self.assertIn("cmnd_capability_requests", queries)
+        self.assertIn("cmnd_approval_grants", queries)
+        self.assertIn("cmnd_extensions", queries)
         self.assertIn("decision_reason", queries)
         self.assertIn("apple_virtualization", queries)
         self.assertIn("docker_sandbox", queries)
@@ -656,8 +656,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
             all_rows=[(version,) for version in range(1, 11)],
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -677,8 +677,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
             all_rows=[(version,) for version in range(1, 11)],
         )
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -687,7 +687,7 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertTrue(schema.available)
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertNotIn("ALTER TABLE", queries)
-        self.assertNotIn("INSERT INTO odessus_schema_migrations", queries)
+        self.assertNotIn("INSERT INTO cmnd_schema_migrations", queries)
 
     def test_delete_managed_session_removes_grants_requests_and_session(self):
         session_id = UUID("d1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
@@ -707,8 +707,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
         )
         connection = _SequenceConnection([row])
         store = ControlStore(
-            socket_directory=Path("/private/tmp/odessus-postgres"),
-            database="odessus",
+            socket_directory=Path("/private/tmp/cmnd-postgres"),
+            database="cmnd",
             connect=lambda conninfo, *, connect_timeout: connection,
         )
 
@@ -717,9 +717,9 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertTrue(result.available)
         self.assertEqual(result.session.id, session_id)
         queries = "\n".join(connection.cursor_instance.executed)
-        self.assertIn("DELETE FROM odessus_approval_grants WHERE session_id = %s", queries)
-        self.assertIn("DELETE FROM odessus_capability_requests WHERE session_id = %s", queries)
-        self.assertIn("DELETE FROM odessus_managed_sessions WHERE id = %s", queries)
+        self.assertIn("DELETE FROM cmnd_approval_grants WHERE session_id = %s", queries)
+        self.assertIn("DELETE FROM cmnd_capability_requests WHERE session_id = %s", queries)
+        self.assertIn("DELETE FROM cmnd_managed_sessions WHERE id = %s", queries)
 
 
 if __name__ == "__main__":

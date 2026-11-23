@@ -9,14 +9,14 @@ from uuid import UUID
 
 from unittest import mock
 
-from odessus.control_plane import ControlPlane, LaunchRequest, StageSpec
-from odessus.control_store import (
+from cmnd.control_plane import ControlPlane, LaunchRequest, StageSpec
+from cmnd.control_store import (
     AgentCliProfileResult,
     ManagedSessionListResult,
     ManagedSessionResult,
 )
-from odessus.host_process import HostProcessOutput, HostProcessResult
-from odessus.models import (
+from cmnd.host_process import HostProcessOutput, HostProcessResult
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ManagedSessionState,
@@ -431,7 +431,7 @@ class TerminalSessionTests(unittest.TestCase):
         events = [json.loads(line) for line in (evidence / "events.jsonl").read_text().splitlines()]
         typed = [e for e in events if e["kind"] == "terminal_input"]
         self.assertEqual(typed[0]["payload"]["bytes_written"], len(b"stty size; echo DONE-$((40+2)); exit\r"))
-        from odessus.evidence import verify_evidence
+        from cmnd.evidence import verify_evidence
         self.assertTrue(verify_evidence(evidence)["valid"])
 
         with self.assertRaises(ValueError):
@@ -496,7 +496,7 @@ class MultiAgentSessionTests(unittest.TestCase):
         self.assertIn("agent_exited", kinds)
         changes = json.loads((evidence / "changes.json").read_text())
         self.assertIn("note.txt", changes["added"])
-        from odessus.evidence import verify_evidence
+        from cmnd.evidence import verify_evidence
         self.assertTrue(verify_evidence(evidence)["valid"])
         self.assertEqual(
             [pane["status"] for pane in control_plane.session_panes(session_id)], ["done", "done"]
@@ -516,7 +516,7 @@ class MultiAgentSessionTests(unittest.TestCase):
 
 class IsolatedOutcomeTests(unittest.TestCase):
     def test_only_a_clean_successful_run_completes(self):
-        from odessus.control_plane import isolated_outcome_state
+        from cmnd.control_plane import isolated_outcome_state
 
         good = {"result": {"status": "succeeded"}, "original_unchanged": True, "cleanup_status": "clean"}
         self.assertEqual(isolated_outcome_state("completed", good), ManagedSessionState.COMPLETED)
@@ -584,7 +584,7 @@ class ConsecutivePipelineTests(unittest.TestCase):
                 profile_id=self.stage1_id,
                 prompt=(
                     "python3 -c 'import json, pathlib; "
-                    "mem = json.loads(pathlib.Path(\".odessus/session_memory.json\").read_text()); "
+                    "mem = json.loads(pathlib.Path(\".cmnd/session_memory.json\").read_text()); "
                     "assert len(mem[\"stage_history\"]) == 1, mem; "
                     "assert \"app.py\" in mem[\"cumulative_diff\"][\"added\"], mem; "
                     "pathlib.Path(\"seen_root.txt\").write_text(mem[\"merkle_root\"]); "
@@ -606,7 +606,7 @@ class ConsecutivePipelineTests(unittest.TestCase):
         self.assertEqual(store.sessions[session_id].state, ManagedSessionState.COMPLETED)
 
         evidence = launched.session.evidence_directory
-        from odessus.evidence import verify_evidence
+        from cmnd.evidence import verify_evidence
 
         self.assertTrue(verify_evidence(evidence)["valid"])
         panes = json.loads((evidence / "panes.json").read_text())
@@ -642,7 +642,7 @@ class ConsecutivePipelineTests(unittest.TestCase):
                 profile_id=self.stage1_id,
                 prompt=(
                     "python3 -c 'import json, pathlib; "
-                    "mem = json.loads(pathlib.Path(\".odessus/session_memory.json\").read_text()); "
+                    "mem = json.loads(pathlib.Path(\".cmnd/session_memory.json\").read_text()); "
                     "ep = mem[\"error_provenance\"]; "
                     "assert ep[\"has_error\"] is True, ep; "
                     "assert ep[\"failed_stage\"] == 0, ep; "
@@ -712,10 +712,10 @@ class ConsecutivePipelineTests(unittest.TestCase):
     def test_docker_sandbox_launch_blocks_truthfully_when_sbx_unavailable(self):
         store = _MultiProfileStore([self.stage0])
         cp = ControlPlane(store=store, sessions_root=self.root / "sessions")
-        from odessus.agent_containers import IsolationOption
+        from cmnd.agent_containers import IsolationOption
 
         with mock.patch(
-            "odessus.control_plane.sbx_option",
+            "cmnd.control_plane.sbx_option",
             return_value=IsolationOption(
                 "docker_sandbox",
                 False,

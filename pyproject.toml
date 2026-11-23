@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "odessus"
+name = "cmnd"
 version = "0.1.0"
-description = "Policy-driven local repository execution harness"
+description = "CMND — Command center for all your harnesses"
 requires-python = ">=3.11"
 dependencies = [
     "psycopg[binary]>=3.2,<4",
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-odessus = "odessus.cli:main"
+cmnd = "cmnd.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["server"]

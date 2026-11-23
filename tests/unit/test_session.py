@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from odessus.models import (
+from cmnd.models import (
     BackendKind,
     CapabilityReport,
     ExecutionRequest,
@@ -14,15 +14,15 @@ from odessus.models import (
     Sensitivity,
     TaskRequirements,
 )
-from odessus.evidence import verify_evidence
-from odessus.session import SessionRunner
+from cmnd.evidence import verify_evidence
+from cmnd.session import SessionRunner
 
 
 def make_repo(directory: Path) -> Path:
     repo = directory / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    (repo / "data.txt").write_text("odessus", encoding="utf-8")
+    (repo / "data.txt").write_text("cmnd", encoding="utf-8")
     return repo
 
 
@@ -147,7 +147,7 @@ class SessionEvidenceTests(unittest.TestCase):
         self.assertFalse((outcome.session_directory / "git_context.json").exists())
 
     def test_fingerprint_failure_degrades_evidence_but_not_the_result(self):
-        with mock.patch("odessus.session.MerkleTree.build", side_effect=OSError("disk")):
+        with mock.patch("cmnd.session.MerkleTree.build", side_effect=OSError("disk")):
             outcome = self.run_with(FakeExecutor())
         self.assertEqual(outcome.result.status, "succeeded")
         events = (outcome.session_directory / "events.jsonl").read_text()
@@ -269,7 +269,7 @@ class SessionRunnerTests(unittest.TestCase):
         runner = self.build_runner(fake)
 
         with mock.patch(
-            "odessus.session.shutil.rmtree",
+            "cmnd.session.shutil.rmtree",
             side_effect=OSError("boom"),
         ):
             outcome = runner.run(
@@ -288,7 +288,7 @@ class SessionRunnerTests(unittest.TestCase):
     def test_capacity_saturation_blocks_new_sessions(self):
         import os
 
-        with mock.patch.dict(os.environ, {"ODESSUS_MAX_SESSIONS": "1"}):
+        with mock.patch.dict(os.environ, {"CMND_MAX_SESSIONS": "1"}):
             runner = self.build_runner(FakeExecutor())
             # hold the single slot
             runner._slots.acquire()
@@ -392,7 +392,7 @@ class SecretsWiringTests(unittest.TestCase):
             root = Path(directory)
             repo = root / "repo"
             repo.mkdir()
-            (repo / "data.txt").write_text("odessus", encoding="utf-8")
+            (repo / "data.txt").write_text("cmnd", encoding="utf-8")
 
             class LeakingExecutor(FakeExecutor):
                 def execute(self, request, evidence=None):

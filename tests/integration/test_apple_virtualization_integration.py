@@ -5,25 +5,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.apple_virtualization import (
+from cmnd.apple_virtualization import (
     apple_virtualization_doctor,
     load_apple_virtualization_config,
 )
-from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
-from odessus.models import (
+from cmnd.apple_virtualization_executor import AppleVirtualizationExecutor
+from cmnd.models import (
     ExecutionRequest,
     NetworkAccess,
     OperationKind,
     Sensitivity,
     TaskRequirements,
 )
-from odessus.session import SessionRunner
-from odessus.workspace import hash_tree
+from cmnd.session import SessionRunner
+from cmnd.workspace import hash_tree
 
 
 class AppleVirtualizationIntegrationTests(unittest.TestCase):
     def setUp(self):
-        if os.environ.get("ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION") != "1":
+        if os.environ.get("CMND_APPLE_VIRTUALIZATION_INTEGRATION") != "1":
             self.skipTest("Apple Virtualization integration is disabled")
         if platform.system() != "Darwin":
             self.skipTest("Apple Virtualization integration requires macOS")

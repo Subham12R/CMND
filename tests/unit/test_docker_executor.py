@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.docker_executor import DockerExecutor, docker_doctor
-from odessus.egress_policy import EgressAllowlist
-from odessus.evidence import EvidenceWriter
-from odessus.microvm import MicrovmDoctorReport
-from odessus.models import (
+from cmnd.docker_executor import DockerExecutor, docker_doctor
+from cmnd.egress_policy import EgressAllowlist
+from cmnd.evidence import EvidenceWriter
+from cmnd.microvm import MicrovmDoctorReport
+from cmnd.models import (
     CapabilityReport,
     ExecutionRequest,
     ExecutionResult,
@@ -94,14 +94,14 @@ class FakeRunner:
 def make_executor(directory, **kwargs):
     workspace = Path(directory) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+    (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
     kwargs.setdefault("image", PINNED_IMAGE)
     kwargs.setdefault("runner", FakeRunner())
     return DockerExecutor(workspace, **kwargs)
 
 
 REQUEST = ExecutionRequest(OperationKind.INSPECT_FILE, "data.txt")
-EXPECTED_SHA = hashlib.sha256(b"odessus").hexdigest()
+EXPECTED_SHA = hashlib.sha256(b"cmnd").hexdigest()
 
 
 class DockerDoctorTests(unittest.TestCase):
@@ -302,15 +302,15 @@ class ExecuteTests(unittest.TestCase):
             self.assertIn("ALL", gateway_call)
             self.assertIn("--security-opt", gateway_call)
             self.assertIn("no-new-privileges", gateway_call)
-            self.assertIn("ODESSUS_EGRESS_ALLOWLIST=api.example.com:443", gateway_call)
+            self.assertIn("CMND_EGRESS_ALLOWLIST=api.example.com:443", gateway_call)
             self.assertIn("--entrypoint", gateway_call)
-            self.assertIn("/odessus-egress-proxy", gateway_call)
+            self.assertIn("/cmnd-egress-proxy", gateway_call)
             task_call = next(
                 c for c in fake.calls
                 if c[1] == "create" and "egress-proxy" not in c
             )
             task_args = " ".join(task_call)
-            self.assertIn("--network odessus-", task_args)
+            self.assertIn("--network cmnd-", task_args)
             self.assertIn("HTTP_PROXY=http://egress-proxy:8080", task_args)
             self.assertIn("HTTPS_PROXY=http://egress-proxy:8080", task_args)
             self.assertIn("ALL_PROXY=http://egress-proxy:8080", task_args)
@@ -474,7 +474,7 @@ class GuestCommandTests(unittest.TestCase):
     def make_executor_with_container(self, directory, runner):
         workspace = Path(directory) / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+        (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
         return DockerExecutor(
             workspace,
             TaskRequirements(shell=True, max_duration_seconds=30),
@@ -486,7 +486,7 @@ class GuestCommandTests(unittest.TestCase):
         return ExecutionRequest(OperationKind.RUN_COMMAND, "", argv=argv)
 
     def test_wasmtime_executor_never_accepts_run_command(self):
-        from odessus.wasmtime_executor import WasmtimeExecutor
+        from cmnd.wasmtime_executor import WasmtimeExecutor
 
         with tempfile.TemporaryDirectory() as directory:
             executor = WasmtimeExecutor(Path(directory))
@@ -584,7 +584,7 @@ class GuestCommandTests(unittest.TestCase):
             self.assertEqual(executor.cleanup_status, "incomplete")
 
     def test_session_cleanup_closes_backend_container(self):
-        from odessus.session import SessionRunner
+        from cmnd.session import SessionRunner
 
         tracker = _CloseTrackingExecutor()
         with tempfile.TemporaryDirectory() as directory:
@@ -665,7 +665,7 @@ class ContainerHardeningTests(unittest.TestCase):
     def build(self, directory, requirements, **kwargs):
         workspace = Path(directory) / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+        (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
         runner = FakeRunner(run_stdout=f"{EXPECTED_SHA}  x\n")
         executor = DockerExecutor(
             workspace, requirements, image=PINNED_IMAGE, runner=runner, **kwargs

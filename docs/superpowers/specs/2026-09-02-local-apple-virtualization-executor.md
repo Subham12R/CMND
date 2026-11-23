@@ -7,7 +7,7 @@
 
 ## Goal
 
-Run a harmless Odessus operation inside a local ARM64 Linux VM backed by
+Run a harmless CMND operation inside a local ARM64 Linux VM backed by
 Apple's Virtualization.framework, while preserving the existing deterministic
 policy, disposable workspace, bounded evidence, and fail-closed behavior.
 
@@ -58,13 +58,13 @@ provider or third-party cloud VM endpoint is contacted.
 
 ### Python configuration and readiness
 
-`server/odessus/apple_virtualization.py` remains the single readiness source.
+`server/cmnd/apple_virtualization.py` remains the single readiness source.
 It gains a typed configuration loader for:
 
 ```text
-ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR
-ODESSUS_APPLE_VIRTUALIZATION_KERNEL
-ODESSUS_APPLE_VIRTUALIZATION_ROOTFS
+CMND_APPLE_VIRTUALIZATION_EXECUTOR
+CMND_APPLE_VIRTUALIZATION_KERNEL
+CMND_APPLE_VIRTUALIZATION_ROOTFS
 ```
 
 The loader rejects relative paths and missing files without launching anything.
@@ -78,7 +78,7 @@ Create a macOS-only Swift Package executable under
 argv/configuration values:
 
 ```text
-odessus-apple-vm \
+cmnd-apple-vm \
   --kernel <absolute-path> \
   --rootfs-template <absolute-path> \
   --workspace <absolute-path> \
@@ -106,7 +106,7 @@ Build output is environment-owned and is not committed as a binary.
 
 ### Guest agent
 
-The ARM64 Linux rootfs fixture/build step installs a minimal `odessus-guest`
+The ARM64 Linux rootfs fixture/build step installs a minimal `cmnd-guest`
 agent and starts it during guest boot. The agent listens only on the
 Virtualization.framework virtio socket and accepts versioned JSON requests with
 an argv array, working directory, timeout, and bounded output limits.
@@ -117,7 +117,7 @@ failure. Malformed or oversized frames are rejected and do not execute.
 
 ### Python executor
 
-Create `server/odessus/apple_virtualization_executor.py` implementing the
+Create `server/cmnd/apple_virtualization_executor.py` implementing the
 existing `Executor` protocol and an idempotent `close()` method. It consumes a
 validated `AppleVirtualizationConfig`, `TaskRequirements`, and session
 workspace. It supports the existing `INSPECT_FILE` and `RUN_COMMAND`
@@ -161,7 +161,7 @@ A started session records at least:
 {
   "execution_mode": "isolated",
   "isolation_mode": "apple_virtualization",
-  "helper": "/absolute/path/to/odessus-apple-vm",
+  "helper": "/absolute/path/to/cmnd-apple-vm",
   "kernel_sha256": "sha256:…",
   "rootfs_template_sha256": "sha256:…",
   "rootfs_copy_sha256": "sha256:…",
@@ -198,10 +198,10 @@ existing evidence redaction boundary.
 all of the following are true:
 
 ```text
-ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1
-ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR=<signed-entitled-helper>
-ODESSUS_APPLE_VIRTUALIZATION_KERNEL=<ARM64-Linux-kernel>
-ODESSUS_APPLE_VIRTUALIZATION_ROOTFS=<rootfs-with-odessus-guest>
+CMND_APPLE_VIRTUALIZATION_INTEGRATION=1
+CMND_APPLE_VIRTUALIZATION_EXECUTOR=<signed-entitled-helper>
+CMND_APPLE_VIRTUALIZATION_KERNEL=<ARM64-Linux-kernel>
+CMND_APPLE_VIRTUALIZATION_ROOTFS=<rootfs-with-cmnd-guest>
 ```
 
 Otherwise it skips with a named reason. On a real Apple Silicon macOS host it

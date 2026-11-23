@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus import apple_virtualization
-from odessus.apple_virtualization import apple_virtualization_doctor
+from cmnd import apple_virtualization
+from cmnd.apple_virtualization import apple_virtualization_doctor
 
 
 class AppleVirtualizationDoctorTests(unittest.TestCase):
@@ -54,9 +54,9 @@ class AppleVirtualizationDoctorTests(unittest.TestCase):
             self.assertIsNotNone(load)
             config, issues = load(
                 {
-                    "ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR": str(root / "helper"),
-                    "ODESSUS_APPLE_VIRTUALIZATION_KERNEL": str(root / "Image"),
-                    "ODESSUS_APPLE_VIRTUALIZATION_ROOTFS": str(root / "rootfs.ext4"),
+                    "CMND_APPLE_VIRTUALIZATION_EXECUTOR": str(root / "helper"),
+                    "CMND_APPLE_VIRTUALIZATION_KERNEL": str(root / "Image"),
+                    "CMND_APPLE_VIRTUALIZATION_ROOTFS": str(root / "rootfs.ext4"),
                 }
             )
 
@@ -72,8 +72,8 @@ class AppleVirtualizationDoctorTests(unittest.TestCase):
 
         config, issues = load(
             {
-                "ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR": "helper",
-                "ODESSUS_APPLE_VIRTUALIZATION_KERNEL": "/tmp/Image",
+                "CMND_APPLE_VIRTUALIZATION_EXECUTOR": "helper",
+                "CMND_APPLE_VIRTUALIZATION_KERNEL": "/tmp/Image",
             }
         )
 
@@ -85,16 +85,16 @@ class AppleVirtualizationDoctorTests(unittest.TestCase):
         load = getattr(apple_virtualization, "load_apple_virtualization_config", None)
         self.assertIsNotNone(load)
         base = {
-            "ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR": "/tmp/helper",
-            "ODESSUS_APPLE_VIRTUALIZATION_KERNEL": "/tmp/Image",
-            "ODESSUS_APPLE_VIRTUALIZATION_ROOTFS": "/tmp/rootfs.ext4",
+            "CMND_APPLE_VIRTUALIZATION_EXECUTOR": "/tmp/helper",
+            "CMND_APPLE_VIRTUALIZATION_KERNEL": "/tmp/Image",
+            "CMND_APPLE_VIRTUALIZATION_ROOTFS": "/tmp/rootfs.ext4",
         }
 
         for variable, value, expected in (
-            ("ODESSUS_APPLE_VIRTUALIZATION_VCPUS", "0", "positive"),
-            ("ODESSUS_APPLE_VIRTUALIZATION_MEMORY_MIB", "-1", "positive"),
+            ("CMND_APPLE_VIRTUALIZATION_VCPUS", "0", "positive"),
+            ("CMND_APPLE_VIRTUALIZATION_MEMORY_MIB", "-1", "positive"),
             (
-                "ODESSUS_APPLE_VIRTUALIZATION_VSOCK_PORT",
+                "CMND_APPLE_VIRTUALIZATION_VSOCK_PORT",
                 "70000",
                 "between 1 and 65535",
             ),
@@ -106,7 +106,7 @@ class AppleVirtualizationDoctorTests(unittest.TestCase):
     def test_reports_unreadable_asset_separately_from_missing_asset(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            executor = root / "odessus-apple-vm"
+            executor = root / "cmnd-apple-vm"
             kernel = root / "Image"
             rootfs = root / "rootfs.ext4"
             for path in (executor, kernel, rootfs):
@@ -131,7 +131,7 @@ class AppleVirtualizationDoctorTests(unittest.TestCase):
     def test_reports_ready_when_entitled_helper_and_assets_are_available(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            executor = root / "odessus-apple-vm"
+            executor = root / "cmnd-apple-vm"
             kernel = root / "Image"
             rootfs = root / "rootfs.ext4"
             executor.write_text("helper", encoding="utf-8")

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.merkle import (
+from cmnd.merkle import (
     _CHUNK_STORE,
     ErrorRecord,
     MerkleTree,
@@ -197,9 +197,9 @@ class MerkleTreeTests(unittest.TestCase):
     def test_rollback_preserves_secrets_and_excluded_directories(self):
         write(self.root, "sub/leaf.txt", "initial\n")
         write(self.root, ".env", "API_KEY=secret123\n")
-        write(self.root, ".odessus/session.json", '{"session": 1}\n')
+        write(self.root, ".cmnd/session.json", '{"session": 1}\n')
         write(self.root, "sub/.env.local", "LOCAL_SECRET=abc\n")
-        write(self.root, "sub/.odessus/panes.json", "{}\n")
+        write(self.root, "sub/.cmnd/panes.json", "{}\n")
         before = MerkleTree.build(self.root)
 
         # Corrupt tracked file and add untracked file
@@ -214,16 +214,16 @@ class MerkleTreeTests(unittest.TestCase):
         # Ensure secrets and excluded dirs are preserved
         self.assertTrue((self.root / ".env").exists())
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "API_KEY=secret123\n")
-        self.assertTrue((self.root / ".odessus/session.json").exists())
+        self.assertTrue((self.root / ".cmnd/session.json").exists())
         self.assertTrue((self.root / "sub/.env.local").exists())
-        self.assertTrue((self.root / "sub/.odessus/panes.json").exists())
+        self.assertTrue((self.root / "sub/.cmnd/panes.json").exists())
 
         # Also test scoped directory rollback preserves secrets & excluded dirs
         write(self.root, "sub/untracked.txt", "temp\n")
         before.rollback(self.root, "sub")
         self.assertFalse((self.root / "sub" / "untracked.txt").exists())
         self.assertTrue((self.root / "sub/.env.local").exists())
-        self.assertTrue((self.root / "sub/.odessus/panes.json").exists())
+        self.assertTrue((self.root / "sub/.cmnd/panes.json").exists())
 
     def test_rollback_handles_root_relative_paths(self):
         write(self.root, "sub/leaf.txt", "initial\n")

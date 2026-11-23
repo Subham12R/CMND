@@ -1,4 +1,4 @@
-# Odessus Phase 1 operator guide
+# CMND Phase 1 operator guide
 
 This guide covers the local TUI path plus the opt-in Apple
 Virtualization.framework executor. The TUI owns operator status and
@@ -18,24 +18,24 @@ cd ../..
 ```
 
 The TUI expects the owner-controlled PostgreSQL 17 + pgvector store on the
-Unix socket at `~/.odessus/postgres-socket`.
+Unix socket at `~/.cmnd/postgres-socket`.
 
 ```bash
 brew services start postgresql@17
 uv run python - <<'PY'
 from pathlib import Path
-from odessus.control_store import ControlStore
+from cmnd.control_store import ControlStore
 
 store = ControlStore(
-    socket_directory=Path.home() / ".odessus" / "postgres-socket",
-    database="odessus",
+    socket_directory=Path.home() / ".cmnd" / "postgres-socket",
+    database="cmnd",
 )
 print(store.initialize())
 print(store.health())
 PY
 ```
 
-Odessus does not fall back to SQLite and does not open a PostgreSQL TCP
+CMND does not fall back to SQLite and does not open a PostgreSQL TCP
 listener. If the store is unavailable, the TUI remains fail-closed.
 
 ## Start the TUI
@@ -43,14 +43,14 @@ listener. If the store is unavailable, the TUI remains fail-closed.
 From the repository you want to operate on:
 
 ```bash
-uv run odessus tui
+uv run cmnd tui
 ```
 
-`odessus tui` passes the current directory as `ODESSUS_REPOSITORY` unless that
+`cmnd tui` passes the current directory as `CMND_REPOSITORY` unless that
 variable is already set. To choose another existing repository explicitly:
 
 ```bash
-ODESSUS_REPOSITORY=/absolute/path/to/repository uv run odessus tui
+CMND_REPOSITORY=/absolute/path/to/repository uv run cmnd tui
 ```
 
 The TUI starts one local Python `tui-adapter` process and exchanges bounded
@@ -64,8 +64,8 @@ Use this when you want to prove the real agent process path before opening the
 TUI. It uses the installed CLI, not a fixture agent:
 
 ```bash
-uv run odessus agent discover --json
-uv run odessus agent run \
+uv run cmnd agent discover --json
+uv run cmnd agent run \
   --agent codex \
   --repository "$PWD" \
   --prompt "Report the repository name and list its top-level files." \
@@ -77,7 +77,7 @@ Known headless profiles are `pi`, `opencode`, `codex`, `claude`, `agy`
 argv template, for example:
 
 ```bash
-uv run odessus agent run \
+uv run cmnd agent run \
   --executable "$(command -v clot)" \
   --launch-arg=--print \
   --launch-arg={prompt} \
@@ -95,21 +95,21 @@ operator's normal host/network permissions.
 ## Run an opt-in local Apple VM operation
 
 Build the signed macOS helper and Linux arm64 guest agent, and provide a local
-ARM64 kernel plus a rootfs containing `/usr/local/bin/odessus-guest`:
+ARM64 kernel plus a rootfs containing `/usr/local/bin/cmnd-guest`:
 
 ```bash
 scripts/build-apple-virtualization-helper.sh
 scripts/build-apple-guest-agent.sh
-export ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR=/absolute/path/to/odessus-apple-vm
-export ODESSUS_APPLE_VIRTUALIZATION_KERNEL=/absolute/path/to/Image
-export ODESSUS_APPLE_VIRTUALIZATION_ROOTFS=/absolute/path/to/rootfs.ext4
-uv run odessus virtualization doctor --json
+export CMND_APPLE_VIRTUALIZATION_EXECUTOR=/absolute/path/to/cmnd-apple-vm
+export CMND_APPLE_VIRTUALIZATION_KERNEL=/absolute/path/to/Image
+export CMND_APPLE_VIRTUALIZATION_ROOTFS=/absolute/path/to/rootfs.ext4
+uv run cmnd virtualization doctor --json
 ```
 
 The real lifecycle proof is explicit and local-only:
 
 ```bash
-ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1 \
+CMND_APPLE_VIRTUALIZATION_INTEGRATION=1 \
   scripts/verify-apple-virtualization-helper.sh
 ```
 
@@ -132,11 +132,11 @@ an argv template containing `{prompt}` (for example `--print {prompt}`). The
 profile is stored without credentials and must still be probed and connected.
 A connected profile means the local executable was
 operator-confirmed; provider authentication, membership, and billing remain
-**unverified** and are never stored by Odessus. By default, LM Studio routes
+**unverified** and are never stored by CMND. By default, LM Studio routes
 turns across connected profiles. Use `/profile-select` to explicitly run the
 next turns with a connected profile; use `/auto-route` to return control to LM
 Studio. `/router-model` cycles the local LM Studio router model for subsequent
-routed turns. Odessus reports that router model per turn; downstream CLI model
+routed turns. CMND reports that router model per turn; downstream CLI model
 selection remains owned by each CLI and is shown as not reported.
 
 ## Review approvals and extensions
@@ -173,9 +173,9 @@ Every accepted launch is recorded as:
 - `isolation_mode: trusted_host`
 - `network: host_default`
 
-Trusted-host is broad host trust, not a sandbox. Odessus supervises the child
+Trusted-host is broad host trust, not a sandbox. CMND supervises the child
 process and uses a copied workspace, but the child can use the macOS user's
-host and network access. Odessus does not inject its secret store into this
+host and network access. CMND does not inject its secret store into this
 process or claim network isolation.
 
 ## Observe and cancel sessions
@@ -228,18 +228,18 @@ return a trusted response. Check the PostgreSQL socket and schema first:
 ```bash
 uv run python - <<'PY'
 from pathlib import Path
-from odessus.control_store import ControlStore
+from cmnd.control_store import ControlStore
 
 store = ControlStore(
-    socket_directory=Path.home() / ".odessus" / "postgres-socket",
-    database="odessus",
+    socket_directory=Path.home() / ".cmnd" / "postgres-socket",
+    database="cmnd",
 )
 print(store.health())
 PY
 ```
 
 Do not work around an unavailable state by enabling a database TCP listener,
-entering a provider credential into Odessus, or launching the agent directly
+entering a provider credential into CMND, or launching the agent directly
 outside the supervisor.
 
 The Docker and Apple Virtualization paths are not prerequisites for the

@@ -11,7 +11,7 @@ execution remain out of Phase 1 scope per
 
 Smallest coherent change; everything else consumes it.
 
-1. `server/odessus/host_capabilities.py` (new, ~60 lines):
+1. `server/cmnd/host_capabilities.py` (new, ~60 lines):
    `HostBackendReport` frozen dataclass + `host_backend()` pure probe with
    injectable checks (same style as `apple_virtualization_doctor`):
    - Linux: `/dev/kvm` exists + rw; `FirecrackerConfig` assets present.
@@ -19,10 +19,10 @@ Smallest coherent change; everything else consumes it.
    - Windows: injectable probe stubs (edition and Hyper-V feature checks);
      real PowerShell probes land in Phase D.
    - Returns named `issues`, never raises, no network.
-2. `server/odessus/models.py`: add `HYPERV = "hyperv"` and `WSL2 = "wsl2"` to
+2. `server/cmnd/models.py`: add `HYPERV = "hyperv"` and `WSL2 = "wsl2"` to
    `IsolationMode`, retain matching local `BackendKind` values, and extend the
    deterministic VM preference order without adding a cloud backend.
-3. `server/odessus/control_store.py`: extend the two CHECK constraint
+3. `server/cmnd/control_store.py`: extend the two CHECK constraint
    statements (create + migration) with `'hyperv', 'wsl2'` — same pattern as
    the existing `apple_virtualization` migration at line ~136.
 4. Wire into the existing doctors: `cli.py` `run_apple_virtualization_doctor`
@@ -41,7 +41,7 @@ accept `hyperv`/`wsl2`; existing Docker/trusted-host tests still green. Met by
 
 Existing assets already in repo: `FirecrackerExecutor`,
 `FirecrackerConfig` + `doctor()`, CLI microVM boot path using
-`ODESSUS_FIRECRACKER_*` env. Work:
+`CMND_FIRECRACKER_*` env. Work:
 
 1. Extend `doctor()` with `/dev/kvm` presence + rw check and `jailer` binary
    presence; record both in issues when missing.
@@ -78,7 +78,7 @@ the shared probe as the single readiness source.
    reported unavailable (Hyper-V preferred).
 4. Windows CI target or documented manual verification matrix.
 
-**Acceptance (Phase D):** `odessus virtualization doctor` truthful on
+**Acceptance (Phase D):** `cmnd virtualization doctor` truthful on
 Windows Home (blocked with reasons) and Pro (backend ready); a Hyper-V
 Linux VM session records `isolation_mode: "hyperv"` with evidence.
 

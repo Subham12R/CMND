@@ -350,7 +350,7 @@ func (handler proxyHandler) serveHTTP(
 }
 
 func main() {
-	policy, err := parseAllowlist(os.Getenv("ODESSUS_EGRESS_ALLOWLIST"))
+	policy, err := parseAllowlist(os.Getenv("CMND_EGRESS_ALLOWLIST"))
 	if err != nil {
 		log.Fatalf("invalid egress allowlist: %v", err)
 	}

@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "OdessusApp",
+    name: "CMNDApp",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "OdessusKit", targets: ["OdessusKit"]),
-        .executable(name: "OdessusApp", targets: ["OdessusApp"]),
-        .executable(name: "odessus-probe", targets: ["OdessusProbe"]),
+        .library(name: "CMNDKit", targets: ["CMNDKit"]),
+        .executable(name: "CMNDApp", targets: ["CMNDApp"]),
+        .executable(name: "cmnd-probe", targets: ["CMNDProbe"]),
     ],
     dependencies: [
         // Terminal emulator for agents' own interactive UIs.
@@ -16,13 +16,13 @@ let package = Package(
     targets: [
         // Protocol client + models. No UI, no policy: it only speaks the
         // versioned stdio JSON boundary owned by the Python control plane.
-        .target(name: "OdessusKit"),
-        .executableTarget(name: "OdessusApp", dependencies: [
-            "OdessusKit",
+        .target(name: "CMNDKit"),
+        .executableTarget(name: "CMNDApp", dependencies: [
+            "CMNDKit",
             .product(name: "SwiftTerm", package: "SwiftTerm"),
         ]),
         // Headless end-to-end check against the real adapter.
-        .executableTarget(name: "OdessusProbe", dependencies: ["OdessusKit"]),
-        .testTarget(name: "OdessusKitTests", dependencies: ["OdessusKit"]),
+        .executableTarget(name: "CMNDProbe", dependencies: ["CMNDKit"]),
+        .testTarget(name: "CMNDKitTests", dependencies: ["CMNDKit"]),
     ]
 )

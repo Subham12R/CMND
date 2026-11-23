@@ -6,20 +6,20 @@
 
 **Architecture:** 
 1. **Incremental Merkle DAG (`merkle.py`)**: Delta subtree hashing, chunk content deduplication, and root-to-leaf error provenance with rollback.
-2. **Unified Session Memory (`session_memory.py`)**: Automatically maintains `.odessus/session_memory.json` in the workspace root at stage boundaries.
+2. **Unified Session Memory (`session_memory.py`)**: Automatically maintains `.cmnd/session_memory.json` in the workspace root at stage boundaries.
 3. **Dynamic Policy & sbx Sandboxing (`policy.py`, `docker_sandbox_executor.py`)**: Evaluates prompt semantics to derive task requirements and mode presets (`auto_route`, `stage_pipeline`, `docker_sandbox`, `docker`, `airgapped`, `trusted_host`) with actionable sbx diagnostics and container fallback.
 4. **Consecutive Multi-Harness Pipeline Orchestrator (`control_plane.py`, `stdio.py`)**: Enforces single-writer workspace fencing across sequential stages in a singular session ID, preserving hash-chained evidence and transcript replay across closed terminals.
-5. **Apple-Aesthetic macOS UI (`OdessusApp`, `OdessusKit`)**: Antigravity-style sidebar (Projects tree with multi-session conversation history), Herdr-style responsive terminal grid with smooth auto-reflow and in-pane close buttons, stage history replay, floating pill composer, and Light/Dark appearance toggle.
+5. **Apple-Aesthetic macOS UI (`CMNDApp`, `CMNDKit`)**: Antigravity-style sidebar (Projects tree with multi-session conversation history), Herdr-style responsive terminal grid with smooth auto-reflow and in-pane close buttons, stage history replay, floating pill composer, and Light/Dark appearance toggle.
 
 **Tech Stack:** Python 3.12 (standard library, `pytest`, `uv`), Swift 6 / SwiftUI (AppKit, SwiftTerm, async/await), Docker / `sbx` CLI.
 
 ## Global Constraints
 
 - **Merkle tree records paths and hashes only, never file contents.**
-- **`.odessus/` directory is excluded from change evidence, git status, and PR diffs.**
+- **`.cmnd/` directory is excluded from change evidence, git status, and PR diffs.**
 - **All session stages share a singular `session_id` and hash-chained `events.jsonl`.**
 - **Single-writer workspace locking: only one harness process can write to the working copy at a time.**
-- **Docker sandboxes (`sbx`) are isolated microVMs, labelled with `odessus.session=<id>`.**
+- **Docker sandboxes (`sbx`) are isolated microVMs, labelled with `cmnd.session=<id>`.**
 - **Native macOS app uses SF Pro, SF Mono, system materials (`.ultraThinMaterial`), and supports both Light and Dark modes.**
 
 ---
@@ -27,7 +27,7 @@
 ### Task 1: Incremental Merkle DAG, Chunk Deduplication, and Error Provenance
 
 **Files:**
-- Modify: `server/odessus/merkle.py`
+- Modify: `server/cmnd/merkle.py`
 - Modify: `tests/unit/test_merkle.py`
 
 **Interfaces:**
@@ -74,7 +74,7 @@ Expected: FAIL with `AttributeError: 'MerkleTree' object has no attribute 'updat
 
 - [ ] **Step 3: Implement incremental update, error tracing, and rollback in `merkle.py`**
 
-In `server/odessus/merkle.py`:
+In `server/cmnd/merkle.py`:
 - Add `ErrorRecord` dataclass.
 - Add `_mtime_cache` or directory compare in `MerkleTree.update()`: compare directory entries and descend only when child entries or hashes differ.
 - Implement `trace_error(error_paths)`: returns the content chunk hashes for the specified paths.
@@ -88,17 +88,17 @@ Expected: PASS with all tests passing.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/odessus/merkle.py tests/unit/test_merkle.py
+git add server/cmnd/merkle.py tests/unit/test_merkle.py
 git commit -m "feat(merkle): add incremental subtree updates, error tracing, and rollback"
 ```
 
 ---
 
-### Task 2: Unified Session Memory (`.odessus/session_memory.json`) and CLI Inspection
+### Task 2: Unified Session Memory (`.cmnd/session_memory.json`) and CLI Inspection
 
 **Files:**
-- Create: `server/odessus/session_memory.py`
-- Modify: `server/odessus/cli.py`
+- Create: `server/cmnd/session_memory.py`
+- Modify: `server/cmnd/cli.py`
 - Create: `tests/unit/test_session_memory.py`
 
 **Interfaces:**
@@ -107,7 +107,7 @@ git commit -m "feat(merkle): add incremental subtree updates, error tracing, and
   - `SessionMemory(session_id, objective, merkle_root, active_stage, stage_history, cumulative_diff, error_provenance)`
   - `SessionMemory.save(workspace_root: Path) -> Path`
   - `SessionMemory.load(workspace_root: Path) -> SessionMemory | None`
-  - CLI commands: `odessus tree trace-error`, `odessus tree rollback`
+  - CLI commands: `cmnd tree trace-error`, `cmnd tree rollback`
 
 - [ ] **Step 1: Write failing tests for SessionMemory serialization, workspace sync, and CLI commands**
 
@@ -116,7 +116,7 @@ In `tests/unit/test_session_memory.py`:
 import unittest
 from pathlib import Path
 import tempfile
-from odessus.session_memory import SessionMemory, StageRecord, ErrorProvenance
+from cmnd.session_memory import SessionMemory, StageRecord, ErrorProvenance
 
 class SessionMemoryTests(unittest.TestCase):
     def test_save_and_load_session_memory(self):
@@ -149,12 +149,12 @@ class SessionMemoryTests(unittest.TestCase):
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `uv run --with pytest python -m pytest tests/unit/test_session_memory.py -v`  
-Expected: FAIL with `ModuleNotFoundError: No module named 'odessus.session_memory'`
+Expected: FAIL with `ModuleNotFoundError: No module named 'cmnd.session_memory'`
 
 - [ ] **Step 3: Implement `session_memory.py` and CLI subcommands in `cli.py`**
 
-- In `server/odessus/session_memory.py`: define dataclasses `StageRecord`, `ErrorProvenance`, `SessionMemory`, `save()`, `load()`, and ensure `.odessus/` is hidden/excluded.
-- In `server/odessus/cli.py`: add subcommands `odessus tree trace-error` and `odessus tree rollback`.
+- In `server/cmnd/session_memory.py`: define dataclasses `StageRecord`, `ErrorProvenance`, `SessionMemory`, `save()`, `load()`, and ensure `.cmnd/` is hidden/excluded.
+- In `server/cmnd/cli.py`: add subcommands `cmnd tree trace-error` and `cmnd tree rollback`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -164,7 +164,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/odessus/session_memory.py server/odessus/cli.py tests/unit/test_session_memory.py
+git add server/cmnd/session_memory.py server/cmnd/cli.py tests/unit/test_session_memory.py
 git commit -m "feat(memory): add unified session_memory.json and tree inspection CLI"
 ```
 
@@ -173,9 +173,9 @@ git commit -m "feat(memory): add unified session_memory.json and tree inspection
 ### Task 3: Dynamic Prompt-Aware Policy Engine & Custom Mode Presets
 
 **Files:**
-- Modify: `server/odessus/models.py`
-- Modify: `server/odessus/policy.py`
-- Modify: `server/odessus/router.py`
+- Modify: `server/cmnd/models.py`
+- Modify: `server/cmnd/policy.py`
+- Modify: `server/cmnd/router.py`
 - Modify: `tests/unit/test_policy.py`
 
 **Interfaces:**
@@ -190,7 +190,7 @@ git commit -m "feat(memory): add unified session_memory.json and tree inspection
 In `tests/unit/test_policy.py`:
 ```python
 def test_classify_prompt_requirements():
-    from odessus.policy import classify_prompt_requirements
+    from cmnd.policy import classify_prompt_requirements
     req_read = classify_prompt_requirements("Review this code for potential memory leaks")
     self.assertEqual(req_read.operation_kind, OperationKind.READ_ONLY)
     self.assertEqual(req_read.network, NetworkAccess.NONE)
@@ -200,7 +200,7 @@ def test_classify_prompt_requirements():
     self.assertIn(req_net.network, (NetworkAccess.ALLOWLISTED, NetworkAccess.HOST_DEFAULT))
 
 def test_decide_with_stage_pipeline_preset():
-    from odessus.policy import decide_with_preset, ExecutionPreset
+    from cmnd.policy import decide_with_preset, ExecutionPreset
     # test preset routing
 ```
 
@@ -222,7 +222,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/odessus/models.py server/odessus/policy.py server/odessus/router.py tests/unit/test_policy.py
+git add server/cmnd/models.py server/cmnd/policy.py server/cmnd/router.py tests/unit/test_policy.py
 git commit -m "feat(policy): add prompt-aware requirements classification and execution presets"
 ```
 
@@ -231,8 +231,8 @@ git commit -m "feat(policy): add prompt-aware requirements classification and ex
 ### Task 4: Docker Sandboxes (`sbx`) Sandboxing & Execution Selection
 
 **Files:**
-- Modify: `server/odessus/docker_sandbox_executor.py`
-- Modify: `server/odessus/agent_containers.py`
+- Modify: `server/cmnd/docker_sandbox_executor.py`
+- Modify: `server/cmnd/agent_containers.py`
 - Modify: `tests/unit/test_docker_sandbox_executor.py`
 
 **Interfaces:**
@@ -241,7 +241,7 @@ git commit -m "feat(policy): add prompt-aware requirements classification and ex
   - `DockerSandboxMode` enum: `DIRECT_MOUNT`, `CLONE`.
   - Truthful auth diagnostics in `sbx_doctor` (`sbx login required`).
   - Container fallback recommendation if sbx is unauthenticated.
-  - Session and harness container labelling: `odessus.session=<id>`, `odessus.harness=<name>`.
+  - Session and harness container labelling: `cmnd.session=<id>`, `cmnd.harness=<name>`.
 
 - [ ] **Step 1: Write failing test for sbx execution modes and fallback diagnostics**
 
@@ -262,7 +262,7 @@ Expected: FAIL
 
 - [ ] **Step 3: Implement `DockerSandboxMode`, clear diagnostics, and session labelling**
 
-Update `server/odessus/docker_sandbox_executor.py` to identify auth errors, support mount options, and apply labels.
+Update `server/cmnd/docker_sandbox_executor.py` to identify auth errors, support mount options, and apply labels.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -272,7 +272,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/odessus/docker_sandbox_executor.py server/odessus/agent_containers.py tests/unit/test_docker_sandbox_executor.py
+git add server/cmnd/docker_sandbox_executor.py server/cmnd/agent_containers.py tests/unit/test_docker_sandbox_executor.py
 git commit -m "feat(sandbox): enhance sbx sandboxing mode selection, diagnostics, and session labelling"
 ```
 
@@ -281,8 +281,8 @@ git commit -m "feat(sandbox): enhance sbx sandboxing mode selection, diagnostics
 ### Task 5: Consecutive Multi-Harness Pipeline Orchestrator & Workspace Fencing
 
 **Files:**
-- Modify: `server/odessus/control_plane.py`
-- Modify: `server/odessus/stdio.py`
+- Modify: `server/cmnd/control_plane.py`
+- Modify: `server/cmnd/stdio.py`
 - Modify: `tests/unit/test_control_plane.py`
 - Modify: `tests/unit/test_stdio.py`
 
@@ -321,7 +321,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/odessus/control_plane.py server/odessus/stdio.py tests/unit/test_control_plane.py tests/unit/test_stdio.py
+git add server/cmnd/control_plane.py server/cmnd/stdio.py tests/unit/test_control_plane.py tests/unit/test_stdio.py
 git commit -m "feat(orchestrator): implement consecutive multi-harness pipeline and workspace fencing"
 ```
 
@@ -330,16 +330,16 @@ git commit -m "feat(orchestrator): implement consecutive multi-harness pipeline 
 ### Task 6: Native Apple-Aesthetic macOS UI Overhaul & Herdr Terminal Auto-Layout
 
 **Files:**
-- Modify: `odessus-app/Sources/OdessusApp/Theme.swift`
-- Modify: `odessus-app/Sources/OdessusApp/Views.swift`
-- Modify: `odessus-app/Sources/OdessusApp/Harness.swift`
-- Modify: `odessus-app/Sources/OdessusApp/TerminalPane.swift`
-- Modify: `odessus-app/Sources/OdessusApp/AppModel.swift`
-- Modify: `odessus-app/Sources/OdessusApp/AppModel+Workspace.swift`
-- Modify: `odessus-app/Tests/OdessusKitTests/TerminalFilterTests.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/Theme.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/Views.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/Harness.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/TerminalPane.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/AppModel.swift`
+- Modify: `cmnd-app/Sources/CMNDApp/AppModel+Workspace.swift`
+- Modify: `cmnd-app/Tests/CMNDKitTests/TerminalFilterTests.swift`
 
 **Interfaces:**
-- Consumes: `OdessusKit.TerminalBridge`, `OdessusKit.ManagedSession`, `OdessusKit.Client`
+- Consumes: `CMNDKit.TerminalBridge`, `CMNDKit.ManagedSession`, `CMNDKit.Client`
 - Produces:
   - `Theme`: Light / Dark / System mode toggle and dynamic semantic colors.
   - Antigravity Sidebar: Projects tree with collapsible folders, multi-session conversation rows, relative timestamps, search bar, and `+ New Conversation` button.
@@ -349,7 +349,7 @@ git commit -m "feat(orchestrator): implement consecutive multi-harness pipeline 
 
 - [ ] **Step 1: Write Swift unit test for grid auto-layout calculation and theme appearance**
 
-In `odessus-app/Tests/OdessusKitTests/ActionTests.swift`:
+In `cmnd-app/Tests/CMNDKitTests/ActionTests.swift`:
 ```swift
 func testGridDimensionsCalculation() {
     XCTAssertEqual(PaneGridDimensions.calculate(count: 1), GridDim(cols: 1, rows: 1))
@@ -362,7 +362,7 @@ func testGridDimensionsCalculation() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd odessus-app && swift test`  
+Run: `cd cmnd-app && swift test`  
 Expected: FAIL with `cannot find 'PaneGridDimensions' in scope`
 
 - [ ] **Step 3: Implement Apple-aesthetic UI, Light/Dark mode, Antigravity sidebar, and Herdr grid layout**
@@ -374,17 +374,17 @@ Expected: FAIL with `cannot find 'PaneGridDimensions' in scope`
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd odessus-app && swift test`  
+Run: `cd cmnd-app && swift test`  
 Expected: PASS
 
 - [ ] **Step 5: Verify build with local script**
 
-Run: `scripts/build-odessus-app.sh`  
-Expected: Build passes, produces `dist/Odessus.app`.
+Run: `scripts/build-cmnd-app.sh`  
+Expected: Build passes, produces `dist/CMND.app`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add odessus-app/
+git add cmnd-app/
 git commit -m "feat(ui): add Apple aesthetic theme, Antigravity sidebar, Herdr terminal grid, and light/dark mode"
 ```

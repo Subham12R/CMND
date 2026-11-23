@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from odessus.firecracker_api import (
+from cmnd.firecracker_api import (
     FirecrackerApiClient,
     FirecrackerApiError,
 )
@@ -48,7 +48,7 @@ class FirecrackerApiClientTests(unittest.TestCase):
         )
 
         with patch(
-            "odessus.firecracker_api.socket.socket",
+            "cmnd.firecracker_api.socket.socket",
             return_value=fake_socket,
         ) as socket_factory:
             response = FirecrackerApiClient(
@@ -82,7 +82,7 @@ class FirecrackerApiClientTests(unittest.TestCase):
         )
 
         with patch(
-            "odessus.firecracker_api.socket.socket",
+            "cmnd.firecracker_api.socket.socket",
             return_value=fake_socket,
         ):
             with self.assertRaisesRegex(FirecrackerApiError, "400"):

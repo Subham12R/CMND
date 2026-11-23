@@ -60,7 +60,7 @@ class AppleAssetScriptTests(unittest.TestCase):
                     "--output-dir",
                     str(output_dir),
                     "--builder",
-                    "odessus-test-builder",
+                    "cmnd-test-builder",
                     "--ubuntu-release",
                     "noble",
                     "--rootfs-size",

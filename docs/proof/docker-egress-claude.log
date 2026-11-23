@@ -15,7 +15,7 @@ DIRECT BLOCKED api.anthropic.com (EAI_AGAIN)
 
 [1m▸ 2. Claude Code inside the container, token injected from the secret store[0m
 agent said:
-  Hello from Claude Code inside the Odessus container.
+  Hello from Claude Code inside the CMND container.
 token value in evidence: no (checked every file)
 
 [1m▸ 3. Evidence: decision, network enforcement, integrity[0m

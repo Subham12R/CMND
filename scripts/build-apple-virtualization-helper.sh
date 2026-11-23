@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 package_root="$repo_root/runtimes/apple-vm"
-entitlements="$package_root/Resources/odessus-virtualization.entitlements"
+entitlements="$package_root/Resources/cmnd-virtualization.entitlements"
 
 swift_bin=$(xcrun --find swift)
 codesign_bin=$(xcrun --find codesign)
@@ -15,12 +15,12 @@ fi
 "$swift_bin" build \
   --package-path "$package_root" \
   --configuration release \
-  --product odessus-apple-vm
+  --product cmnd-apple-vm
 bin_dir=$("$swift_bin" build \
   --package-path "$package_root" \
   --configuration release \
   --show-bin-path)
-binary="$bin_dir/odessus-apple-vm"
+binary="$bin_dir/cmnd-apple-vm"
 if [[ ! -x "$binary" ]]; then
   printf 'release helper binary is missing: %s\n' "$binary" >&2
   exit 1

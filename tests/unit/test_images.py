@@ -2,7 +2,7 @@ import json
 import subprocess
 import unittest
 
-from odessus.images import (
+from cmnd.images import (
     DockerImage,
     DockerImageError,
     DockerImageRegistry,

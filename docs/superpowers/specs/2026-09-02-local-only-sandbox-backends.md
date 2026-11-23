@@ -1,4 +1,4 @@
-# Odessus Local-Only Sandbox Backends Spec
+# CMND Local-Only Sandbox Backends Spec
 
 **Date:** 2026-09-02
 **Status:** Proposed
@@ -32,12 +32,12 @@ documented paths:
 2. **Host detection is one shared probe.** A single pure function,
    `host_backend()`, reports the best local backend for the current host plus
    reasons, using the same pattern as `apple_virtualization_doctor()`
-   (`server/odessus/apple_virtualization.py`). Doctor commands, the control
+   (`server/cmnd/apple_virtualization.py`). Doctor commands, the control
    plane, and the TUI readiness view all consume it; no duplicated platform
    checks.
 3. **Isolation-mode vocabulary gains `hyperv` and `wsl2`.** Update
-   `IsolationMode` (`server/odessus/models.py`), the sessions CHECK constraint
-   and its migration (`server/odessus/control_store.py`), and evidence docs.
+   `IsolationMode` (`server/cmnd/models.py`), the sessions CHECK constraint
+   and its migration (`server/cmnd/control_store.py`), and evidence docs.
    Unknown modes remain impossible at the database.
 4. **Backend preference order (unchanged policy, extended).** High sensitivity
    picks the strongest available local backend: `apple_virtualization` →
@@ -49,7 +49,7 @@ documented paths:
    (macOS-only) is unchanged.
 6. **Evidence honesty preserved.** A VM is only labeled with the mode of the
    backend that actually ran it. `hyperv`/`wsl2` readiness is reported
-   truthfully even when the host cannot provide it (mirrors `odessus docker
+   truthfully even when the host cannot provide it (mirrors `cmnd docker
    doctor`).
 
 ## Detection contract
@@ -68,7 +68,7 @@ HostBackendReport:
 Probes, per host (all cheap, deterministic, no side effects):
 
 - **Linux:** `os.path.exists("/dev/kvm")` and read/write access; Firecracker
-  binary/kernel/rootfs present (`ODESSUS_FIRECRACKER_*`, existing
+  binary/kernel/rootfs present (`CMND_FIRECRACKER_*`, existing
   `FirecrackerConfig` path).
 - **macOS:** existing `apple_virtualization_doctor()`; extended with the
   entitlement check for the host-capable leg.
@@ -83,7 +83,7 @@ No network calls, no cloud probes, no provider APIs.
 
 - **Hyper-V:** PowerShell (`New-VM`/`Start-VM`/`Set-VMProcessor`), gen-2,
   UEFI, Linux guest with integration services; session VM named
-  `odessus-<session_id>`, removed on cleanup; failed removal ⇒
+  `cmnd-<session_id>`, removed on cleanup; failed removal ⇒
   `cleanup_status: "incomplete"` (existing session semantics). Guest command
   transport: SSH or PowerShell Direct, decided at executor milestone.
 - **WSL2:** declared optional; only selected when `/dev/kvm` is verified
@@ -99,7 +99,7 @@ No network calls, no cloud probes, no provider APIs.
       mode.
 - [ ] `IsolationMode` and the DB CHECK constraint accept `hyperv`/`wsl2`;
       a session can be recorded with either mode.
-- [ ] `odessus virtualization doctor` (or equivalent) reports each backend's
+- [ ] `cmnd virtualization doctor` (or equivalent) reports each backend's
       readiness truthfully, including entitlement and `/dev/kvm` failures.
 - [ ] High-sensitivity task with only Docker available ⇒ blocked with reason
       (unchanged, still passing).

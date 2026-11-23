@@ -5,15 +5,15 @@
 Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
 
 - Added (uncommitted): `merkle.py`, `git_context.py`, `docker_sandbox_executor.py`,
-  `odessus sandbox doctor`, `docker_sandbox` enum/routing, container hardening
+  `cmnd sandbox doctor`, `docker_sandbox` enum/routing, container hardening
   (`--cap-drop ALL`, `no-new-privileges`, `--cpus`, read-only rootfs), session
   evidence `git_context.json` and `changes.json`.
 - Suite: `353 passed, 5 skipped` (was 277) plus `25` Swift tests.
 - **Proven for real:** hardened Docker container on OrbStack (Phase 1 in the
   plan). **Not yet proven:** `sbx` — v0.53.0 is installed but `sbx ls` says
   `not signed in to Docker`; run `sbx login`, then Phase 0.
-- Native SwiftUI app added under `odessus-app/` (read-only). Build with
-  `scripts/build-odessus-app.sh`; it was launched once and shut down without
+- Native SwiftUI app added under `cmnd-app/` (read-only). Build with
+  `scripts/build-cmnd-app.sh`; it was launched once and shut down without
   orphaning the adapter. PostgreSQL is not running, so it shows
   "control store unavailable" until `brew services start postgresql@17`.
 - 2026-11-20: app UI redone as a Conductor/T3 Code-style three-pane shell
@@ -23,7 +23,7 @@ Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
   sessions do not yet write those files, so the inspector shows "No change
   record" for them; the composer is disabled until a follow-up method exists.
   Ported two web designs natively (no React/web app in the repo): the
-  "AI task list" as `TaskList.swift`, fed by `OdessusKit.SessionSteps`, which
+  "AI task list" as `TaskList.swift`, fed by `CMNDKit.SessionSteps`, which
   derives steps only from reported state; and the prompt composer's pill row
   (expanding "Open evidence" pill, isolation pill, disabled send).
 - 2026-11-20 (later): app is now the operator harness. New-session page
@@ -40,14 +40,14 @@ Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
   permissions (agy did); a per-launch permission mode needs a policy decision.
 - 2026-11-20 (scope freeze): leaks fixed (structured redaction, secret-named
   files kept out of workspaces, trusted-host env allowlist +
-  ODESSUS_TRUSTED_HOST_ENV_ALLOW); events.jsonl hash-chained with artifact
-  digests (`odessus evidence verify`); `odessus doctor`; Firecracker removed
+  CMND_TRUSTED_HOST_ENV_ALLOW); events.jsonl hash-chained with artifact
+  digests (`cmnd evidence verify`); `cmnd doctor`; Firecracker removed
   from routing (default unprobed backend is Docker); README pitch; router
   wording "Router suggests … policy decides where it runs". Interactive
   terminals: control-plane PTY (`pty_process.py`, `terminal_read/write/resize`,
   `interactive: true` launches, `terminal.json` evidence), SwiftTerm pane in
   the app; trusted host only.
-- Docker proof: image `odessus-claude-agent:proof` (docker/claude-agent),
+- Docker proof: image `cmnd-claude-agent:proof` (docker/claude-agent),
   proxy built; egress proven (api.anthropic.com reachable via CONNECT, others
   403, direct blocked). **Proven 2026-11-20:** Claude Code ran inside the
   container with only api.anthropic.com:443 allowed and the OAuth token
@@ -57,8 +57,8 @@ Read first: `plans/2026-11-13-sandboxes-indexing-pr-aware-supervision-plan.md`.
 - 2026-11-20 (later): multi-agent terminal sessions (herdr-style panes in one
   shared working copy: `session_add_agent/close_agent/panes`, per-pane
   transcripts, `panes.json`); isolated Docker launches from the app
-  (`isolation: "docker"` supervises the proven `odessus run` path; containers
-  and networks labelled `odessus.session=<id>` for cancel cleanup;
+  (`isolation: "docker"` supervises the proven `cmnd run` path; containers
+  and networks labelled `cmnd.session=<id>` for cancel cleanup;
   `isolation_options`, `container_runtime`, `runtime_start`); runtime detection
   tries every Docker context; SwiftTerm misread `CSI > 4;2 m` as underline,
   filtered in `TerminalOutputFilter`; keyboard shortcuts (⌘/); sidebar titles,
@@ -89,12 +89,12 @@ Last verified: **2026-09-19**.
   a local static proxy. The task container uses an internal network; it never
   receives direct bridge access.
 - The Apple executor is currently unavailable because these environment-owned
-  inputs are not configured: `ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR`,
-  `ODESSUS_APPLE_VIRTUALIZATION_KERNEL`, and
-  `ODESSUS_APPLE_VIRTUALIZATION_ROOTFS`.
+  inputs are not configured: `CMND_APPLE_VIRTUALIZATION_EXECUTOR`,
+  `CMND_APPLE_VIRTUALIZATION_KERNEL`, and
+  `CMND_APPLE_VIRTUALIZATION_ROOTFS`.
 - No VM, SSH connection, cloud endpoint, or guest network device is started by
   the doctor or TUI readiness probe.
-- A basic real-agent CLI path is now available as `odessus agent run`: it probes
+- A basic real-agent CLI path is now available as `cmnd agent run`: it probes
   the installed executable, uses a known headless argv template (or an explicit
   custom template), launches through the existing trusted-host supervisor,
   streams bounded output, and returns evidence. This is the shortest path to a
@@ -144,7 +144,7 @@ Last verified: **2026-09-19**.
   context; the fresh resumed-session `docker doctor --json` is blocked with
   `no reachable Docker-compatible daemon`. No image pull was attempted.
 - Egress proxy: Go tests/vet pass; the local build produces a statically linked
-  Linux aarch64 executable at `dist/odessus-egress-proxy`.
+  Linux aarch64 executable at `dist/cmnd-egress-proxy`.
 - TUI: typecheck green and `27 pass, 0 fail` with `bun test` (the existing
   renderer tests still emit React `act(...)` warnings).
 - Agent CLI: installed `codex 0.147.0`, `claude 2.1.269`, `opencode 1.18.26`,
@@ -183,14 +183,14 @@ opt-in test after building the proxy:
 
 ```bash
 docker --context orbstack pull ubuntu:24.04
-uv run odessus docker pin --image ubuntu:24.04 --json
+uv run cmnd docker pin --image ubuntu:24.04 --json
 scripts/build-docker-egress-proxy.sh
-ODESSUS_DOCKER_INTEGRATION=1 \
+CMND_DOCKER_INTEGRATION=1 \
   uv run --with pytest python -m pytest \
   tests/integration/test_docker_integration.py -q
 ```
 
-The pull above is an explicit operator action; Odessus never performs it.
+The pull above is an explicit operator action; CMND never performs it.
 
 The real Apple VM lifecycle is now proven on this host with generated local
 assets. A clean shell remains fail-closed until the operator sources the

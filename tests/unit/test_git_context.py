@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.git_context import (
+from cmnd.git_context import (
     GitContextError,
     PullRequestRef,
     fetch_pull_request,

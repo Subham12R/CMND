@@ -20,7 +20,7 @@ type sockaddrVM struct {
 }
 
 func runVsockServer(port uint32, handler func(ioReadWriteCloser) error) error {
-	fmt.Fprintf(os.Stderr, "odessus-guest: opening AF_VSOCK port %d\n", port)
+	fmt.Fprintf(os.Stderr, "cmnd-guest: opening AF_VSOCK port %d\n", port)
 	fileDescriptor, err := syscall.Socket(syscall.AF_VSOCK, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		return fmt.Errorf("create AF_VSOCK socket: %w", err)
@@ -47,7 +47,7 @@ func runVsockServer(port uint32, handler func(ioReadWriteCloser) error) error {
 	if err := syscall.Listen(fileDescriptor, 1); err != nil {
 		return fmt.Errorf("listen on AF_VSOCK socket: %w", err)
 	}
-	fmt.Fprintln(os.Stderr, "odessus-guest: listening on AF_VSOCK")
+	fmt.Fprintln(os.Stderr, "cmnd-guest: listening on AF_VSOCK")
 
 	for {
 		clientDescriptor, _, acceptErrno := syscall.Syscall(
@@ -59,7 +59,7 @@ func runVsockServer(port uint32, handler func(ioReadWriteCloser) error) error {
 		if acceptErrno != 0 {
 			return fmt.Errorf("accept AF_VSOCK connection: %w", acceptErrno)
 		}
-		connection := os.NewFile(clientDescriptor, "odessus-guest-vsock")
+		connection := os.NewFile(clientDescriptor, "cmnd-guest-vsock")
 		if connection == nil {
 			_ = syscall.Close(int(clientDescriptor))
 			return fmt.Errorf("create guest connection")

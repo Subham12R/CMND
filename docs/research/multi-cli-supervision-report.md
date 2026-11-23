@@ -1,10 +1,10 @@
-# Odessus: A Unified Supervision Harness for User-Owned Coding-Agent CLIs
+# CMND: A Unified Supervision Harness for User-Owned Coding-Agent CLIs
 
 ## Abstract
 
-Coding-agent command-line interfaces (CLIs) make repository work faster, but each tool normally owns its own interaction model, permissions, execution environment, and execution record. This fragmentation makes it difficult for an operator to use several agents consistently while retaining a reliable answer to four questions: which tool performed an action, under what permissions, in which environment, and with what evidence. Odessus is proposed as a local supervision harness that brings already installed and locally authenticated coding-agent CLIs into one operator-controlled plane. Its central concept is a router model that recommends an appropriate agent profile and execution target for a typed task, while deterministic policy remains the authority that validates requests, enforces non-negotiable constraints, creates disposable workspaces, records evidence, and blocks unsafe work.
+Coding-agent command-line interfaces (CLIs) make repository work faster, but each tool normally owns its own interaction model, permissions, execution environment, and execution record. This fragmentation makes it difficult for an operator to use several agents consistently while retaining a reliable answer to four questions: which tool performed an action, under what permissions, in which environment, and with what evidence. CMND is proposed as a local supervision harness that brings already installed and locally authenticated coding-agent CLIs into one operator-controlled plane. Its central concept is a router model that recommends an appropriate agent profile and execution target for a typed task, while deterministic policy remains the authority that validates requests, enforces non-negotiable constraints, creates disposable workspaces, records evidence, and blocks unsafe work.
 
-The current repository implements a substantial part of the supervisory foundation: local CLI profiles, trusted-host session control, deterministic execution-backend routing, disposable repository copies, PostgreSQL-backed local state, evidence capture, and a terminal operator interface. The model-assisted cross-CLI router remains future work. This distinction is central to the report: Odessus is not presented as a replacement model, a cloud agent platform, or a claim that every agent action can already be intercepted. It is a control plane designed to make heterogeneous local agent use observable, governable, and progressively more enforceable.
+The current repository implements a substantial part of the supervisory foundation: local CLI profiles, trusted-host session control, deterministic execution-backend routing, disposable repository copies, PostgreSQL-backed local state, evidence capture, and a terminal operator interface. The model-assisted cross-CLI router remains future work. This distinction is central to the report: CMND is not presented as a replacement model, a cloud agent platform, or a claim that every agent action can already be intercepted. It is a control plane designed to make heterogeneous local agent use observable, governable, and progressively more enforceable.
 
 **Keywords:** coding agents, multi-agent orchestration, CLI supervision, policy enforcement, local execution, router model, evidence, sandboxing
 
@@ -12,7 +12,7 @@ The current repository implements a substantial part of the supervisory foundati
 
 The practical problem is no longer whether a developer can run a coding agent. Many teams and individual developers can install several such tools, each optimized for somewhat different workflows. The harder problem is supervising them as a coherent operating environment. A developer may want one tool for focused code changes, another for broad investigation, and a third for an organization-specific workflow. Without a common harness, tool choice, workspace handling, approvals, runtime strength, cancellation, and audit evidence become inconsistent.
 
-Odessus addresses this operational gap. Rather than replacing a user’s existing agent CLI or taking custody of its provider authentication, it registers a local executable as a profile and supervises the work it performs. The system’s design places an operator-owned control plane between a task request and execution. This makes agent choice a governed decision instead of an informal habit.
+CMND addresses this operational gap. Rather than replacing a user’s existing agent CLI or taking custody of its provider authentication, it registers a local executable as a profile and supervises the work it performs. The system’s design places an operator-owned control plane between a task request and execution. This makes agent choice a governed decision instead of an informal habit.
 
 ## 2. Problem Statement
 
@@ -28,7 +28,7 @@ The goal is therefore not to build another general-purpose coding model. It is t
 
 ## 3. Idea and Research Objectives
 
-Odessus is a **singular local harness for multiple user-owned coding-agent CLIs**. A registered profile describes an executable, version command, tokenized launch template, and readiness state; it intentionally contains no provider credential values. The current design already discovers known CLI names and supports an operator-selected custom executable.[3](#references)
+CMND is a **singular local harness for multiple user-owned coding-agent CLIs**. A registered profile describes an executable, version command, tokenized launch template, and readiness state; it intentionally contains no provider credential values. The current design already discovers known CLI names and supports an operator-selected custom executable.[3](#references)
 
 The proposed router model adds a recommendation layer above these profiles. It would evaluate a normalized task description, repository profile, available local backends, an agent’s declared capabilities, policy constraints, and observed outcomes. Its output is a ranked recommendation—not permission to execute. Deterministic policy and explicit operator approval remain authoritative.
 
@@ -41,7 +41,7 @@ This report addresses the following questions:
 
 ## 4. Research Method and Evidence Classification
 
-This report uses two evidence streams. First, it examines the Odessus repository: implementation modules, interface contracts, specifications, operator documentation, and test organization. Second, it compares selected competitor capabilities against their first-party documentation retrieved on 19 September 2026. It does not infer market share, pricing, benchmark performance, security effectiveness, or production adoption from either evidence stream.
+This report uses two evidence streams. First, it examines the CMND repository: implementation modules, interface contracts, specifications, operator documentation, and test organization. Second, it compares selected competitor capabilities against their first-party documentation retrieved on 19 September 2026. It does not infer market share, pricing, benchmark performance, security effectiveness, or production adoption from either evidence stream.
 
 Every substantial claim is classified as one of the following:
 
@@ -122,7 +122,7 @@ This evidence is more than logging. It connects a supervision decision to its ac
 
 ### 6.5 Human Supervision and Trust Boundaries
 
-Trusted-host sessions are intentionally labeled as broad host trust rather than isolation. They require a connected profile and an explicit acknowledgement; high-sensitivity work, non-host-default network modes, and Odessus secret injection are hard-blocked in this mode.[5](#references) Capability requests and approval grants are typed, scoped, expiring, and one-use in the design. However, enforcement of a third-party CLI’s internal tool actions remains future work until Odessus-mediated brokered tools exist.[3](#references)
+Trusted-host sessions are intentionally labeled as broad host trust rather than isolation. They require a connected profile and an explicit acknowledgement; high-sensitivity work, non-host-default network modes, and CMND secret injection are hard-blocked in this mode.[5](#references) Capability requests and approval grants are typed, scoped, expiring, and one-use in the design. However, enforcement of a third-party CLI’s internal tool actions remains future work until CMND-mediated brokered tools exist.[3](#references)
 
 ## 8. Implementation Status and Validation
 
@@ -142,20 +142,20 @@ The repository includes fast unit tests and environment-gated integration tests.
 
 ## 9. Competitor Analysis and Market Research
 
-Odessus should be compared by capability category rather than by marketing labels. This is important because individual agent products already expose meaningful safety and execution controls: Codex documents local sandbox and approval modes; Claude Code documents permissions, local sessions, and structured output; and OpenCode documents provider/model selection, permission rules, session export, and local operation.[7](#references) [8](#references) [9](#references) The research-supported claim is therefore not that these tools lack sandboxing, permissions, or audit-adjacent records. It is that their documented controls remain specific to their own runtimes rather than a neutral harness that supervises separately installed tools under one cross-tool policy and evidence model.
+CMND should be compared by capability category rather than by marketing labels. This is important because individual agent products already expose meaningful safety and execution controls: Codex documents local sandbox and approval modes; Claude Code documents permissions, local sessions, and structured output; and OpenCode documents provider/model selection, permission rules, session export, and local operation.[7](#references) [8](#references) [9](#references) The research-supported claim is therefore not that these tools lack sandboxing, permissions, or audit-adjacent records. It is that their documented controls remain specific to their own runtimes rather than a neutral harness that supervises separately installed tools under one cross-tool policy and evidence model.
 
-Odessus’s proposed router model consequently ranks eligible **CLI profiles** and execution targets. It is not presented as a replacement for a provider’s internal model selection, and it cannot authorize an action that deterministic policy has blocked.
+CMND’s proposed router model consequently ranks eligible **CLI profiles** and execution targets. It is not presented as a replacement for a provider’s internal model selection, and it cannot authorize an action that deterministic policy has blocked.
 
 The comparison can be expressed by capability category:
 
-| Category | Typical strength | Gap addressed by Odessus |
+| Category | Typical strength | Gap addressed by CMND |
 | --- | --- | --- |
 | Individual coding-agent CLI | Strong interaction loop for one provider/tool | Does not inherently supervise several user-chosen CLIs through one session and evidence model |
 | Cloud agent sandbox | Managed remote execution and operational convenience | May move repository execution and execution secrets to provider infrastructure |
 | Local container or VM sandbox | Stronger execution boundary | Usually does not decide which agent CLI should act, collect unified profile/session evidence, or offer a cross-tool approval model |
 | Workflow orchestrator | Task sequencing across systems | Often lacks repository-specific isolation selection and coding-agent lifecycle supervision |
 
-Odessus’s potential position is therefore a **control and routing plane**, not a better base model. Its differentiation depends on making multi-CLI registration, explainable agent selection, policy enforcement, truthful isolation, and evidence work together locally. Specific pricing, adoption, and market-size claims require a separate, current market-research study; they are not inferred from this repository or the product documentation reviewed here.
+CMND’s potential position is therefore a **control and routing plane**, not a better base model. Its differentiation depends on making multi-CLI registration, explainable agent selection, policy enforcement, truthful isolation, and evidence work together locally. Specific pricing, adoption, and market-size claims require a separate, current market-research study; they are not inferred from this repository or the product documentation reviewed here.
 
 ## 10. Limitations and Risks
 
@@ -176,17 +176,17 @@ Platform readiness is also conditional. Docker allowlisted egress requires the d
 
 ## 12. Conclusion
 
-Odessus is best understood as the missing supervisory layer around a user’s existing coding-agent CLI tools. Its strategic idea is not to compete with those agents at the model layer, but to provide a singular local harness that can register them, select between them transparently, execute them under truthful runtime boundaries, and preserve evidence of every governed session.
+CMND is best understood as the missing supervisory layer around a user’s existing coding-agent CLI tools. Its strategic idea is not to compete with those agents at the model layer, but to provide a singular local harness that can register them, select between them transparently, execute them under truthful runtime boundaries, and preserve evidence of every governed session.
 
-The current codebase already establishes the prerequisite control-plane foundations: profiles, deterministic policy, workspace isolation, local state, evidence, and an operator interface. The router model is the next major research and implementation step. By keeping recommendation separate from enforcement, Odessus can support more intelligent multi-CLI use without allowing a model to silently redefine safety policy.
+The current codebase already establishes the prerequisite control-plane foundations: profiles, deterministic policy, workspace isolation, local state, evidence, and an operator interface. The router model is the next major research and implementation step. By keeping recommendation separate from enforcement, CMND can support more intelligent multi-CLI use without allowing a model to silently redefine safety policy.
 
 ## References
 
-1. [Odessus README](../../README.md).
-2. [Odessus Agent Integration Contract](../guides/agent-contract.md).
+1. [CMND README](../../README.md).
+2. [CMND Agent Integration Contract](../guides/agent-contract.md).
 3. [Trusted-Host TUI Control Plane MVP Specification](../superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md).
-4. [Core Models](../../server/odessus/models.py).
-5. [Deterministic Policy Engine](../../server/odessus/policy.py).
+4. [Core Models](../../server/cmnd/models.py).
+5. [Deterministic Policy Engine](../../server/cmnd/policy.py).
 6. [Research: Local-Only Sandbox Backends](2026-09-02-local-sandbox-backends.md).
 7. OpenAI, [Agent Approvals and Security for Codex](https://developers.openai.com/codex/agent-approvals-security) and [Codex Sandbox](https://developers.openai.com/codex/sandboxing).
 8. Anthropic, [Claude Code Permissions](https://code.claude.com/docs/en/permissions), [CLI Reference](https://code.claude.com/docs/en/cli-usage), and [Self-Hosted Environments](https://code.claude.com/docs/en/self-hosted-environments).

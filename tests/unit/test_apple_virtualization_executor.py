@@ -4,19 +4,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.apple_virtualization import (
+from cmnd.apple_virtualization import (
     AppleVirtualizationConfig,
     AppleVirtualizationReport,
 )
-from odessus.evidence import EvidenceWriter
-from odessus.models import (
+from cmnd.evidence import EvidenceWriter
+from cmnd.models import (
     ExecutionRequest,
     FileSystemAccess,
     NetworkAccess,
     OperationKind,
     TaskRequirements,
 )
-from odessus.apple_virtualization_executor import AppleVirtualizationExecutor
+from cmnd.apple_virtualization_executor import AppleVirtualizationExecutor
 
 
 class FakeStream:
@@ -128,7 +128,7 @@ class AppleVirtualizationExecutorTests(unittest.TestCase):
         root = Path(directory.name)
         workspace = root / "workspace"
         workspace.mkdir()
-        (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+        (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
         helper = root / "helper"
         helper.write_text("helper", encoding="utf-8")
         helper.chmod(0o755)
@@ -277,7 +277,7 @@ class AppleVirtualizationExecutorTests(unittest.TestCase):
 
     def test_inspect_file_cross_checks_guest_checksum_with_host_checksum(self):
         directory, root, executor, process, calls = self.make_fixture()
-        digest = hashlib.sha256(b"odessus").hexdigest()
+        digest = hashlib.sha256(b"cmnd").hexdigest()
         process.responses = [
             self.response("ignored", stdout=f"{digest}  /workspace/data.txt\n")
         ]

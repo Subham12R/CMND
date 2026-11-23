@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 
-from odessus.host_process import HostProcessSupervisor
+from cmnd.host_process import HostProcessSupervisor
 
 
 class HostProcessSupervisorTests(unittest.TestCase):

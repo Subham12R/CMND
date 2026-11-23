@@ -965,7 +965,7 @@ export class AdapterClient {
     }
     try {
       const process = Bun.spawn(
-        [Bun.env.ODESSUS_TUI_ADAPTER ?? "odessus", "tui-adapter"],
+        [Bun.env.CMND_TUI_ADAPTER ?? "cmnd", "tui-adapter"],
         {
           stdin: "pipe",
           stdout: "pipe",

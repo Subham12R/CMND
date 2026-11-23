@@ -6,8 +6,8 @@ from urllib.error import HTTPError
 from urllib.request import Request
 from unittest import mock
 
-from odessus.models import WorkKind
-from odessus.router import (
+from cmnd.models import WorkKind
+from cmnd.router import (
     LocalRouter,
     RouterCandidate,
     RouterUnavailable,
@@ -18,8 +18,8 @@ from odessus.router import (
 
 class RouterTests(unittest.TestCase):
     def setUp(self):
-        # Hermetic: an operator's ODESSUS_ROUTER_* settings must not leak in.
-        environment = {k: v for k, v in os.environ.items() if not k.startswith("ODESSUS_ROUTER_")}
+        # Hermetic: an operator's CMND_ROUTER_* settings must not leak in.
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("CMND_ROUTER_")}
         patcher = mock.patch.dict(os.environ, environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -217,7 +217,7 @@ class RouterTests(unittest.TestCase):
 
         opener = mock.Mock()
         opener.open.return_value = Response()
-        with mock.patch("odessus.router.build_opener", return_value=opener) as build_opener:
+        with mock.patch("cmnd.router.build_opener", return_value=opener) as build_opener:
             LocalRouter._request_json_http(
                 "GET",
                 "http://127.0.0.1:1234/v1/models",

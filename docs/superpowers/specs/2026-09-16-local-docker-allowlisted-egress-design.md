@@ -6,7 +6,7 @@
 
 ## Goal
 
-Allow an Odessus Docker session running through the local OrbStack context to
+Allow an CMND Docker session running through the local OrbStack context to
 reach only explicitly named `host:port` destinations, without treating
 OrbStack's normal bridge networking or proxy environment variables as a
 security boundary.
@@ -17,7 +17,7 @@ security boundary.
    provide at least one exact destination; no provider or package endpoint is
    guessed.
 2. Images, proxy binaries, and allowlist entries are operator-owned inputs.
-   Odessus never pulls an image, changes the global Docker context, changes
+   CMND never pulls an image, changes the global Docker context, changes
    OrbStack settings, or downloads a proxy.
 3. The task container attaches only to a Docker user-defined `--internal`
    network. It has no direct external network route.
@@ -38,7 +38,7 @@ security boundary.
 
 ## CLI and configuration contract
 
-`odessus run` accepts:
+`cmnd run` accepts:
 
 ```text
 --image <repository@sha256:digest>
@@ -49,14 +49,14 @@ security boundary.
 The corresponding environment defaults are:
 
 ```text
-ODESSUS_DOCKER_IMAGE
-ODESSUS_DOCKER_ALLOW_HOSTS      # comma-separated host:port values
-ODESSUS_DOCKER_EGRESS_PROXY_BINARY
-ODESSUS_DOCKER_EGRESS_EXTERNAL_NETWORK  # default: bridge
+CMND_DOCKER_IMAGE
+CMND_DOCKER_ALLOW_HOSTS      # comma-separated host:port values
+CMND_DOCKER_EGRESS_PROXY_BINARY
+CMND_DOCKER_EGRESS_EXTERNAL_NETWORK  # default: bridge
 ```
 
 CLI values override their environment counterparts. A tag-only application
-image remains rejected. `odessus docker pin --image <local-tag-or-digest>`
+image remains rejected. `cmnd docker pin --image <local-tag-or-digest>`
 resolves a locally materialized image to its immutable repository digest and
 never pulls it.
 
@@ -74,9 +74,9 @@ For `network: allowlisted`, the Docker executor creates names derived from the
 session:
 
 ```text
-odessus-<id>-egress       internal network
-odessus-<id>-egress-proxy gateway container
-odessus-<id>              task container
+cmnd-<id>-egress       internal network
+cmnd-<id>-egress-proxy gateway container
+cmnd-<id>              task container
 ```
 
 The gateway is created from the same already-verified digest-pinned image as
@@ -121,7 +121,7 @@ cleanup failure, digest pinning, and fail-closed missing configuration.
 
 The opt-in Docker integration test runs only when the operator supplies a
 local digest-pinned image, the static proxy binary, and
-`ODESSUS_DOCKER_INTEGRATION=1`. It proves an allowed HTTPS request, rejects an
+`CMND_DOCKER_INTEGRATION=1`. It proves an allowed HTTPS request, rejects an
 unlisted destination, records OrbStack/internal-proxy evidence, and verifies
 workspace/hash/container/network cleanup. It never pulls an image.
 

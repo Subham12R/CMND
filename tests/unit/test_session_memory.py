@@ -5,9 +5,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from odessus.cli import EXIT_FAILED, EXIT_OK, main
-from odessus.merkle import ErrorRecord, MerkleTree, TreeDiff
-from odessus.session_memory import (
+from cmnd.cli import EXIT_FAILED, EXIT_OK, main
+from cmnd.merkle import ErrorRecord, MerkleTree, TreeDiff
+from cmnd.session_memory import (
     ErrorProvenance,
     SessionMemory,
     StageRecord,
@@ -56,7 +56,7 @@ class SessionMemoryTests(unittest.TestCase):
             )
             saved_path = mem.save(ws)
             self.assertTrue(saved_path.exists())
-            self.assertEqual(saved_path, ws / ".odessus" / "session_memory.json")
+            self.assertEqual(saved_path, ws / ".cmnd" / "session_memory.json")
             loaded = SessionMemory.load(ws)
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded.session_id, "test-session-123")
@@ -126,18 +126,18 @@ class SessionMemoryTests(unittest.TestCase):
         mem.clear_error()
         self.assertFalse(mem.error_provenance.has_error)
 
-    def test_odessus_directory_excluded_from_merkle_trees(self):
+    def test_cmnd_directory_excluded_from_merkle_trees(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / "app.py").write_text("print('hello')\n")
             tree1 = MerkleTree.build(ws)
 
-            # Create session memory inside .odessus/
+            # Create session memory inside .cmnd/
             mem = SessionMemory(session_id="sess-789", merkle_root=tree1.root_hash)
             mem.save(ws)
 
-            # Verify .odessus exists on disk
-            self.assertTrue((ws / ".odessus" / "session_memory.json").exists())
+            # Verify .cmnd exists on disk
+            self.assertTrue((ws / ".cmnd" / "session_memory.json").exists())
 
             # Re-index workspace and verify tree root is unchanged
             tree2 = MerkleTree.build(ws)

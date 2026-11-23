@@ -10,7 +10,7 @@
 ## 1. Goal
 
 1. **Connect Harnesses via Merkle Session Evidence**: Make the SHA-256 Merkle tree the live state spine connecting all agent harnesses. Any model running in the session can trace back errors directly to exact modified subtrees, files, and line-chunks before investigating.
-2. **Unified Memory Across Harnesses**: Maintain a live, structured `.odessus/session_memory.json` in the workspace root. Any CLI model picks up context, goals, previous stage outputs, and error provenance directly from disk without manual prompt dumping or token-heavy handoffs.
+2. **Unified Memory Across Harnesses**: Maintain a live, structured `.cmnd/session_memory.json` in the workspace root. Any CLI model picks up context, goals, previous stage outputs, and error provenance directly from disk without manual prompt dumping or token-heavy handoffs.
 3. **Consecutive Execution in Singular Sessions**: Execute multi-harness pipelines (e.g., Plan [Claude] → Code [Codex] → Verify [OpenCode]) consecutively within a singular session ID, protected by single-writer workspace fencing to eliminate work overlapping and file race conditions.
 4. **Continuously Improving & Memory-Optimal Merkle Tree**: Implement incremental subtree hashing (descending only into changed paths), line-bounded content chunk deduplication, and sparse diff DAG retention to bound memory usage while preserving full cryptographic verification.
 5. **Dynamic Prompt-Based Policy Engine & Custom Needs**:
@@ -18,7 +18,7 @@
    - Intelligently select and configure the required harness and isolation level (`docker_sandbox`, `docker`, or `trusted_host`).
    - Fix policy engine friction: eliminate unnecessary blockages, allow custom operator overrides, support custom mode presets, and synthesize fine-grained egress rules.
 6. **Docker Sandboxes (`sbx`) Execution Selection**:
-   - Provide explicit runner configuration for Docker Sandboxes (`sbx` microVM): direct-mount vs clone, session labelling (`odessus.session=<id>`), truthful diagnostics when unauthenticated, and clean fallback to container isolation.
+   - Provide explicit runner configuration for Docker Sandboxes (`sbx` microVM): direct-mount vs clone, session labelling (`cmnd.session=<id>`), truthful diagnostics when unauthenticated, and clean fallback to container isolation.
 7. **Apple-Aesthetic UI Overhaul (Antigravity-Style)**:
    - Sidebar hierarchy: Collapsible Projects tree with multi-session conversations, search, pinned conversations, relative timestamps, and active status indicators.
    - Embedded Herdr-style terminal grid: Dynamic auto-layout (1, 2, 2×2, 3×2) with per-pane live status indicators, harness headers, and in-pane close (`xmark`) buttons with smooth auto-reflow animation.
@@ -31,7 +31,7 @@
 
 ```text
                                   +---------------------------------------+
-                                  |     Odessus macOS App (SwiftUI)       |
+                                  |     CMND macOS App (SwiftUI)       |
                                   |  - Antigravity Sidebar & Projects     |
                                   |  - Herdr Dynamic Terminal Grid        |
                                   |  - Stage History Replay Tabs          |
@@ -42,7 +42,7 @@
                                                       |
                                                       v
                                   +---------------------------------------+
-                                  |        Odessus Control Plane          |
+                                  |        CMND Control Plane          |
                                   |  - Prompt-Aware Policy Engine         |
                                   |  - Single-Writer Workspace Fencer     |
                                   |  - Consecutive Stage Orchestrator     |
@@ -57,7 +57,7 @@
                            v                                                     v
               +--------------------------+                         +--------------------------+
               |    Workspace Sandbox     |                         |  Incremental Merkle DAG  |
-              |  - .odessus/             |                         |  - Delta Subtree Hashing |
+              |  - .cmnd/             |                         |  - Delta Subtree Hashing |
               |      session_memory.json | <---------------------> |  - Chunk Deduplication   |
               |  - Shared working copy   |     Syncs Root & Diff   |  - Error Provenance      |
               |  - Isolated single-writer|                         |  - Rollback Engine       |
@@ -86,16 +86,16 @@
     $$\text{Checkpoint}_k = (\text{Root}_k, \Delta_{k-1 \to k}, \text{ErrorAnnotation}_k)$$
   * Full tree directory structures are pruned from memory after diff computation, retaining only root hashes and sparse path changes. Memory scales with active file changes ($O(\Delta)$), not total repository size ($O(N)$).
 
-### 3.2. Unified Session Memory (`.odessus/session_memory.json`)
+### 3.2. Unified Session Memory (`.cmnd/session_memory.json`)
 
-* The control plane writes and refreshes `.odessus/session_memory.json` at every stage boundary.
-* **Exclusion Guarantee**: `.odessus/` is permanently excluded from change evidence, git status, and PR diffs, preventing self-referential dirty states.
+* The control plane writes and refreshes `.cmnd/session_memory.json` at every stage boundary.
+* **Exclusion Guarantee**: `.cmnd/` is permanently excluded from change evidence, git status, and PR diffs, preventing self-referential dirty states.
 * **Memory Schema**:
   ```json
   {
     "version": 1,
     "session_id": "uuid-string",
-    "project": "Odessus",
+    "project": "CMND",
     "objective": "High-level goal of the session",
     "merkle_root": "64-char-sha256-hash",
     "active_stage": {
@@ -111,25 +111,25 @@
         "exit_code": 0,
         "root_before": "hash0...",
         "root_after": "hash1...",
-        "modified_paths": ["server/odessus/auth.py"]
+        "modified_paths": ["server/cmnd/auth.py"]
       }
     ],
     "cumulative_diff": {
       "added": [],
-      "modified": ["server/odessus/auth.py"],
+      "modified": ["server/cmnd/auth.py"],
       "removed": []
     },
     "error_provenance": {
       "has_error": true,
       "failed_stage": 1,
-      "culprit_paths": ["server/odessus/auth.py"],
+      "culprit_paths": ["server/cmnd/auth.py"],
       "culprit_chunk_hashes": ["8f14b2..."],
       "error_excerpt": "SyntaxError: invalid syntax at line 42",
       "exit_code": 1
     }
   }
   ```
-* **Zero Prompt-Context Overhead**: Models entering subsequent stages read `.odessus/session_memory.json` directly from the filesystem. They immediately know:
+* **Zero Prompt-Context Overhead**: Models entering subsequent stages read `.cmnd/session_memory.json` directly from the filesystem. They immediately know:
   1. What previous stages accomplished.
   2. The exact files that changed.
   3. Any compile/test errors and their exact file/chunk locations.
@@ -140,8 +140,8 @@
   * When a stage exits with non-zero status or fails automated verification (test/compiler/linter), the control plane flags the stage's Merkle delta with an `ErrorRecord`.
   * The error record pins the error text to the specific diff paths and chunk hashes modified in that turn.
 * **CLI & Tool Commands**:
-  * `odessus tree trace-error`: Inspects the active session's Merkle DAG, outputting the exact harness, commit/diff node, file paths, and line chunks where the error was introduced.
-  * `odessus tree rollback <root_hash> [relative_path]`: Reverts either a specific file or an entire subtree to a previous checkpoint's cryptographic state, allowing a subsequent harness to start clean from the last known good state.
+  * `cmnd tree trace-error`: Inspects the active session's Merkle DAG, outputting the exact harness, commit/diff node, file paths, and line chunks where the error was introduced.
+  * `cmnd tree rollback <root_hash> [relative_path]`: Reverts either a specific file or an entire subtree to a previous checkpoint's cryptographic state, allowing a subsequent harness to start clean from the last known good state.
 
 ### 3.4. Consecutive Multi-Harness Execution & Workspace Fencing
 
@@ -156,7 +156,7 @@
   Stage 1: Acquire Lock -> Start PTY -> Stream Output -> Exit / Yield
                 |
                 v
-  Checkpoint: Compute Merkle Delta -> Update .odessus/session_memory.json -> Log events.jsonl
+  Checkpoint: Compute Merkle Delta -> Update .cmnd/session_memory.json -> Log events.jsonl
                 |
                 v
   Stage 2: Acquire Lock -> Start PTY -> Read session_memory.json -> Work directly
@@ -193,7 +193,7 @@
 * **Truthful Status & Diagnostics**:
   * When `sbx` is unauthenticated or Docker daemon is unreachable, the doctor clearly reports the actionable status (`sbx login required` or `Docker desktop/OrbStack offline`) and provides an automatic fallback to proven container isolation (`docker`) with the user's consent.
 * **Session Tracking**:
-  * Every created sandbox container/microVM is labelled `odessus.session=<id>` and `odessus.harness=<name>`, ensuring that session cancellation or termination leaves zero orphaned VMs or network interfaces.
+  * Every created sandbox container/microVM is labelled `cmnd.session=<id>` and `cmnd.harness=<name>`, ensuring that session cancellation or termination leaves zero orphaned VMs or network interfaces.
 
 ### 3.7. Native Apple-Aesthetic UI Overhaul
 
@@ -205,7 +205,7 @@
   * Top bar: Traffic lights inset, Back/Forward navigation, Search bar, and `+ New Conversation` pill button.
   * Secondary items: Automations, Customizations, Pinned Conversations.
   * **Projects & Multi-Session Tree**:
-    * Collapsible project disclosure groups (e.g., `Odessus`, `Pocket Tutor Web`).
+    * Collapsible project disclosure groups (e.g., `CMND`, `Pocket Tutor Web`).
     * Under each project: active and past conversation sessions showing title, relative time (`now`, `10m ago`), activity indicator dot, and hover context menu (Pin, Rename, Close).
 * **Embedded Herdr-Style Terminal Grid (`TerminalPane.swift`)**:
   * **Dynamic Responsive Tiling**:
@@ -230,13 +230,13 @@
 
 | Scenario | Handling Strategy |
 | --- | --- |
-| Harness crashes abruptly (SIGKILL/OOM) | Control plane detects non-zero exit; computes Merkle diff of whatever was written; logs crash event in `events.jsonl`; populates `error_provenance` in `.odessus/session_memory.json` so the next harness can recover or roll back. |
+| Harness crashes abruptly (SIGKILL/OOM) | Control plane detects non-zero exit; computes Merkle diff of whatever was written; logs crash event in `events.jsonl`; populates `error_provenance` in `.cmnd/session_memory.json` so the next harness can recover or roll back. |
 | Model attempts concurrent file writes | Prevented by single-writer lock; consecutive stages wait until the active harness yields or exits. |
 | `sbx` unauthenticated or fails | Doctor detects auth state; policy engine explains reason with fix command (`sbx login`) and offers proven container fallback. |
 | Prompt requests unallowlisted network | Policy engine analyzes prompt domains, generates targeted allowlist proposal, or routes to interactive approval rather than silent failure. |
 | Large repository indexing overhead | Subtree hashing descends only into modified folders; chunk cache memoizes unchanged line blocks; directory hashes avoid full scans. |
 | Dirty workspace on session start | Baseline Merkle tree captures dirty state at launch; `session_memory.json` tracks cumulative deltas relative to baseline. |
-| Secret file exposure | Secret-named files (`.env`, `*.pem`, `id_rsa`) are never copied into the workspace, never tracked in `.odessus/session_memory.json`, and filtered from change evidence. |
+| Secret file exposure | Secret-named files (`.env`, `*.pem`, `id_rsa`) are never copied into the workspace, never tracked in `.cmnd/session_memory.json`, and filtered from change evidence. |
 
 ---
 
@@ -250,12 +250,12 @@
 2. **Consecutive Pipeline & Fencing Tests (`test_control_plane.py`)**:
    - Launch multi-stage session; verify single-writer lock blocks simultaneous writes.
    - Verify Stage 1 completion triggers Stage 2 start in the same workspace.
-   - Verify `.odessus/session_memory.json` contains valid JSON and updates at each transition.
-   - Verify evidence verification (`odessus evidence verify`) passes on chained multi-stage events.
+   - Verify `.cmnd/session_memory.json` contains valid JSON and updates at each transition.
+   - Verify evidence verification (`cmnd evidence verify`) passes on chained multi-stage events.
 3. **Policy Engine & Docker Sandboxes Tests (`test_policy.py`, `test_docker_sandbox.py`)**:
    - Test prompt-derived task requirements generation and mode mapping.
    - Test `sbx` execution selection, label propagation, and error fallback.
-4. **Swift App UI Tests (`OdessusKitTests`)**:
+4. **Swift App UI Tests (`CMNDKitTests`)**:
    - Test terminal grid auto-layout calculation (1, 2, 3, 4, 5 panes).
    - Test terminal close action triggers smooth reflow.
    - Test Light / Dark mode toggle updates theme tokens.

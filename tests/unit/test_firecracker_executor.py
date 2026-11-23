@@ -2,10 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.evidence import EvidenceWriter
-from odessus.firecracker_api import FirecrackerResponse
-from odessus.firecracker_executor import FirecrackerExecutor
-from odessus.microvm import FirecrackerConfig, MicrovmDoctorReport
+from cmnd.evidence import EvidenceWriter
+from cmnd.firecracker_api import FirecrackerResponse
+from cmnd.firecracker_executor import FirecrackerExecutor
+from cmnd.microvm import FirecrackerConfig, MicrovmDoctorReport
 
 
 class FakeProcess:

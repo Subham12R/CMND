@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import json
-from odessus.profile import profile_repository
+from cmnd.profile import profile_repository
 
 
 class RepositoryProfileTests(unittest.TestCase):

@@ -104,7 +104,7 @@ describe("App", () => {
 
     const frameText = await frame()
 
-    expect(frameText).toContain("Odessus")
+    expect(frameText).toContain("CMND")
     expect(frameText).toContain("LOCAL / READY")
     expect(frameText).toContain("Ask what to build, fix, or check.")
     expect(frameText).toContain("Each message becomes a supervised local turn.")
@@ -184,7 +184,7 @@ describe("App", () => {
 
     const frameText = await frame()
 
-    expect(frameText).toContain("Odessus")
+    expect(frameText).toContain("CMND")
     expect(frameText).toContain("Session controls unavailable")
     expect(frameText).toContain("stdio handshake")
     expect(frameText).toContain("failed")
@@ -1027,7 +1027,7 @@ describe("App", () => {
     press(KeyCodes.RETURN)
     const frameText = await frame()
 
-    expect(frameText).toContain("Odessus")
+    expect(frameText).toContain("CMND")
     expect(frameText).toContain("2 / 4")
     expect(frameText).toContain("1 pending")
     expect(frameText).toContain("apple_virtualization")

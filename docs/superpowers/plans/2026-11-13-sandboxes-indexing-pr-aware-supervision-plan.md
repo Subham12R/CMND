@@ -22,14 +22,14 @@ so.
 
 Verification at close of this slice: `uv run --with pytest python -m pytest
 tests -q` → **353 passed, 5 skipped** (was 277 passed). On this host
-`odessus docker doctor` reports ready (OrbStack); `odessus sandbox doctor`
+`cmnd docker doctor` reports ready (OrbStack); `cmnd sandbox doctor`
 reports `not signed in to Docker`.
 
 ## Phase 0 — `sbx` contract spike (human action required)
 
 Partly done 2026-11-13: `sbx` v0.53.0 is installed; help-derived answers are in
 the spec's "Phase 0 findings" and already applied to the executor. **Blocked on
-the operator running `sbx login`** (Odessus never signs in on your behalf).
+the operator running `sbx login`** (CMND never signs in on your behalf).
 Then record
 the real answer to each unknown in the design spec, using a throwaway
 directory. Acceptance: every unknown has a recorded command and output; the
@@ -40,12 +40,12 @@ leftover afterwards.
 ```bash
 sbx policy init balanced      # only if no policy exists; this is operator-owned
 sbx policy ls                 # capture the exact format
-mkdir /tmp/odessus-spike && echo ok > /tmp/odessus-spike/f.txt
-sbx create --name odessus-spike shell /tmp/odessus-spike
-sbx exec --workdir /tmp/odessus-spike odessus-spike -- cat f.txt
+mkdir /tmp/cmnd-spike && echo ok > /tmp/cmnd-spike/f.txt
+sbx create --name cmnd-spike shell /tmp/cmnd-spike
+sbx exec --workdir /tmp/cmnd-spike cmnd-spike -- cat f.txt
 echo "exit=$?"   # expect 0; 125/127 are sbx-specific
 sbx policy --help; sbx policy ls; sbx policy check --help   # first sign-in-gated reads
-sbx rm --force odessus-spike
+sbx rm --force cmnd-spike
 ```
 
 ## Phase 1 — Container hardening (done in code)
@@ -54,13 +54,13 @@ Done: task container now drops all capabilities, sets `no-new-privileges`,
 limits CPU (`--cpus`, default 1), uses a read-only root filesystem with a
 64 MB `/tmp` tmpfs unless the task declares `compiler` or `package_install`,
 and supports an opt-in numeric `--user`.
-**Proven 2026-11-13** (OrbStack, digest-pinned `ubuntu:24.04`, `odessus run
+**Proven 2026-11-13** (OrbStack, digest-pinned `ubuntu:24.04`, `cmnd run
 --exec`, network `none`, `scoped_write`): the guest ran as uid 0 with
 `CapEff: 0000000000000000`, `touch /x` failed with `Read-only file system`,
 DNS resolution failed (no network), a write to the read-write `/workspace`
 mount **succeeded** under `--cap-drop ALL` (so no default `user` is needed on
 OrbStack), `changes.json` recorded exactly `proof.txt` as added, cleanup was
-`clean`, and no `odessus-*` container remained. Not covered: the allowlisted
+`clean`, and no `cmnd-*` container remained. Not covered: the allowlisted
 path (needs an image with `curl` and the proxy binary) and Docker Desktop /
 Linux hosts, where bind-mount ownership differs. Secrets still travel as
 `--env`; the real fix is the `sbx` credential proxy in Phases 4/5.
@@ -71,11 +71,11 @@ Done: `git_context.py` (`inspect_git`, `parse_pull_request`, `resolve_stack`,
 `fetch_pull_request`), recorded per session as `git_context.json`.
 Remaining:
 
-1. `--base <ref>` flag on `odessus run` / `agent run` and TUI display of base,
+1. `--base <ref>` flag on `cmnd run` / `agent run` and TUI display of base,
    merge-base and stack.
 2. Patch export: `changes.patch` (bounded) from the Merkle diff plus
    `git diff <merge_base>` when the source is a repository; never auto-applied.
-3. Hidden-ref checkpoints under `refs/odessus/checkpoints/<session>` in a
+3. Hidden-ref checkpoints under `refs/cmnd/checkpoints/<session>` in a
    scratch clone, never on the user's branch.
 4. Brokered capability "open/update PR" executed on the host with explicit
    approval; post-run PR sync re-reading the linked PRs.
@@ -103,11 +103,11 @@ appear in the index.
 ## Phase 4 — `docker_sandbox` executor (done in code, unproven)
 
 Done: `docker_sandbox_executor.py`, `BackendKind`/`IsolationMode`
-`docker_sandbox`, routing, `odessus sandbox doctor`, opt-in registration.
+`docker_sandbox`, routing, `cmnd sandbox doctor`, opt-in registration.
 Remaining: Phase 0 corrections; migration 12 adding `docker_sandbox` to the
 `isolation_mode` CHECK constraint before sandbox sessions are persisted;
 TUI `HostBackendMode` support.
-Acceptance: opt-in `ODESSUS_DOCKER_SANDBOX_INTEGRATION=1` test runs a harmless
+Acceptance: opt-in `CMND_DOCKER_SANDBOX_INTEGRATION=1` test runs a harmless
 command, shows `isolation_mode: docker_sandbox` in evidence, and leaves no
 sandbox behind; a wildcard global policy blocks the run.
 
@@ -115,7 +115,7 @@ sandbox behind; a wildcard global policy blocks the run.
 
 `sbx` supports agents natively (`sbx run claude`, `sbx run codex`). Wrap that
 as an isolated alternative to `trusted_host`: provider credentials via
-`sbx secret set` (never Odessus), network via the verified allowlist, workspace
+`sbx secret set` (never CMND), network via the verified allowlist, workspace
 via the disposable copy or `--clone`, result returned as a patch against the
 recorded base. Acceptance: one real agent turn, run with explicit operator
 approval, edits only the copy and exports a patch; no host credential file is
@@ -139,11 +139,11 @@ Acceptance: suite green without them; roadmap rows removed.
 
 ## Phase 8 — Native macOS app (SwiftUI)
 
-Done (`odessus-app/`, Swift 6, macOS 14+): `OdessusKit` (bounded JSON-lines
+Done (`cmnd-app/`, Swift 6, macOS 14+): `CMNDKit` (bounded JSON-lines
 client for protocol v1, typed models, honest isolation labels, launcher that
-trusts only absolute paths), the SwiftUI `Odessus.app` (Overview, Sessions,
-Approvals with live polling and explicit Retry), a headless `odessus-probe`,
-and `scripts/build-odessus-app.sh` (ad-hoc signed bundle in `dist/`).
+trusts only absolute paths), the SwiftUI `CMND.app` (Overview, Sessions,
+Approvals with live polling and explicit Retry), a headless `cmnd-probe`,
+and `scripts/build-cmnd-app.sh` (ad-hoc signed bundle in `dist/`).
 It is a second client over the same stdio boundary as the TUI; it holds no
 policy. Verified: 25 Swift tests; the probe spoke protocol v1 to the real
 Python adapter; the bundle launches, starts the adapter, and leaves no orphan

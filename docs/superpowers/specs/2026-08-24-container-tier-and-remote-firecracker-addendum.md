@@ -1,8 +1,8 @@
-# Odessus Container Tier & Remote Firecracker Design Addendum
+# CMND Container Tier & Remote Firecracker Design Addendum
 
 **Date:** 2026-08-24
 **Status:** Approved direction (user decisions recorded)
-**Parent:** `2026-08-14-odessus-runtime-routing-design.md`
+**Parent:** `2026-08-14-cmnd-runtime-routing-design.md`
 
 ## MVP status update (2026-08-27)
 
@@ -57,7 +57,7 @@ won — reasons stay explainable and replayable.
 - Isolation modes include `"docker"`, `"apple_virtualization"`, retained
   `"firecracker"`, `"wasmtime"`, and `"unavailable"`.
 - A container is never labeled a microVM; absence of Docker/Firecracker is
-  reported truthfully (`odessus docker doctor`).
+  reported truthfully (`cmnd docker doctor`).
 
 ## Docker contract
 
@@ -71,7 +71,7 @@ won — reasons stay explainable and replayable.
   `2026-09-16-local-docker-allowlisted-egress-design.md`; incomplete
   enforcement stays blocked. Docker bridge alone is never called an
   allowlist. Unrestricted stays policy-blocked.
-- Session: container name `odessus-<session_id>`; removed on cleanup;
+- Session: container name `cmnd-<session_id>`; removed on cleanup;
   failed removal ⇒ `cleanup_status: "incomplete"` and result marked blocked
   (existing session semantics).
 - Guest command transport (parent milestone five): `docker exec` replaces the
@@ -86,9 +86,9 @@ won — reasons stay explainable and replayable.
 
 ## Remote Firecracker (future Linux/KVM host; code retained)
 
-- Control-plane authentication is SSH keys only; Odessus adds no account
+- Control-plane authentication is SSH keys only; CMND adds no account
   system.
-- Config via environment: `ODESSUS_REMOTE_HOST` (SSH alias/host), assets
+- Config via environment: `CMND_REMOTE_HOST` (SSH alias/host), assets
   (binary/kernel/rootfs) live server-side.
 - Lifecycle commands stream over SSH; evidence records host identity and
   timing.
@@ -99,7 +99,7 @@ won — reasons stay explainable and replayable.
 - [ ] Network is unreachable inside the container by default.
 - [ ] High-sensitivity task with only Docker available ⇒ blocked with reason.
 - [ ] Original checkout hash unchanged after every Docker session.
-- [ ] `odessus docker doctor` truthful when daemon missing/stopped.
+- [ ] `cmnd docker doctor` truthful when daemon missing/stopped.
 - [ ] Apple Virtualization host/executor readiness is reported separately.
 - [ ] A real ARM64 Linux VM fixture runs through Virtualization.framework.
 - [ ] Remote boot+shutdown proof is recorded against a genuine Linux/KVM host.

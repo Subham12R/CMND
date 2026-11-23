@@ -4,18 +4,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.evidence import EvidenceWriter
-from odessus.models import (
+from cmnd.evidence import EvidenceWriter
+from cmnd.models import (
     ExecutionRequest,
     OperationKind,
 )
-from odessus.wasmtime_executor import WasmtimeExecutor
+from cmnd.wasmtime_executor import WasmtimeExecutor
 
 
 def make_executor(directory, **kwargs):
     workspace = Path(directory) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+    (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
     return WasmtimeExecutor(workspace, **kwargs)
 
 
@@ -74,7 +74,7 @@ class ExecuteTests(unittest.TestCase):
                 ExecutionRequest(OperationKind.INSPECT_FILE, "data.txt")
             )
 
-            digest = hashlib.sha256(b"odessus").hexdigest()
+            digest = hashlib.sha256(b"cmnd").hexdigest()
             self.assertEqual(result.status, "succeeded")
             self.assertEqual(result.value, f"sha256:{digest}")
             self.assertIsNone(result.error)

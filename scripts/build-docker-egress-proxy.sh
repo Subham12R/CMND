@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-output="${ODESSUS_DOCKER_EGRESS_PROXY_OUTPUT:-${repo_root}/dist/odessus-egress-proxy}"
+output="${CMND_DOCKER_EGRESS_PROXY_OUTPUT:-${repo_root}/dist/cmnd-egress-proxy}"
 
 if [[ "$output" != /* ]]; then
   output="${repo_root}/${output}"

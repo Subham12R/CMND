@@ -184,7 +184,7 @@ function OverviewPanel({
       <box flexDirection="column" gap={1}>
         <text fg={COLORS.danger}>Control plane unavailable</text>
         <text fg={COLORS.secondary} wrapMode="word">{state.reason}</text>
-        <text fg={COLORS.muted} wrapMode="word">Odessus is fail-closed until the local control plane is ready.</text>
+        <text fg={COLORS.muted} wrapMode="word">CMND is fail-closed until the local control plane is ready.</text>
       </box>
     )
   }
@@ -392,7 +392,7 @@ function SessionTranscript({
       <box flexGrow={1} flexDirection="column" justifyContent="center" gap={1}>
         <text fg={COLORS.danger}>Session controls unavailable</text>
         <text fg={COLORS.secondary} wrapMode="word">{state.reason}</text>
-        <text fg={COLORS.muted} wrapMode="word">Odessus is fail-closed until the local control plane is ready.</text>
+        <text fg={COLORS.muted} wrapMode="word">CMND is fail-closed until the local control plane is ready.</text>
       </box>
     )
   }
@@ -409,7 +409,7 @@ function SessionTranscript({
   if (!hasTranscript) {
     return (
       <box flexGrow={1} flexDirection="column" justifyContent="center" gap={1}>
-        <text fg={COLORS.active}>Odessus</text>
+        <text fg={COLORS.active}>CMND</text>
         <text fg={COLORS.primary}>Ask what to build, fix, or check.</text>
         <text fg={COLORS.muted}>Each message becomes a supervised local turn.</text>
       </box>
@@ -739,7 +739,7 @@ function ApprovalsPanel({
       <box flexDirection="column" gap={1}>
         <text fg={COLORS.danger}>Approval queue unavailable</text>
         <text fg={COLORS.secondary} wrapMode="word">{state.reason}</text>
-        <text fg={COLORS.muted}>Odessus will not guess at capability scope or approval state.</text>
+        <text fg={COLORS.muted}>CMND will not guess at capability scope or approval state.</text>
       </box>
     )
   }
@@ -1425,7 +1425,7 @@ export function App({
       reason: "Session stats are not available in this shell.",
     },
   )
-  const sessionRepository = repository ?? Bun.env.ODESSUS_REPOSITORY ?? process.cwd()
+  const sessionRepository = repository ?? Bun.env.CMND_REPOSITORY ?? process.cwd()
   const selectedSession =
     sessionState.status === "ready"
       ? sessionState.sessions[selectedSessionIndex] ?? sessionState.sessions[0]
@@ -2113,7 +2113,7 @@ export function App({
         available: routerModelsState.status === "ready" && routerModelsState.models.length > 1,
         reason: routerModelsState.status === "ready" ? "only one local model" : routerModelsState.reason,
       },
-      { action: "quit", label: "quit", subtitle: "exit Odessus", available: true },
+      { action: "quit", label: "quit", subtitle: "exit CMND", available: true },
     ]
   })()
 
@@ -2374,7 +2374,7 @@ export function App({
         flexDirection="column"
         border
         borderColor={view === "Session" ? COLORS.faint : COLORS.border}
-        title={view === "Session" ? "Odessus" : view}
+        title={view === "Session" ? "CMND" : view}
         titleAlignment="center"
         titleColor={COLORS.secondary}
         paddingX={2}
@@ -2387,7 +2387,7 @@ export function App({
           </box>
         ) : (
           <box height={1} flexDirection="row" gap={1}>
-            <text fg={COLORS.muted}>Odessus · /{view.toLowerCase()} · / for commands</text>
+            <text fg={COLORS.muted}>CMND · /{view.toLowerCase()} · / for commands</text>
             <text fg={COLORS.muted}>
               Extensions {extensionState.status === "ready" ? extensionState.extensions.length : "—"} · Approvals {approvalState.status === "ready" ? approvalState.approvals.length : controlPlane.status === "ready" ? controlPlane.pendingApprovals : "—"}
             </text>
@@ -2461,7 +2461,7 @@ export function App({
                 ? "Type /trust to continue…"
                 : sessionAction !== null
                   ? "Working…"
-                  : "Ask Odessus what to build, fix, or check…"}
+                  : "Ask CMND what to build, fix, or check…"}
               value={prompt}
               onInput={(value) => {
                 if (!paletteOpenRef.current) {

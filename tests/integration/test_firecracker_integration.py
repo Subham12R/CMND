@@ -6,13 +6,13 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from odessus.cli import main
+from cmnd.cli import main
 
 
 REQUIRED_ENV = (
-    "ODESSUS_FIRECRACKER_BIN",
-    "ODESSUS_FIRECRACKER_KERNEL",
-    "ODESSUS_FIRECRACKER_ROOTFS",
+    "CMND_FIRECRACKER_BIN",
+    "CMND_FIRECRACKER_KERNEL",
+    "CMND_FIRECRACKER_ROOTFS",
 )
 
 
@@ -31,7 +31,7 @@ class MicrovmBootCliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         doc = json.loads(out)
         self.assertEqual(doc["isolation_mode"], "unavailable")
-        self.assertTrue(any("ODESSUS_FIRECRACKER" in issue for issue in doc["issues"]))
+        self.assertTrue(any("CMND_FIRECRACKER" in issue for issue in doc["issues"]))
 
     def test_boot_blocked_when_doctor_reports_issues(self):
         env = {name: "/nonexistent/" + name for name in REQUIRED_ENV}
@@ -53,7 +53,7 @@ class MicrovmBootCliTests(unittest.TestCase):
 
 @unittest.skipUnless(
     all(os.environ.get(name) for name in REQUIRED_ENV),
-    "opt-in: point ODESSUS_FIRECRACKER_BIN/_KERNEL/_ROOTFS at valid assets "
+    "opt-in: point CMND_FIRECRACKER_BIN/_KERNEL/_ROOTFS at valid assets "
     "(requires Linux with /dev/kvm for an actual boot)",
 )
 class FirecrackerIntegrationTests(unittest.TestCase):
@@ -65,16 +65,16 @@ class FirecrackerIntegrationTests(unittest.TestCase):
     """
 
     def _config(self):
-        from odessus.microvm import FirecrackerConfig
+        from cmnd.microvm import FirecrackerConfig
 
         return FirecrackerConfig(
-            binary=Path(os.environ["ODESSUS_FIRECRACKER_BIN"]),
-            kernel=Path(os.environ["ODESSUS_FIRECRACKER_KERNEL"]),
-            rootfs=Path(os.environ["ODESSUS_FIRECRACKER_ROOTFS"]),
+            binary=Path(os.environ["CMND_FIRECRACKER_BIN"]),
+            kernel=Path(os.environ["CMND_FIRECRACKER_KERNEL"]),
+            rootfs=Path(os.environ["CMND_FIRECRACKER_ROOTFS"]),
         )
 
     def test_doctor_reports_host_truthfully(self):
-        from odessus.microvm import doctor
+        from cmnd.microvm import doctor
 
         report = doctor(self._config())
         if report.available:
@@ -87,9 +87,9 @@ class FirecrackerIntegrationTests(unittest.TestCase):
         import tempfile
         import time
 
-        from odessus.evidence import EvidenceWriter
-        from odessus.firecracker_executor import FirecrackerExecutor
-        from odessus.microvm import doctor
+        from cmnd.evidence import EvidenceWriter
+        from cmnd.firecracker_executor import FirecrackerExecutor
+        from cmnd.microvm import doctor
 
         config = self._config()
         report = doctor(config)

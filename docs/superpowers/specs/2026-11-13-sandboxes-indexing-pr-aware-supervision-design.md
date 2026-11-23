@@ -37,7 +37,7 @@ implemented from its published description only; REA is not used on Cursor.
    "can apply globally across all sandboxes or be scoped to one sandbox", and
    there is a `policy check` subcommand. Per-sandbox scoping and `policy check`
    could replace the verify-global approach, but their help is gated behind
-   sign-in and is unread. Until then Odessus:
+   sign-in and is unread. Until then CMND:
    - never edits the operator's global policy;
    - runs a sandbox only when every host in `sbx policy ls` is inside the
      operator's explicit allowlist (wildcards and unparseable output fail);
@@ -45,8 +45,8 @@ implemented from its published description only; REA is not used on Cursor.
      work stays on `docker` or `apple_virtualization`.
 3. **Routing.** Allowlisted-network Tier-2 tasks prefer `docker_sandbox` over
    `docker`. High-sensitivity tasks never route to it until Phase 0/5 prove it
-   (they keep the Apple VM). Registration in `odessus run` is opt-in via
-   `ODESSUS_DOCKER_SANDBOX=1`, because installing a CLI must not silently change
+   (they keep the Apple VM). Registration in `cmnd run` is opt-in via
+   `CMND_DOCKER_SANDBOX=1`, because installing a CLI must not silently change
    routing.
 4. **Secrets never enter the sandbox environment.** `sbx` injects credentials
    at its host proxy (`sbx secret set`); the executor blocks any `env`.
@@ -111,21 +111,21 @@ API. Relevant, verified from the installed binary:
 * `workspace.report_metadata` accepts up to 16 string tokens with a TTL;
   `pane.report_agent` lets an external process report an agent's state.
 
-Planned mapping from Odessus session states: `queued`/`running` → `working`,
+Planned mapping from CMND session states: `queued`/`running` → `working`,
 `approval_pending` → `blocked`, `completed` → `done`, `failed`/`cancelled`/
 `expired` → `done` with a failure token, otherwise `unknown`. A herdr pane runs
 in the user's own terminal, so anything started there is `trusted_host`, never
 isolated. Licensing is unresolved (the site says Apache 2.0; a package listing
-shows AGPL-3.0 for an early crate), so Odessus talks to the CLI/socket only and
+shows AGPL-3.0 for an early crate), so CMND talks to the CLI/socket only and
 copies no herdr code.
 
 ## T3 Code interop
 
 T3 Code owns provider processes, git, and terminals behind a versioned RPC.
-Odessus keeps its own control plane and does not embed T3. Ideas adopted into
-the plan: hidden-ref checkpoints (`refs/odessus/checkpoints/<session>`) so
+CMND keeps its own control plane and does not embed T3. Ideas adopted into
+the plan: hidden-ref checkpoints (`refs/cmnd/checkpoints/<session>`) so
 captures never add commits to the user's branch, a post-run PR sync step, and
-multi-PR links per session. A later MCP/ACP surface can let T3 drive Odessus.
+multi-PR links per session. A later MCP/ACP surface can let T3 drive CMND.
 
 ## Phase 0 findings (sbx v0.53.0, read from `--help` on 2026-11-13)
 
@@ -146,7 +146,7 @@ Answered without signing in:
   mountless sandbox. Cloud sandboxes (`--cloud`) use separate policies and are
   out of scope.
 * **A Docker sign-in is required**: `sbx ls` fails with `not signed in to
-  Docker` until `sbx login`. This is an operator action Odessus must not take.
+  Docker` until `sbx login`. This is an operator action CMND must not take.
 
 Still unknown (need sign-in):
 
