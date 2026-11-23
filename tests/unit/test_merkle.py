@@ -255,6 +255,36 @@ class MerkleTreeTests(unittest.TestCase):
         self.assertTrue((self.root / "sub" / "leaf.txt").is_file())
         self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
 
+    def test_rollback_dotfiles_and_safe_untracked_dir_removal(self):
+        write(self.root, ".gitignore", "*.pyc\n__pycache__/\n")
+        write(self.root, "sub/.config", "theme=dark\n")
+        before = MerkleTree.build(self.root)
+        self.assertIn(".gitignore", before.file_paths)
+        self.assertIn("sub/.config", before.file_paths)
+
+        # Modify dotfile and rollback specific dotfile
+        (self.root / ".gitignore").write_text("corrupted\n", encoding="utf-8")
+        before.rollback(self.root, ".gitignore")
+        self.assertEqual((self.root / ".gitignore").read_text(encoding="utf-8"), "*.pyc\n__pycache__/\n")
+
+        # Rollback nested dotfile
+        (self.root / "sub/.config").write_text("corrupted\n", encoding="utf-8")
+        before.rollback(self.root, "sub/.config")
+        self.assertEqual((self.root / "sub/.config").read_text(encoding="utf-8"), "theme=dark\n")
+
+        # Add an untracked directory containing an excluded dir and a secret file
+        write(self.root, "untracked_dir/temp.txt", "temp\n")
+        write(self.root, "untracked_dir/.env", "SECRET=xyz\n")
+        write(self.root, "untracked_dir/.git/config", "repo\n")
+
+        # Rollback untracked directory
+        before.rollback(self.root, "untracked_dir")
+        # Regular untracked file deleted
+        self.assertFalse((self.root / "untracked_dir/temp.txt").exists())
+        # Secret and excluded dir preserved
+        self.assertTrue((self.root / "untracked_dir/.env").exists())
+        self.assertTrue((self.root / "untracked_dir/.git/config").exists())
+
 
 class SimhashTests(unittest.TestCase):
     def test_similar_trees_are_closer_than_unrelated_trees(self):

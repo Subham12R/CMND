@@ -466,15 +466,39 @@ class MerkleTree:
         if not workspace_root.is_dir():
             raise NotADirectoryError(workspace_root)
 
-        # Normalize relative path: if "." or "" or None, treat as full workspace rollback
+        # Normalize relative path preserving leading dots in filenames
         rel_normalized: str | None = None
         if rel_path is not None:
-            stripped = rel_path.strip("/. ")
-            if stripped and stripped != ".":
-                rel_normalized = stripped
+            cleaned = rel_path.strip()
+            if cleaned and cleaned not in (".", "/"):
+                norm = os.path.normpath(cleaned).lstrip("/")
+                if norm and norm != ".":
+                    rel_normalized = norm
 
         def is_excluded_dir_path(p: Path) -> bool:
             return any(part in DEFAULT_EXCLUDED_DIRECTORIES for part in p.parts)
+
+        def safe_remove_directory(dir_path: Path) -> None:
+            if is_excluded_dir_path(dir_path) or _is_secret_name(dir_path.name):
+                return
+            for root_dir, dirs, files in os.walk(dir_path, topdown=True):
+                dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRECTORIES]
+                cur_dir = Path(root_dir)
+                for f in files:
+                    if _is_secret_name(f):
+                        continue
+                    file_path = cur_dir / f
+                    if file_path.is_symlink() or file_path.is_file():
+                        file_path.unlink()
+            for root_dir, dirs, files in os.walk(dir_path, topdown=False):
+                cur_dir = Path(root_dir)
+                if cur_dir == workspace_root or is_excluded_dir_path(cur_dir):
+                    continue
+                try:
+                    if not any(cur_dir.iterdir()):
+                        cur_dir.rmdir()
+                except OSError:
+                    pass
 
         def restore_file(rel: str) -> None:
             dest = workspace_root / rel
@@ -490,10 +514,9 @@ class MerkleTree:
                     d.unlink()
             dest.parent.mkdir(parents=True, exist_ok=True)
 
-            # If dest is currently a directory, remove it since we are restoring a file/symlink
+            # If dest is currently a directory, remove non-excluded files since we are restoring a file/symlink
             if dest.is_dir() and not dest.is_symlink():
-                import shutil
-                shutil.rmtree(dest)
+                safe_remove_directory(dest)
             elif dest.is_file() or dest.is_symlink():
                 dest.unlink()
 
@@ -559,8 +582,7 @@ class MerkleTree:
                         dest.unlink()
                         clean_empty_parents(dest)
                     elif dest.is_dir():
-                        import shutil
-                        shutil.rmtree(dest)
+                        safe_remove_directory(dest)
                         clean_empty_parents(dest)
         else:
             # Full workspace rollback: remove untracked files, skipping excluded dirs & secrets
