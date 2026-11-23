@@ -14,6 +14,7 @@ import errno
 import fcntl
 import os
 import pty
+import re
 import signal
 import struct
 import termios
@@ -27,6 +28,22 @@ from odessus.host_process import HostProcessOutput, HostProcessResult, _BoundedO
 
 MAX_TERMINAL_BUFFER_BYTES = 4 * 1024 * 1024
 MAX_TERMINAL_WRITE_BYTES = 8 * 1024
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])")
+_PERMISSION_PROMPT_RE = re.compile(
+    r"(?:"
+    r"\[y/n\]|\[Y/n\]|\[y/N\]|\(y/n\)|\(Y/n\)|\(y/N\)"
+    r"|allow\s+(?:once|always|this|tool|command|execution|edit|bash|write)"
+    r"|do\s+you\s+want\s+to\s+(?:proceed|allow|run|execute|continue|apply)"
+    r"|permission\s+(?:required|requested|needed)"
+    r"|approve\s+(?:this|command|tool|action|execution)"
+    r"|requires?\s+(?:your\s+)?(?:approval|confirmation|permission)"
+    r"|waiting\s+for\s+(?:your\s+)?(?:approval|permission|confirmation)"
+    r"|press\s+enter\s+to\s+(?:confirm|approve|allow)"
+    r"|yes,\s+allow"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _set_size(fd: int, cols: int, rows: int) -> None:
@@ -71,6 +88,9 @@ class PtyHostProcess:
         self._output = _BoundedOutput(MAX_TERMINAL_BUFFER_BYTES)
         self._input_bytes = 0
         self._last_output_at = 0.0
+        self._last_input_at = 0.0
+        self._recent_tail = ""
+        self._tail_lock = threading.Lock()
         self._exit_code: int | None = None
         self._exited = threading.Event()
         self._cancel_requested = threading.Event()
@@ -101,12 +121,28 @@ class PtyHostProcess:
         return self._exit_code
 
     def activity(self, *, quiet_seconds: float = 1.5) -> str:
-        """herdr-style status from what the screen is doing: working/idle/done."""
+        """herdr-style status from what the screen is doing: working/needs_permission/idle/done."""
         if self._exited.is_set():
             return "done"
         if self._last_output_at and time.monotonic() - self._last_output_at < quiet_seconds:
             return "working"
+        if self.needs_permission():
+            return "needs_permission"
         return "idle"
+
+    def needs_permission(self) -> bool:
+        """True when the terminal is waiting on an interactive permission/approval prompt."""
+        if self._exited.is_set():
+            return False
+        if self._last_input_at >= self._last_output_at and self._last_input_at > 0:
+            return False
+        with self._tail_lock:
+            tail = self._recent_tail
+        if not tail:
+            return False
+        cleaned = _ANSI_ESCAPE_RE.sub("", tail)
+        last_lines = "\n".join(cleaned.splitlines()[-10:])
+        return bool(_PERMISSION_PROMPT_RE.search(last_lines))
 
     def read_output(self, *, stdout_offset: int, stderr_offset: int, max_bytes: int) -> HostProcessOutput:
         if stdout_offset < 0 or stderr_offset < 0 or max_bytes <= 0:
@@ -160,6 +196,9 @@ class PtyHostProcess:
                 written = os.write(self._fd, view)
                 view = view[written:]
             self._input_bytes += len(data)
+            self._last_input_at = time.monotonic()
+        with self._tail_lock:
+            self._recent_tail = ""
         return len(data)
 
     def resize(self, cols: int, rows: int) -> None:
@@ -187,6 +226,10 @@ class PtyHostProcess:
                 break
             self._output.append("stdout", chunk)
             self._last_output_at = time.monotonic()
+            decoded = chunk.decode("utf-8", errors="ignore")
+            if decoded:
+                with self._tail_lock:
+                    self._recent_tail = (self._recent_tail + decoded)[-2048:]
 
     def _wait_loop(self) -> None:
         try:

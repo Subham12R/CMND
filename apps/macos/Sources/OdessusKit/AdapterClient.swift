@@ -12,7 +12,7 @@ public actor AdapterClient {
     private var reader: Task<Void, Never>?
     private var started = false
 
-    public init(transport: any LineTransport, timeout: Duration = .seconds(10)) {
+    public init(transport: any LineTransport, timeout: Duration = .seconds(30)) {
         self.transport = transport
         self.timeout = timeout
     }

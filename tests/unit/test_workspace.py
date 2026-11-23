@@ -101,6 +101,27 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 snapshot.cleanup()
 
+    def test_vendor_and_build_directories_are_not_copied_or_hashed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            source.mkdir()
+            (source / "index.ts").write_text("export const ok = true;\n")
+            node_modules = source / "node_modules" / "pkg"
+            node_modules.mkdir(parents=True)
+            (node_modules / "bundle.js").write_text("x" * 1024)
+            next_build = source / ".next" / "cache"
+            next_build.mkdir(parents=True)
+            (next_build / "chunk.bin").write_text("y" * 1024)
+
+            snapshot = create_workspace(source)
+
+            try:
+                self.assertFalse((snapshot.workspace_root / "node_modules").exists())
+                self.assertFalse((snapshot.workspace_root / ".next").exists())
+                self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
+            finally:
+                snapshot.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

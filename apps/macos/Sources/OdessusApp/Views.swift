@@ -265,7 +265,8 @@ struct TabStrip: View {
                     },
                     set: { mode in
                         withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = mode }
-                        if mode == .chat { model.followSelectedOutput() }
+                        model.followSelectedOutput()
+                        Task { await model.refresh() }
                     }
                 )) {
                     ForEach(modes) { mode in

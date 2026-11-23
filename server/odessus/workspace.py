@@ -24,6 +24,30 @@ class WorkspaceSnapshot:
         shutil.rmtree(self.workspace_root.parent)
 
 
+# Build artifact and dependency directories excluded from workspace copies
+# and source hashes so launching a session on a Node/Python/Next/Rust/Swift
+# repository completes in milliseconds instead of copying gigabytes of vendor
+# trees that would block the stdio adapter beyond its RPC timeout.
+EXCLUDED_DIRECTORY_NAMES = frozenset(
+    {
+        "node_modules",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".build",
+        "DerivedData",
+    }
+)
+
+
 def _excluded_relative_paths(
     root: Path,
     sessions_root: Path | None = None,
@@ -78,7 +102,9 @@ def _copy_ignore(root: Path, exclusions: frozenset[Path]):
         current_relative = current_path.relative_to(root)
         ignored = []
         for name in names:
-            if current_relative / name in exclusions:
+            if name in EXCLUDED_DIRECTORY_NAMES:
+                ignored.append(name)
+            elif current_relative / name in exclusions:
                 ignored.append(name)
             elif is_secret_file_name(name) and not (current_path / name).is_dir():
                 ignored.append(name)
@@ -105,7 +131,8 @@ def hash_tree(
         directories[:] = [
             name
             for name in directories
-            if current_relative / name not in exclusions
+            if name not in EXCLUDED_DIRECTORY_NAMES
+            and current_relative / name not in exclusions
         ]
         paths.extend(current_path / name for name in directories)
         paths.extend(current_path / name for name in files)

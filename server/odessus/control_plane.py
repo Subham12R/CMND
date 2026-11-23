@@ -7,6 +7,7 @@ import subprocess
 import sys
 import shutil
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,7 +59,12 @@ from odessus.policy import decide_trusted_host, decide_with_preset
 from odessus.profiles import DiscoveredExecutable, ProfileService
 from odessus.git_context import inspect_git
 from odessus.merkle import DEFAULT_EXCLUDED_DIRECTORIES, ErrorRecord, MerkleTree
-from odessus.session_memory import SessionMemory, StageRecord, save_tree_snapshot
+from odessus.session_memory import (
+    SessionMemory,
+    StageRecord,
+    install_workspace_harness_skill,
+    save_tree_snapshot,
+)
 from odessus.workspace import (
     _excluded_relative_paths,
     create_workspace,
@@ -238,6 +244,7 @@ class _RuntimeSession:
     pipeline_cols: int = 120
     pipeline_rows: int = 32
     pipeline_objective: str = ""
+    last_merkle_sync_at: float = 0.0
 
 
 @dataclass(slots=True)
@@ -248,7 +255,7 @@ class _Pane:
     process: PtyHostProcess
 
 
-MAX_PANES = 6
+MAX_PANES = 12
 MAIN_PANE = "0"
 
 
@@ -691,6 +698,7 @@ class ControlPlane:
             {"pane": pane_id, "profile_id": str(profile.id), "name": profile.display_name,
              "process_id": process.process_id, "harness_session_id": harness_sid},
         )
+        self._sync_live_merkle_memory(runtime, force=True)
         return LaunchSessionResult(status="running", session=runtime.session, decision=decision, pane=pane_id)
 
     def close_agent(self, session_id: UUID, pane: str) -> None:
@@ -719,11 +727,56 @@ class ControlPlane:
             )
         proc.cancel()
 
+    def _sync_live_merkle_memory(
+        self,
+        runtime: "_RuntimeSession",
+        *,
+        force: bool = False,
+        min_interval_seconds: float = 1.5,
+    ) -> str | None:
+        """Keep the shared Merkle tree and .odessus/session_memory.json live across all terminals."""
+        now = time.monotonic()
+        with runtime.stage_lock:
+            if runtime.current_tree is None or runtime.memory is None:
+                return None
+            if not force and (now - runtime.last_merkle_sync_at) < min_interval_seconds:
+                return runtime.current_tree.root_hash
+            runtime.last_merkle_sync_at = now
+            try:
+                if not runtime.session.workspace.is_dir():
+                    return runtime.current_tree.root_hash
+                new_tree, _ = runtime.current_tree.update(
+                    runtime.session.workspace,
+                    exclude_secrets=True,
+                )
+                changed = new_tree.root_hash != runtime.current_tree.root_hash
+                runtime.current_tree = new_tree
+                runtime.memory.merkle_root = new_tree.root_hash
+                if runtime.memory_baseline is not None:
+                    runtime.memory.update_cumulative_diff_from_trees(
+                        runtime.memory_baseline, new_tree
+                    )
+                if changed or force:
+                    save_tree_snapshot(runtime.session.workspace, new_tree)
+                    runtime.memory.save(runtime.session.workspace)
+                    if runtime.evidence is not None:
+                        runtime.evidence.write_json(
+                            "session_memory.json", runtime.memory.to_dict()
+                        )
+                        runtime.evidence.write_json(
+                            "changes.json", runtime.memory.cumulative_diff
+                        )
+                return new_tree.root_hash
+            except Exception:
+                return runtime.current_tree.root_hash
+
     def get_session_memory(self, session_id: UUID) -> dict[str, object] | None:
         """Return live unified session memory or archived evidence/session_memory.json."""
         with self._runtime_lock:
             runtime = self._runtime_sessions.get(session_id)
-            if runtime is not None and runtime.memory is not None:
+        if runtime is not None and runtime.memory is not None:
+            self._sync_live_merkle_memory(runtime)
+            with runtime.stage_lock:
                 return runtime.memory.to_dict()
         session = next((item for item in self.list_sessions() if item.id == session_id), None)
         if session is None:
@@ -743,7 +796,9 @@ class ControlPlane:
             runtime = self._runtime_sessions.get(session_id)
             extras = list(runtime.panes.values()) if runtime is not None else []
         if runtime is not None:
-            merkle_root = runtime.current_tree.root_hash if runtime.current_tree else None
+            merkle_root = self._sync_live_merkle_memory(runtime) or (
+                runtime.current_tree.root_hash if runtime.current_tree else None
+            )
             if runtime.pipeline_stages:
                 recorded_panes = {str(item["pane"]): dict(item) for item in runtime.stage_history_panes}
                 panes: list[dict[str, object]] = []
@@ -1032,8 +1087,10 @@ class ControlPlane:
                 },
             )
             memory.save(session.workspace)
+            install_workspace_harness_skill(session.workspace)
             if evidence is not None:
                 evidence.write_json("session_memory.json", memory.to_dict())
+                evidence.write_json("changes.json", memory.cumulative_diff)
             return baseline, memory
         except Exception as error:
             if evidence is not None:
@@ -1123,6 +1180,9 @@ class ControlPlane:
                 if runtime.evidence is not None:
                     runtime.evidence.write_json(
                         "session_memory.json", runtime.memory.to_dict()
+                    )
+                    runtime.evidence.write_json(
+                        "changes.json", runtime.memory.cumulative_diff
                     )
                     runtime.evidence.record_event(
                         "merkle_checkpoint",

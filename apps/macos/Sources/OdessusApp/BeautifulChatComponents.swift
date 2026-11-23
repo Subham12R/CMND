@@ -333,15 +333,55 @@ struct BeautifulStreamingMarkdown: View {
     }
 
     private func proseView(_ content: String, caret: String) -> some View {
-        let attributed = (try? AttributedString(
-            markdown: content,
+        let blocks = content
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .newlines) }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
+                let suffix = (idx == blocks.count - 1) ? caret : ""
+                formattedBlockView(block, caret: suffix)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func formattedBlockView(_ block: String, caret: String) -> some View {
+        let trimmed = block.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("### ") {
+            let heading = String(trimmed.dropFirst(4))
+            (Text(inlineMarkdown(heading)) + Text(caret).foregroundColor(Theme.accent))
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(Theme.foreground)
+                .padding(.top, 2)
+        } else if trimmed.hasPrefix("## ") {
+            let heading = String(trimmed.dropFirst(3))
+            (Text(inlineMarkdown(heading)) + Text(caret).foregroundColor(Theme.accent))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.foreground)
+                .padding(.top, 4)
+        } else if trimmed.hasPrefix("# ") {
+            let heading = String(trimmed.dropFirst(2))
+            (Text(inlineMarkdown(heading)) + Text(caret).foregroundColor(Theme.accent))
+                .font(.system(size: 17.5, weight: .bold))
+                .foregroundStyle(Theme.foreground)
+                .padding(.top, 4)
+        } else {
+            (Text(inlineMarkdown(block)) + Text(caret).foregroundColor(Theme.accent))
+                .font(.system(size: 13.5))
+                .lineSpacing(4)
+                .foregroundStyle(Theme.foreground)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func inlineMarkdown(_ text: String) -> AttributedString {
+        (try? AttributedString(
+            markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(content)
-        return (Text(attributed) + Text(caret).foregroundColor(Theme.accent))
-            .font(.system(size: 13.5))
-            .lineSpacing(4)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        )) ?? AttributedString(text)
     }
 
     private func parseSegments() -> [Segment] {

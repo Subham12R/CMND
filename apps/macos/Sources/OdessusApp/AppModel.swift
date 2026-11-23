@@ -273,9 +273,6 @@ final class AppModel {
         outputPoller?.cancel()
         outputPoller = nil
         guard case .session(let id) = selection, client != nil else { return }
-        if isTerminal(id) && sessionViewMode[id] != .chat {
-            return
-        }
         outputPoller = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }

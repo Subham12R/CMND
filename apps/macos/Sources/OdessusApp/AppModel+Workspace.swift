@@ -152,6 +152,45 @@ extension AppModel {
         withAnimation(Motion.fade) { focusedPane[id] = list[next].pane }
     }
 
+    /// Writes a message directly to one terminal pane, or broadcasts to all active panes when `pane` is nil.
+    func sendTerminalPrompt(_ text: String, sessionId: String, pane: String? = nil) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let client else { return }
+        let payload = Data((trimmed + "\r").utf8)
+        let targetPanes: [String]
+        if let pane {
+            targetPanes = [pane]
+        } else if let all = panes[sessionId], !all.isEmpty {
+            targetPanes = all.filter { $0.status != "done" && $0.closed != true }.map(\.pane)
+        } else {
+            targetPanes = ["0"]
+        }
+        for target in targetPanes {
+            _ = try? await client.terminalWrite(sessionId: sessionId, data: payload, pane: target)
+        }
+        await refreshPanes()
+        await refreshSessionMemory()
+    }
+
+    /// Broadcasts the shared Merkle tree root, cumulative changed files, and error provenance to one or all terminals.
+    func syncMerkleContextToTerminals(sessionId: String, targetPane: String? = nil) async {
+        await refreshSessionMemory()
+        await refreshPanes()
+        let mem = sessionMemories[sessionId]
+        let list = panes[sessionId] ?? []
+        let root = String((mem?.merkleRoot ?? list.first?.merkleRoot ?? "unknown").prefix(12))
+        let modCount = (mem?.cumulativeDiff?.added.count ?? 0)
+            + (mem?.cumulativeDiff?.modified.count ?? 0)
+            + (mem?.cumulativeDiff?.removed.count ?? 0)
+        let activeNames = list.filter { $0.status != "done" }.map { "\($0.name)#\($0.pane)(\($0.status))" }.joined(separator: ", ")
+        var summary = "[Odessus Shared Merkle Bus] Root=\(root) | ChangedFiles=\(modCount) | ActiveTerminals=[\(activeNames)] | Inspect .odessus/session_memory.json for shared Merkle tree & diffs."
+        if let err = mem?.errorProvenance, err.hasError {
+            let culprits = err.culpritPaths.prefix(4).joined(separator: ", ")
+            summary += " | ErrorProvenance(stage=\(err.failedStage ?? 0), exit=\(err.exitCode), culprits=[\(culprits)])"
+        }
+        await sendTerminalPrompt(summary, sessionId: sessionId, pane: targetPane)
+    }
+
     // MARK: Isolation
 
     func loadIsolationOptions(for profileId: String?) async {

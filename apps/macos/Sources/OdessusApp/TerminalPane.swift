@@ -3,6 +3,13 @@ import OdessusKit
 import SwiftTerm
 import SwiftUI
 
+private enum HerderAurora {
+    static let blush = SwiftUI.Color(red: 1.00, green: 0.624, blue: 0.525) // #FF9F86
+    static let peach = SwiftUI.Color(red: 1.00, green: 0.769, blue: 0.541) // #FFC48A
+    static let lime  = SwiftUI.Color(red: 0.957, green: 0.914, blue: 0.478) // #F4E97A
+    static let mint  = SwiftUI.Color(red: 0.561, green: 0.859, blue: 0.933) // #8FDBEE
+}
+
 /// An agent's own terminal UI, rendered by SwiftTerm. The control plane owns
 /// the PTY: bytes are paged from it and keystrokes/resizes are sent to it, so
 /// policy and evidence still apply. Finished sessions replay their transcript.
@@ -196,6 +203,8 @@ final class TerminalBridge: NSObject, TerminalViewDelegate {
 struct TerminalSessionView: View {
     @Environment(AppModel.self) private var model
     let session: ManagedSession
+    @State private var talkMessage = ""
+    @State private var targetPaneSelection = "focused"
 
     private var allPanes: [AgentPane] {
         if let live = model.panes[session.id], !live.isEmpty {
@@ -276,8 +285,12 @@ struct TerminalSessionView: View {
             let panes = allPanes
             let visible = visiblePanes
             let focused = model.focusedPane[session.id] ?? visible.first?.pane ?? "0"
+            let permissionPanes = visible.filter(\.needsPermission)
             VStack(spacing: 0) {
                 AgentStrip(session: session, panes: panes, visiblePanes: visible, focused: focused)
+                if !permissionPanes.isEmpty {
+                    PermissionHighlightBanner(session: session, permissionPanes: permissionPanes)
+                }
                 if visible.isEmpty {
                     SessionClosedHistoryView(
                         session: session,
@@ -297,6 +310,15 @@ struct TerminalSessionView: View {
                     .padding(visible.count == 1 ? 4 : 8)
                     .background(Theme.sidebar)
                     .animation(Motion.snappy, value: visible.map(\.pane))
+                }
+                if session.isActive && !visible.isEmpty {
+                    HerderTalkBar(
+                        session: session,
+                        visiblePanes: visible,
+                        focusedPane: focused,
+                        message: $talkMessage,
+                        targetSelection: $targetPaneSelection
+                    )
                 }
             }
         }
@@ -346,72 +368,7 @@ struct PaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                PaneStatusDot(status: pane.status)
-                Text(pane.name)
-                    .font(Theme.small.weight(.semibold))
-                if let stageIdx = pane.stageIndex {
-                    Text("Stage \(stageIdx + 1)")
-                        .font(Theme.caption.weight(.medium))
-                        .foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.pill, in: Capsule())
-                }
-                if let fullSid = pane.harnessSessionId, let shortSid = pane.shortHarnessSessionId {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(fullSid, forType: .string)
-                        copiedId = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copiedId = false
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copiedId ? "checkmark" : "number")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            Text(copiedId ? "Copied" : shortSid)
-                                .font(Theme.monoSmall)
-                        }
-                        .foregroundStyle(copiedId ? .green : Theme.subtle)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.pill.opacity(0.7), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy harness session ID: \(fullSid)")
-                }
-                Text(statusTitle)
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.muted)
-                Spacer()
-                if model.replayingPane[session.id] == pane.pane {
-                    Text("Replay")
-                        .font(Theme.caption.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.accent.opacity(0.12), in: Capsule())
-                }
-                Button {
-                    Task { await model.closeTerminalPane(sessionId: session.id, pane: pane.pane) }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(hovering || focused ? Theme.foreground : Theme.subtle)
-                        .frame(width: 20, height: 20)
-                        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 5))
-                }
-                .buttonStyle(.plain)
-                .help("Close terminal (preserves harness session ID & history)")
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(focused ? Theme.selected.opacity(0.85) : Theme.surface.opacity(0.55))
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } }
-
+            paneHeader
             TerminalPane(
                 sessionId: session.id,
                 pane: pane.pane,
@@ -427,15 +384,133 @@ struct PaneView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(focused && !solo ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: focused && !solo ? 1.5 : 0.5)
+                .strokeBorder(
+                    pane.needsPermission
+                        ? HerderAurora.peach
+                        : (focused && !solo ? Theme.accent.opacity(0.55) : Theme.hairline),
+                    lineWidth: pane.needsPermission ? 2.0 : (focused && !solo ? 1.5 : 0.5)
+                )
         }
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .shadow(
+            color: pane.needsPermission ? HerderAurora.peach.opacity(0.28) : .black.opacity(0.06),
+            radius: pane.needsPermission ? 10 : 6,
+            y: 2
+        )
         .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+    }
+
+    private var paneHeader: some View {
+        HStack(spacing: 8) {
+            PaneStatusDot(status: pane.status)
+            Text(pane.name)
+                .font(Theme.small.weight(.semibold))
+            if let stageIdx = pane.stageIndex {
+                Text("Stage \(stageIdx + 1)")
+                    .font(Theme.caption.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.pill, in: Capsule())
+            }
+            if let fullSid = pane.harnessSessionId, let shortSid = pane.shortHarnessSessionId {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(fullSid, forType: .string)
+                    copiedId = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copiedId = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedId ? "checkmark" : "number")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(copiedId ? "Copied" : shortSid)
+                            .font(Theme.monoSmall)
+                    }
+                    .foregroundStyle(copiedId ? .green : Theme.subtle)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.pill.opacity(0.7), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Copy harness session ID: \(fullSid)")
+            }
+            Text(statusTitle)
+                .font(Theme.caption.weight(pane.needsPermission ? .bold : .regular))
+                .foregroundStyle(pane.needsPermission ? HerderAurora.peach : Theme.muted)
+            if pane.needsPermission {
+                HStack(spacing: 4) {
+                    Button("Allow (y)") {
+                        Task { await model.sendTerminalPrompt("y", sessionId: session.id, pane: pane.pane) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(HerderAurora.lime, in: Capsule())
+
+                    Button("Deny (n)") {
+                        Task { await model.sendTerminalPrompt("n", sessionId: session.id, pane: pane.pane) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.foreground)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Theme.pill, in: Capsule())
+                }
+            }
+            if let root = pane.merkleRoot {
+                HStack(spacing: 3) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(String(root.prefix(7)))
+                        .font(Theme.monoSmall)
+                }
+                .foregroundStyle(HerderAurora.mint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(HerderAurora.mint.opacity(0.14), in: Capsule())
+                .help("Connected to shared session Merkle tree \(root)")
+            }
+            Spacer()
+            if model.replayingPane[session.id] == pane.pane {
+                Text("Replay")
+                    .font(Theme.caption.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.accent.opacity(0.12), in: Capsule())
+            }
+            Button {
+                Task { await model.closeTerminalPane(sessionId: session.id, pane: pane.pane) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(hovering || focused ? Theme.foreground : Theme.subtle)
+                    .frame(width: 20, height: 20)
+                    .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("Close terminal (preserves harness session ID & history)")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(
+            pane.needsPermission
+                ? HerderAurora.peach.opacity(0.22)
+                : (focused ? Theme.selected.opacity(0.85) : Theme.surface.opacity(0.55))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } }
     }
 
     private var statusTitle: String {
         switch pane.status {
         case "working": "working"
+        case "needs_permission": "NEEDS PERMISSION"
         case "idle": "waiting for you"
         case "done": pane.exitCode.map { $0 == 0 ? "done" : "exited \($0)" } ?? "done"
         default: pane.status
@@ -443,12 +518,13 @@ struct PaneView: View {
     }
 }
 
-/// herdr vocabulary: working pulses, idle waits for you, done is quiet.
+/// herdr vocabulary: working pulses, needs_permission pulses amber/peach, idle waits for you, done is quiet.
 struct PaneStatusDot: View {
     let status: String
     var body: some View {
         switch status {
-        case "working": StatusDot(color: .blue, pulsing: true)
+        case "working": StatusDot(color: HerderAurora.mint, pulsing: true)
+        case "needs_permission": StatusDot(color: HerderAurora.peach, pulsing: true)
         case "idle": StatusDot(color: .orange)
         case "queued": StatusDot(color: .gray.opacity(0.6))
         default: StatusDot(color: Theme.subtle)
@@ -474,70 +550,64 @@ struct AgentStrip: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(panes) { pane in
-                        let isVisible = visibleIds.contains(pane.pane)
-                        let isSelected = pane.pane == focused && isVisible
-                        let isReplaying = model.replayingPane[session.id] == pane.pane
-                        Button {
-                            if isVisible && !isReplaying {
-                                withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane }
-                            } else {
-                                model.openReplayPane(sessionId: session.id, pane: pane.pane)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                PaneStatusDot(status: pane.status)
-                                Text(pane.name)
-                                    .font(Theme.small.weight(isSelected || isReplaying ? .semibold : .regular))
-                                if let shortSid = pane.shortHarnessSessionId {
-                                    Text("#\(shortSid)")
-                                        .font(Theme.monoSmall)
-                                        .foregroundStyle(Theme.subtle)
-                                }
-                                if !isVisible && pane.status != "queued" {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(Theme.muted)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 26)
-                            .background(
-                                Capsule().fill(
-                                    isSelected || isReplaying
-                                        ? Theme.selected
-                                        : isVisible ? Theme.surface.opacity(0.85) : .clear
-                                )
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(isReplaying ? Theme.accent.opacity(0.5) : .clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(chipHelp(pane: pane, isVisible: isVisible))
+                        stripChip(for: pane, visibleIds: visibleIds)
                     }
                 }
             }
             .scrollIndicators(.never)
 
             if session.isActive {
-                Menu {
-                    Section("Add an agent to this session") {
-                        ForEach(model.connectedProfiles) { profile in
-                            Button(model.label(for: profile)) {
-                                Task { await model.addAgent(sessionId: session.id, profileId: profile.id) }
+                HStack(spacing: 4) {
+                    ForEach(model.connectedProfiles.prefix(4)) { profile in
+                        Button {
+                            Task { await model.addAgent(sessionId: session.id, profileId: profile.id) }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text(model.label(for: profile))
+                                    .font(Theme.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(Capsule().fill(Theme.pill))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(panes.count >= 12 || model.inFlight.contains("add-agent"))
+                        .help("Spawn another \(model.label(for: profile)) terminal connected to this Merkle tree")
+                    }
+                    Menu {
+                        Section("Spawn terminal in shared Merkle workspace (up to 12)") {
+                            ForEach(model.connectedProfiles) { profile in
+                                Button("Add \(model.label(for: profile)) terminal") {
+                                    Task { await model.addAgent(sessionId: session.id, profileId: profile.id) }
+                                }
+                                Button("Add 2× \(model.label(for: profile)) terminals") {
+                                    Task {
+                                        await model.addAgent(sessionId: session.id, profileId: profile.id)
+                                        await model.addAgent(sessionId: session.id, profileId: profile.id)
+                                    }
+                                }
+                                Button("Add 3× \(model.label(for: profile)) terminals") {
+                                    Task {
+                                        for _ in 0..<3 {
+                                            await model.addAgent(sessionId: session.id, profileId: profile.id)
+                                        }
+                                    }
+                                }
                             }
                         }
+                    } label: {
+                        Label("Batch / More", systemImage: "plus.rectangle.on.rectangle")
+                            .font(Theme.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .frame(height: 24)
+                            .background(Capsule().fill(Theme.pill))
                     }
-                } label: {
-                    Label("Agent", systemImage: "plus")
-                        .font(Theme.small.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(Capsule().fill(Theme.pill))
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("Spawn 1, 2, or 3 terminals of Claude, Gemini, AGY, or any connected harness (⌘T)")
+                    .disabled(panes.count >= 12 || model.inFlight.contains("add-agent"))
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Add another agent working in the same copy (⌘T)")
-                .disabled(panes.count >= 6 || model.inFlight.contains("add-agent"))
             }
 
             Spacer(minLength: 6)
@@ -567,6 +637,58 @@ struct AgentStrip: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 42)
+    }
+
+    @ViewBuilder
+    private func stripChip(for pane: AgentPane, visibleIds: Set<String>) -> some View {
+        let isVisible = visibleIds.contains(pane.pane)
+        let isSelected = pane.pane == focused && isVisible
+        let isReplaying = model.replayingPane[session.id] == pane.pane
+        let fill: SwiftUI.Color = pane.needsPermission
+            ? HerderAurora.peach.opacity(0.20)
+            : (isSelected || isReplaying ? Theme.selected : (isVisible ? Theme.surface.opacity(0.85) : .clear))
+        let stroke: SwiftUI.Color = pane.needsPermission
+            ? HerderAurora.peach
+            : (isReplaying ? Theme.accent.opacity(0.5) : .clear)
+
+        Button {
+            if isVisible && !isReplaying {
+                withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane }
+            } else {
+                model.openReplayPane(sessionId: session.id, pane: pane.pane)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                PaneStatusDot(status: pane.status)
+                Text("\(pane.name) #\(pane.pane)")
+                    .font(Theme.small.weight(isSelected || isReplaying || pane.needsPermission ? .semibold : .regular))
+                    .foregroundStyle(pane.needsPermission ? HerderAurora.peach : Theme.foreground)
+                if pane.needsPermission {
+                    Text("ALLOW?")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(HerderAurora.peach, in: Capsule())
+                }
+                if let shortSid = pane.shortHarnessSessionId {
+                    Text("#\(shortSid)")
+                        .font(Theme.monoSmall)
+                        .foregroundStyle(Theme.subtle)
+                }
+                if !isVisible && pane.status != "queued" {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().strokeBorder(stroke, lineWidth: pane.needsPermission ? 1.5 : 1.0))
+        }
+        .buttonStyle(.plain)
+        .help(chipHelp(pane: pane, isVisible: isVisible))
     }
 
     private func chipHelp(pane: AgentPane, isVisible: Bool) -> String {
@@ -742,5 +864,189 @@ struct SessionClosedHistoryView: View {
         }
         .padding(12)
         .card(radius: 10)
+    }
+}
+
+/// Highlight banner when one or more terminals in the Herder grid are waiting for permission.
+struct PermissionHighlightBanner: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    let permissionPanes: [AgentPane]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(HerderAurora.peach)
+            Text("Terminal needs permission:")
+                .font(Theme.small.weight(.semibold))
+                .foregroundStyle(Theme.foreground)
+            ForEach(permissionPanes) { pane in
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(Motion.snappy) { model.focusedPane[session.id] = pane.pane }
+                    } label: {
+                        Text("\(pane.name) #\(pane.pane)")
+                            .font(Theme.small.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(HerderAurora.peach, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button("Approve") {
+                        Task { await model.sendTerminalPrompt("y", sessionId: session.id, pane: pane.pane) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(HerderAurora.mint)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(HerderAurora.peach.opacity(0.14))
+    }
+}
+
+/// Bottom Herder Talk & Shared Merkle Memory bar so the operator can talk to any terminal,
+/// broadcast to all terminals, or sync the live Merkle tree + error diagnostics across agents.
+struct HerderTalkBar: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    let visiblePanes: [AgentPane]
+    let focusedPane: String
+    @Binding var message: String
+    @Binding var targetSelection: String
+
+    private var memory: SessionMemoryDocument? {
+        model.sessionMemories[session.id]
+    }
+
+    private var changedFileCount: Int {
+        guard let diff = memory?.cumulativeDiff else { return 0 }
+        return diff.added.count + diff.modified.count + diff.removed.count
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let err = memory?.errorProvenance, err.hasError {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(HerderAurora.blush)
+                    Text("Shared Merkle Diagnosis: Stage \( (err.failedStage ?? 0) + 1 ) exited \(err.exitCode)")
+                        .font(Theme.caption.weight(.semibold))
+                        .foregroundStyle(HerderAurora.blush)
+                    if !err.culpritPaths.isEmpty {
+                        Text("Culprits: \(err.culpritPaths.prefix(3).joined(separator: ", "))")
+                            .font(Theme.monoSmall)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Broadcast Diagnosis to All Terminals") {
+                        Task { await model.syncMerkleContextToTerminals(sessionId: session.id, targetPane: nil) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(Theme.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(HerderAurora.blush, in: Capsule())
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(HerderAurora.blush.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            HStack(spacing: 8) {
+                Menu {
+                    Button("Focused Terminal (#\(focusedPane))") { targetSelection = "focused" }
+                    Button("All Active Terminals (\(visiblePanes.count))") { targetSelection = "all" }
+                    Divider()
+                    ForEach(visiblePanes) { pane in
+                        Button("\(pane.name) #\(pane.pane) (\(pane.status))") {
+                            targetSelection = pane.pane
+                            model.focusedPane[session.id] = pane.pane
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: targetSelection == "all" ? "dot.radiowaves.left.and.right" : "terminal")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(targetLabel)
+                            .font(Theme.caption.weight(.semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Theme.pill, in: Capsule())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+
+                TextField("Talk to \(targetLabel) or broadcast instructions across terminals…", text: $message)
+                    .textFieldStyle(.plain)
+                    .font(Theme.small)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .onSubmit { send() }
+
+                Button {
+                    send()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Theme.subtle : Theme.foreground)
+                }
+                .buttonStyle(.plain)
+                .disabled(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    let target: String? = targetSelection == "all" ? nil : (targetSelection == "focused" ? focusedPane : targetSelection)
+                    Task { await model.syncMerkleContextToTerminals(sessionId: session.id, targetPane: target) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Sync Merkle (\(changedFileCount) Δ)")
+                            .font(Theme.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(HerderAurora.mint)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(HerderAurora.mint.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Broadcast live Merkle root, changed files, and error provenance to the selected or all terminals")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.sidebar)
+    }
+
+    private var targetLabel: String {
+        if targetSelection == "all" {
+            return "All (\(visiblePanes.count))"
+        }
+        let id = targetSelection == "focused" ? focusedPane : targetSelection
+        if let pane = visiblePanes.first(where: { $0.pane == id }) {
+            return "\(pane.name) #\(pane.pane)"
+        }
+        return "Pane #\(id)"
+    }
+
+    private func send() {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let target: String? = targetSelection == "all" ? nil : (targetSelection == "focused" ? focusedPane : targetSelection)
+        message = ""
+        Task { await model.sendTerminalPrompt(text, sessionId: session.id, pane: target) }
     }
 }

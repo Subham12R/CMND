@@ -33,11 +33,19 @@ DEFAULT_EXCLUDED_DIRECTORIES = frozenset(
         ".svn",
         ".odessus",
         "node_modules",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
         ".venv",
         "venv",
         "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
+        ".ruff_cache",
+        ".build",
+        "DerivedData",
     }
 )
 SECRET_FILE_PATTERNS = (

@@ -26,14 +26,31 @@ struct IridescentAuroraWave: View {
                 }
             }
         }
-        .overlay(alignment: .top) {
+        .mask(
             LinearGradient(
-                colors: [Theme.background, Theme.background.opacity(0.65), .clear],
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .white.opacity(0.25), location: 0.18),
+                    .init(color: .white.opacity(0.75), location: 0.42),
+                    .init(color: .white, location: 0.68),
+                    .init(color: .white.opacity(0.88), location: 1.0),
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 110)
-        }
+        )
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .white, location: 0.08),
+                    .init(color: .white, location: 0.92),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
         .allowsHitTesting(false)
     }
 
@@ -43,53 +60,60 @@ struct IridescentAuroraWave: View {
             // Soft ambient horizon glow behind the micro-grid
             LinearGradient(
                 colors: [
-                    Theme.dusk.opacity(0.28),
-                    Theme.blush.opacity(0.32),
-                    Theme.peach.opacity(0.32),
-                    Theme.mint.opacity(0.32),
-                    Theme.sky.opacity(0.30),
+                    Theme.dusk.opacity(0.32),
+                    Theme.blush.opacity(0.38),
+                    Theme.peach.opacity(0.38),
+                    Theme.lime.opacity(0.32),
+                    Theme.mint.opacity(0.38),
+                    Theme.sky.opacity(0.34),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
             )
             .mask(
                 LinearGradient(
-                    colors: [.clear, .white.opacity(0.6), .white],
+                    colors: [.clear, .white.opacity(0.55), .white],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
-            .blur(radius: 36)
-            .opacity(baseOpacity * 0.75)
+            .blur(radius: 44)
+            .opacity(baseOpacity * 0.85)
 
             Canvas { ctx, size in
-                let pitch: CGFloat = 5.0
-                let dotW: CGFloat = 3.2
-                let dotH: CGFloat = 3.6
+                let pitch: CGFloat = 4.6
+                let dotW: CGFloat = 2.9
+                let dotH: CGFloat = 3.3
                 let cols = Int(size.width / pitch) + 1
                 let rows = Int(size.height / pitch) + 1
 
                 for col in 0..<cols {
                     let x = CGFloat(col) * pitch
                     let u = Double(x) / max(Double(size.width), 1.0)
-                    let wave = 0.42
-                        + 0.14 * sin(u * .pi * 2.2 + phase)
-                        + 0.08 * cos(u * .pi * 4.5 - phase * 0.7)
+                    let wave = 0.44
+                        + 0.13 * sin(u * .pi * 2.1 + phase)
+                        + 0.07 * cos(u * .pi * 4.3 - phase * 0.65)
                     let crestY = size.height * (1.0 - CGFloat(wave))
-                    let hueColor = Self.interpolatedColor(at: (u + sin(phase * 0.2) * 0.08).truncatingRemainder(dividingBy: 1.0))
+                    let hueColor = Self.interpolatedColor(at: (u + sin(phase * 0.18) * 0.06).truncatingRemainder(dividingBy: 1.0))
 
                     for row in 0..<rows {
                         let y = CGFloat(row) * pitch
-                        guard y >= crestY - 12 else { continue }
-                        let depth = Double((y - (crestY - 12)) / max(size.height - (crestY - 12), 1))
-                        // Brightest along the undulating crest, softening smoothly at the bottom edge
-                        let crestGlow = exp(-pow((depth - 0.16) * 3.8, 2))
-                        let bodyAlpha = (0.18 + crestGlow * 0.72) * (1.0 - depth * 0.45) * baseOpacity
-                        guard bodyAlpha > 0.02 else { continue }
+                        // Feather 28pt above the crest so the top edge dissolves seamlessly into Night/Ghost
+                        let distance = Double(y - (crestY - 28))
+                        guard distance >= 0 else { continue }
+                        let span = max(Double(size.height - (crestY - 28)), 1.0)
+                        let depth = min(max(distance / span, 0.0), 1.0)
+                        // Smooth cubic fade-in across the top 24% of the wave crest
+                        let topFeather = min(max(depth / 0.24, 0.0), 1.0)
+                        let smoothTop = topFeather * topFeather * (3.0 - 2.0 * topFeather)
+                        let crestGlow = exp(-pow((depth - 0.24) * 3.2, 2))
+                        let bottomFade = 1.0 - pow(depth, 1.6) * 0.42
+                        let bodyAlpha = smoothTop * (0.14 + crestGlow * 0.74) * bottomFade * baseOpacity
+                        guard bodyAlpha > 0.015 else { continue }
                         let rect = CGRect(x: x, y: y, width: dotW, height: dotH)
                         ctx.fill(
-                            Path(roundedRect: rect, cornerRadius: 0.8),
-                            with: .color(hueColor.opacity(min(bodyAlpha, 0.92)))
+                            Path(roundedRect: rect, cornerRadius: 0.9),
+                            with: .color(hueColor.opacity(min(bodyAlpha, 0.90)))
                         )
                     }
                 }

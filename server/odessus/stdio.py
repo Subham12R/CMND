@@ -1468,6 +1468,11 @@ class StdioAdapter:
         if session is None:
             return {"status": "blocked", "reason": "managed session not found"}
 
+        try:
+            self._control_plane.get_session_memory(session_id)
+        except Exception:
+            pass
+
         directory = Path(session.evidence_directory)
         git_context = _read_bounded_json(directory / "git_context.json")
         if isinstance(git_context, dict):
@@ -1479,7 +1484,12 @@ class StdioAdapter:
         else:
             git_context = None
 
+        memory_doc = _read_bounded_json(directory / "session_memory.json")
         changes_document = _read_bounded_json(directory / "changes.json")
+        if not isinstance(changes_document, dict) and isinstance(memory_doc, dict):
+            cum_diff = memory_doc.get("cumulative_diff")
+            if isinstance(cum_diff, dict):
+                changes_document = cum_diff
         changes: dict[str, object] | None = None
         if isinstance(changes_document, dict):
             changes = {"truncated": False}
@@ -1503,7 +1513,6 @@ class StdioAdapter:
                 if isinstance(item, str)
             ][:_MAX_EVIDENCE_PATHS]
         integrity = verify_evidence(directory) if (directory / "events.jsonl").exists() else None
-        memory_doc = _read_bounded_json(directory / "session_memory.json")
         merkle_root = (
             memory_doc.get("merkle_root")
             if isinstance(memory_doc, dict) and isinstance(memory_doc.get("merkle_root"), str)

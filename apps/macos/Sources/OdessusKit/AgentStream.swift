@@ -314,6 +314,7 @@ public enum ANSIScrubber {
         "\u{1b}\\][^\u{07}\u{1b}]*(?:\u{07}|\u{1b}\\\\)", // OSC sequences (incl. OSC 8 hyperlinks)
         "\u{1b}\\[[0-9;?]*[ -/]*[@-~]",                  // CSI color/cursor/private mode sequences
         "\u{1b}[@-Z\\\\-_]",                             // 2-byte ESC sequences
+        "\\[[0-9;?]{1,32}[A-Za-z]",                      // Unprefixed CSI codes (e.g. [38;2;245;159;90m, [0m, [?25h)
         "\\]8;;[^\n]*",                                  // Leftover OSC 8 markers if ESC was stripped
     ]
 
@@ -322,9 +323,12 @@ public enum ANSIScrubber {
         for pattern in patterns {
             result = result.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        return result
+        result = result
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\u{1b}", with: "")
             .replacingOccurrences(of: "\u{07}", with: "")
+        // Collapse excessive blank lines from TUI screen clears into clean paragraphs
+        result = result.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return result.trimmingCharacters(in: .newlines)
     }
 }

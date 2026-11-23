@@ -28,6 +28,38 @@ SESSION_MEMORY_FILE = "session_memory.json"
 ODESSUS_DIR_NAME = ".odessus"
 _SAFE_ID_RE = re.compile(r"[0-9a-fA-F_-]{1,128}")
 
+ODESSUS_HARNESS_SKILL_MD = """---
+name: odessus-merkle-harness
+description: Mandatory Odessus multi-terminal Merkle Memory & change completion protocol for AGY, Claude, Gemini, Codex, OpenCode, and Pi agents.
+---
+
+# Odessus Shared Merkle Memory & Multi-Terminal Herder Protocol
+
+You are operating inside an **Odessus Managed Workspace** connected to a live cryptographic **Merkle Tree** and shared **Multi-Terminal Herder Bus**. Multiple agent terminals (e.g. Claude, Gemini, AGY, Codex) may be collaborating concurrently in this workspace.
+
+## Mandatory Rules for Every Task & Edit
+
+1. **Inspect Shared State First**:
+   - Before making changes or diagnosing bugs, check `.odessus/session_memory.json`.
+   - It contains the current `merkle_root`, `objective`, `cumulative_diff` (`added`, `modified`, `removed`), `stage_history` across all terminals, and `error_provenance` (`culprit_paths`, `culprit_chunk_hashes`, `error_excerpt`).
+2. **Coordinate Across Terminals**:
+   - All terminals in this session share this working copy and the same Merkle tree.
+   - Check `cumulative_diff` in `.odessus/session_memory.json` so you do not overwrite another terminal's in-progress fixes.
+3. **Complete & Verify Every Change**:
+   - After modifying any file, verify your changes compile/pass tests and ensure all edits are saved cleanly inside the workspace root (never modify files outside the workspace).
+   - Summarize the exact files added, modified, or removed at the end of your turn so Odessus can checkpoint the Merkle root and update `changes.json` and `session_memory.json`.
+"""
+
+
+def install_workspace_harness_skill(workspace_root: Path) -> Path:
+    """Install the Odessus Merkle Harness skill into .odessus/skills/ inside the workspace."""
+    skill_dir = workspace_root / ODESSUS_DIR_NAME / "skills" / "odessus-merkle-harness"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_file = skill_dir / "SKILL.md"
+    if not skill_file.exists():
+        skill_file.write_text(ODESSUS_HARNESS_SKILL_MD, encoding="utf-8")
+    return skill_file
+
 
 def _validate_safe_id(value: str, label: str) -> str:
     if not isinstance(value, str) or not _SAFE_ID_RE.fullmatch(value):

@@ -107,6 +107,9 @@ public struct AgentPane: Decodable, Sendable, Equatable, Identifiable {
     public var id: String { pane }
     public var isMain: Bool { pane == "0" }
     public var shortHarnessSessionId: String? { harnessSessionId.map { String($0.prefix(8)) } }
+    public var needsPermission: Bool { status == "needs_permission" }
+    public var isWorking: Bool { status == "working" }
+    public var isIdle: Bool { status == "idle" || status == "needs_permission" }
 
     public init(pane: String, profileId: String?, name: String, status: String, exitCode: Int?,
                 harnessSessionId: String? = nil, stageIndex: Int? = nil, closed: Bool? = nil,
