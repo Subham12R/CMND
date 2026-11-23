@@ -1084,7 +1084,7 @@ def run_apple_virtualization_doctor(args) -> int:
 
 def run_tui(args) -> int:
     bun = shutil.which("bun")
-    tui_directory = Path(__file__).resolve().parents[2] / "tui"
+    tui_directory = Path(__file__).resolve().parents[2] / "apps" / "tui"
     if bun is None:
         print("Bun is required to launch the OpenTUI interface", file=sys.stderr)
         return EXIT_BLOCKED

@@ -15,7 +15,7 @@ fi
 
 mkdir -p "$(dirname "$output")"
 (
-  cd "${repo_root}/egress-proxy"
+  cd "${repo_root}/runtimes/egress-proxy"
   GOTOOLCHAIN=local GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
     go build -trimpath -ldflags='-s -w' -o "$output" .
 )

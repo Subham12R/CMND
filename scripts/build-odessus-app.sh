@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-package="$root/odessus-app"
+package="$root/apps/macos"
 app="$root/dist/Odessus.app"
 
 cd "$package"

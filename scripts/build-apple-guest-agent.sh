@@ -13,7 +13,7 @@ command -v go >/dev/null 2>&1 || {
 }
 mkdir -p "$(dirname "$output")"
 (
-  cd "$repo_root/guest-agent"
+  cd "$repo_root/runtimes/guest-agent"
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
     go build -trimpath -ldflags='-s -w' -o "$output" .
 )

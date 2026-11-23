@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-package_root="$repo_root/apple-virtualization-helper"
+package_root="$repo_root/runtimes/apple-vm"
 entitlements="$package_root/Resources/odessus-virtualization.entitlements"
 
 swift_bin=$(xcrun --find swift)

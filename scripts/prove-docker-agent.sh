@@ -6,7 +6,7 @@
 #
 # Prerequisites (all checked by `uv run odessus doctor`):
 #   - OrbStack running, `scripts/build-docker-egress-proxy.sh` built
-#   - docker build -t odessus-claude-agent:proof docker/claude-agent
+#   - docker build -t odessus-claude-agent:proof runtimes/docker/claude-agent
 #   - CLAUDE_CODE_OAUTH_TOKEN in ~/.odessus/secrets.env (from `claude setup-token`)
 set -euo pipefail
 
@@ -21,8 +21,8 @@ export ODESSUS_DOCKER_TIMEOUT_SECONDS="${ODESSUS_DOCKER_TIMEOUT_SECONDS:-180}"
 export ODESSUS_DOCKER_MEMORY_MB="${ODESSUS_DOCKER_MEMORY_MB:-1536}"
 
 common=(
-  --repository docker/claude-agent
-  --task docker/claude-agent/task.json
+  --repository runtimes/docker/claude-agent
+  --task runtimes/docker/claude-agent/task.json
   --exec
   --image "$image_ref"
   --allow-host api.anthropic.com:443
@@ -33,7 +33,7 @@ common=(
 latest() { ls -td "$sessions"/*/ | sed -n 1p; }
 
 say "Policy decision for this task"
-uv run odessus decide --repository docker/claude-agent --task docker/claude-agent/task.json --json 2>/dev/null \
+uv run odessus decide --repository runtimes/docker/claude-agent --task runtimes/docker/claude-agent/task.json --json 2>/dev/null \
   | python3 -c '
 import json, sys
 d = json.load(sys.stdin)

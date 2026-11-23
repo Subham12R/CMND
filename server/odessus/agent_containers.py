@@ -38,7 +38,7 @@ AGENT_CONTAINERS: dict[str, AgentContainer] = {
         allow_hosts=("api.anthropic.com:443",),
         secret="CLAUDE_CODE_OAUTH_TOKEN",
         argv=("claude", "--print", "--output-format", "stream-json", "--verbose", "{prompt}"),
-        build_hint="docker build -t odessus-claude-agent:proof docker/claude-agent",
+        build_hint="docker build -t odessus-claude-agent:proof runtimes/docker/claude-agent",
     ),
 }
 
