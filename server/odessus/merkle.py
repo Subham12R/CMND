@@ -22,7 +22,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 DEFAULT_EXCLUDED_DIRECTORIES = frozenset(
     {
@@ -80,6 +80,57 @@ def _hash_directory(entries: dict[str, tuple[str, str]]) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class Chunk:
+    index: int
+    text: str
+    digest: str
+
+
+_CHUNK_STORE: dict[str, str] = {}
+
+
+def chunk_text(text: str, *, max_lines: int = 40, max_chars: int = 2000) -> list[Chunk]:
+    """Line-bounded chunks keyed by content hash, so unchanged chunks hit a cache.
+
+    Boundaries are fixed by line count: an in-place edit leaves every other
+    chunk's digest untouched; inserting or deleting lines shifts later chunks.
+    """
+    if max_lines < 1 or max_chars < 1:
+        raise ValueError("chunk bounds must be positive")
+    pieces: list[str] = []
+    buffer: list[str] = []
+    for line in text.splitlines(keepends=True):
+        for start in range(0, max(len(line), 1), max_chars):
+            buffer.append(line[start : start + max_chars])
+            if len(buffer) >= max_lines:
+                pieces.append("".join(buffer))
+                buffer = []
+    if buffer:
+        pieces.append("".join(buffer))
+    chunks: list[Chunk] = []
+    for index, piece in enumerate(pieces):
+        digest = hashlib.sha256(piece.encode("utf-8", "surrogateescape")).hexdigest()
+        if digest not in _CHUNK_STORE:
+            _CHUNK_STORE[digest] = piece
+        chunks.append(Chunk(index, piece, digest))
+    return chunks
+
+
+def _chunk_and_cache_file(path: Path) -> tuple[str, ...]:
+    try:
+        with path.open("r", encoding="utf-8", errors="surrogateescape") as handle:
+            text = handle.read()
+    except OSError:
+        return ()
+    chunks = chunk_text(text)
+    if not chunks:
+        empty_digest = hashlib.sha256(b"").hexdigest()
+        _CHUNK_STORE[empty_digest] = ""
+        return (empty_digest,)
+    return tuple(c.digest for c in chunks)
+
+
+@dataclass(frozen=True, slots=True)
 class TreeDiff:
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
@@ -97,6 +148,24 @@ class TreeDiff:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ErrorRecord:
+    failed_stage: int
+    culprit_paths: tuple[str, ...]
+    culprit_chunks: tuple[str, ...]
+    error_excerpt: str
+    exit_code: int
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "failed_stage": self.failed_stage,
+            "culprit_paths": list(self.culprit_paths),
+            "culprit_chunks": list(self.culprit_chunks),
+            "error_excerpt": self.error_excerpt,
+            "exit_code": self.exit_code,
+        }
+
+
 @dataclass(slots=True)
 class MerkleTree:
     root_hash: str
@@ -104,6 +173,10 @@ class MerkleTree:
     _dir_hashes: dict[str, str] = field(repr=False)
     _files: dict[str, str] = field(repr=False)
     skipped: tuple[str, ...] = ()
+    _mtimes: dict[str, tuple[int, int]] = field(default_factory=dict, repr=False)
+    _file_chunks: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
+    _symlinks: dict[str, str] = field(default_factory=dict, repr=False)
+    _root_path: Path | None = field(default=None, repr=False)
 
     @classmethod
     def build(
@@ -121,6 +194,9 @@ class MerkleTree:
         dirs: dict[str, dict[str, tuple[str, str]]] = {}
         dir_hashes: dict[str, str] = {}
         files: dict[str, str] = {}
+        mtimes: dict[str, tuple[int, int]] = {}
+        file_chunks: dict[str, tuple[str, ...]] = {}
+        symlinks: dict[str, str] = {}
         skipped: list[str] = []
 
         def walk(directory: Path, relative: str) -> str:
@@ -136,13 +212,20 @@ class MerkleTree:
                 if child_relative in exclude_relative:
                     continue
                 try:
-                    mode = child.stat(follow_symlinks=False).st_mode
+                    st = child.stat(follow_symlinks=False)
+                    mode = st.st_mode
                 except OSError:
                     skipped.append(child_relative)
                     continue
                 if stat.S_ISLNK(mode):
                     if exclude_secrets and _is_secret_name(name):
                         continue
+                    try:
+                        target = os.readlink(child.path)
+                    except OSError:
+                        skipped.append(child_relative)
+                        continue
+                    symlinks[child_relative] = target
                     entries[name] = (_LINK, _hash_link(Path(child.path)))
                     files[child_relative] = entries[name][1]
                 elif stat.S_ISDIR(mode):
@@ -158,12 +241,24 @@ class MerkleTree:
                         skipped.append(child_relative)
                         continue
                     files[child_relative] = entries[name][1]
+                    mtimes[child_relative] = (st.st_mtime_ns, st.st_size)
+                    file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
             dirs[relative] = entries
             dir_hashes[relative] = _hash_directory(entries)
             return dir_hashes[relative]
 
         root_hash = walk(root, "")
-        return cls(root_hash, dirs, dir_hashes, files, tuple(sorted(skipped)))
+        return cls(
+            root_hash,
+            dirs,
+            dir_hashes,
+            files,
+            tuple(sorted(skipped)),
+            mtimes,
+            file_chunks,
+            symlinks,
+            root,
+        )
 
     @property
     def file_paths(self) -> tuple[str, ...]:
@@ -221,6 +316,229 @@ class MerkleTree:
             tuple(sorted(added)), tuple(sorted(removed)), tuple(sorted(modified))
         )
 
+    def file_chunk_hashes(self, path: str) -> tuple[str, ...]:
+        return self._file_chunks.get(path, ())
+
+    def trace_error(self, error_paths: tuple[str, ...]) -> tuple[str, ...]:
+        """Resolves culprit paths to specific chunk hashes."""
+        chunks: list[str] = []
+        for path in error_paths:
+            if path in self._file_chunks:
+                chunks.extend(self._file_chunks[path])
+            elif self._root_path is not None:
+                full_path = self._root_path / path
+                if full_path.is_file():
+                    chunks.extend(_chunk_and_cache_file(full_path))
+        return tuple(dict.fromkeys(chunks))
+
+    def update(
+        self,
+        new_root: Path,
+        *,
+        excluded_directories: frozenset[str] = DEFAULT_EXCLUDED_DIRECTORIES,
+        exclude_relative: frozenset[str] = frozenset(),
+        exclude_secrets: bool = True,
+    ) -> tuple["MerkleTree", TreeDiff]:
+        """Incremental subtree re-hashing comparing mtime and child digests."""
+        root = new_root.expanduser().resolve()
+        if not root.is_dir():
+            raise NotADirectoryError(root)
+
+        dirs: dict[str, dict[str, tuple[str, str]]] = {}
+        dir_hashes: dict[str, str] = {}
+        files: dict[str, str] = {}
+        mtimes: dict[str, tuple[int, int]] = {}
+        file_chunks: dict[str, tuple[str, ...]] = {}
+        symlinks: dict[str, str] = {}
+        skipped: list[str] = []
+
+        def walk(directory: Path, relative: str) -> str:
+            entries: dict[str, tuple[str, str]] = {}
+            try:
+                children = sorted(os.scandir(directory), key=lambda item: item.name)
+            except OSError:
+                skipped.append(relative or ".")
+                children = []
+            for child in children:
+                name = child.name
+                child_relative = f"{relative}/{name}" if relative else name
+                if child_relative in exclude_relative:
+                    continue
+                try:
+                    st = child.stat(follow_symlinks=False)
+                    mode = st.st_mode
+                except OSError:
+                    skipped.append(child_relative)
+                    continue
+                if stat.S_ISLNK(mode):
+                    if exclude_secrets and _is_secret_name(name):
+                        continue
+                    try:
+                        target = os.readlink(child.path)
+                    except OSError:
+                        skipped.append(child_relative)
+                        continue
+                    symlinks[child_relative] = target
+                    if (
+                        child_relative in self._symlinks
+                        and self._symlinks[child_relative] == target
+                        and child_relative in self._files
+                    ):
+                        link_hash = self._files[child_relative]
+                    else:
+                        link_hash = _hash_link(Path(child.path))
+                    entries[name] = (_LINK, link_hash)
+                    files[child_relative] = link_hash
+                elif stat.S_ISDIR(mode):
+                    if name in excluded_directories:
+                        continue
+                    entries[name] = (_DIR, walk(Path(child.path), child_relative))
+                elif stat.S_ISREG(mode):
+                    if exclude_secrets and _is_secret_name(name):
+                        continue
+                    file_stat = (st.st_mtime_ns, st.st_size)
+                    mtimes[child_relative] = file_stat
+                    if (
+                        child_relative in self._mtimes
+                        and self._mtimes[child_relative] == file_stat
+                        and child_relative in self._files
+                    ):
+                        file_hash = self._files[child_relative]
+                        entries[name] = (_FILE, file_hash)
+                        files[child_relative] = file_hash
+                        if child_relative in self._file_chunks:
+                            file_chunks[child_relative] = self._file_chunks[child_relative]
+                        else:
+                            file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
+                    else:
+                        try:
+                            file_hash = _hash_file(Path(child.path))
+                        except OSError:
+                            skipped.append(child_relative)
+                            continue
+                        entries[name] = (_FILE, file_hash)
+                        files[child_relative] = file_hash
+                        file_chunks[child_relative] = _chunk_and_cache_file(Path(child.path))
+            dirs[relative] = entries
+            if relative in self._dirs and entries == self._dirs[relative] and relative in self._dir_hashes:
+                dir_hashes[relative] = self._dir_hashes[relative]
+            else:
+                dir_hashes[relative] = _hash_directory(entries)
+            return dir_hashes[relative]
+
+        root_hash = walk(root, "")
+        new_tree = MerkleTree(
+            root_hash,
+            dirs,
+            dir_hashes,
+            files,
+            tuple(sorted(skipped)),
+            mtimes,
+            file_chunks,
+            symlinks,
+            root,
+        )
+        return new_tree, self.diff(new_tree)
+
+    def rollback(
+        self,
+        target_or_root: "MerkleTree" | Path,
+        workspace_root_or_path: Path | str | None = None,
+        relative_path: str | None = None,
+    ) -> None:
+        """Reverts workspace files to match a prior Merkle root.
+
+        Supports:
+          - `prior_tree.rollback(workspace_root, relative_path=None)`
+          - `MerkleTree.rollback(target_tree, workspace_root, relative_path=None)`
+        """
+        if isinstance(target_or_root, MerkleTree):
+            target_tree = target_or_root
+            workspace_root = Path(workspace_root_or_path) if workspace_root_or_path is not None else Path(".")
+            rel_path = relative_path
+        else:
+            target_tree = self
+            workspace_root = Path(target_or_root)
+            rel_path = str(workspace_root_or_path) if workspace_root_or_path is not None else None
+
+        workspace_root = workspace_root.expanduser().resolve()
+        if not workspace_root.is_dir():
+            raise NotADirectoryError(workspace_root)
+
+        def restore_file(rel: str) -> None:
+            dest = workspace_root / rel
+            if rel in target_tree._symlinks:
+                if dest.is_symlink() or dest.exists():
+                    dest.unlink()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(target_tree._symlinks[rel], dest)
+            else:
+                chunk_digests = target_tree._file_chunks.get(rel, ())
+                content = "".join(_CHUNK_STORE.get(d, "") for d in chunk_digests)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(content.encode("utf-8", "surrogateescape"))
+
+        def remove_file(dest: Path) -> None:
+            if dest.is_symlink() or dest.is_file():
+                dest.unlink()
+
+        def clean_empty_parents(path: Path) -> None:
+            cur = path.parent
+            while cur != workspace_root and cur.is_relative_to(workspace_root):
+                try:
+                    if not any(cur.iterdir()):
+                        cur.rmdir()
+                        cur = cur.parent
+                    else:
+                        break
+                except OSError:
+                    break
+
+        if rel_path is not None:
+            rel_normalized = rel_path.strip("/")
+            prefix = f"{rel_normalized}/"
+            matching = [p for p in target_tree._files if p == rel_normalized or p.startswith(prefix)]
+            if matching:
+                for p in matching:
+                    restore_file(p)
+                target_disk_path = workspace_root / rel_normalized
+                if target_disk_path.is_dir():
+                    for item in list(target_disk_path.rglob("*")):
+                        if item.is_file() or item.is_symlink():
+                            item_rel = item.relative_to(workspace_root).as_posix()
+                            if item_rel not in target_tree._files:
+                                remove_file(item)
+                                clean_empty_parents(item)
+            else:
+                dest = workspace_root / rel_normalized
+                if dest.is_symlink() or dest.is_file():
+                    dest.unlink()
+                    clean_empty_parents(dest)
+                elif dest.is_dir():
+                    import shutil
+                    shutil.rmtree(dest)
+                    clean_empty_parents(dest)
+        else:
+            for root_dir, dirs, files in os.walk(workspace_root, topdown=True):
+                dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRECTORIES]
+                cur_dir = Path(root_dir)
+                for f in files:
+                    file_path = cur_dir / f
+                    rel = file_path.relative_to(workspace_root).as_posix()
+                    if rel not in target_tree._files:
+                        remove_file(file_path)
+            for root_dir, dirs, files in os.walk(workspace_root, topdown=False):
+                cur_dir = Path(root_dir)
+                if cur_dir == workspace_root or any(part in DEFAULT_EXCLUDED_DIRECTORIES for part in cur_dir.parts):
+                    continue
+                try:
+                    if not any(cur_dir.iterdir()):
+                        cur_dir.rmdir()
+                except OSError:
+                    pass
+            for p in target_tree._files:
+                restore_file(p)
+
     def simhash(self) -> int:
         """64-bit similarity hash over file content hashes (rename-insensitive)."""
         if not self._files:
@@ -235,37 +553,6 @@ class MerkleTree:
 
 def hamming_distance(left: int, right: int) -> int:
     return (left ^ right).bit_count()
-
-
-@dataclass(frozen=True, slots=True)
-class Chunk:
-    index: int
-    text: str
-    digest: str
-
-
-def chunk_text(text: str, *, max_lines: int = 40, max_chars: int = 2000) -> list[Chunk]:
-    """Line-bounded chunks keyed by content hash, so unchanged chunks hit a cache.
-
-    Boundaries are fixed by line count: an in-place edit leaves every other
-    chunk's digest untouched; inserting or deleting lines shifts later chunks.
-    """
-    if max_lines < 1 or max_chars < 1:
-        raise ValueError("chunk bounds must be positive")
-    pieces: list[str] = []
-    buffer: list[str] = []
-    for line in text.splitlines(keepends=True):
-        for start in range(0, max(len(line), 1), max_chars):
-            buffer.append(line[start : start + max_chars])
-            if len(buffer) >= max_lines:
-                pieces.append("".join(buffer))
-                buffer = []
-    if buffer:
-        pieces.append("".join(buffer))
-    return [
-        Chunk(index, piece, hashlib.sha256(piece.encode("utf-8", "surrogateescape")).hexdigest())
-        for index, piece in enumerate(pieces)
-    ]
 
 
 def possession_filter(

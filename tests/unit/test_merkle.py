@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from odessus.merkle import (
+    ErrorRecord,
     MerkleTree,
     chunk_text,
     hamming_distance,
@@ -112,6 +113,78 @@ class MerkleTreeTests(unittest.TestCase):
     def test_missing_root_is_rejected(self):
         with self.assertRaises(NotADirectoryError):
             MerkleTree.build(self.root / "nope")
+
+    def test_incremental_update_matches_full_build(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        before = MerkleTree.build(self.root)
+        # Edit one file
+        (self.root / "sub" / "leaf.txt").write_text("modified content", encoding="utf-8")
+        incremental, diff = before.update(self.root)
+        full = MerkleTree.build(self.root)
+        self.assertEqual(incremental.root_hash, full.root_hash)
+        self.assertEqual(diff.modified, ("sub/leaf.txt",))
+
+    def test_error_provenance_and_trace(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        tree = MerkleTree.build(self.root)
+        culprit_chunks = tree.trace_error(("sub/leaf.txt",))
+        self.assertTrue(len(culprit_chunks) > 0)
+        record = ErrorRecord(
+            failed_stage=1,
+            culprit_paths=("sub/leaf.txt",),
+            culprit_chunks=culprit_chunks,
+            error_excerpt="Error at line 1",
+            exit_code=1,
+        )
+        self.assertEqual(record.failed_stage, 1)
+        self.assertEqual(record.culprit_paths, ("sub/leaf.txt",))
+        self.assertEqual(record.culprit_chunks, culprit_chunks)
+        self.assertEqual(record.exit_code, 1)
+
+    def test_rollback_to_prior_tree(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        before = MerkleTree.build(self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken syntax", encoding="utf-8")
+        after = MerkleTree.build(self.root)
+        self.assertNotEqual(before.root_hash, after.root_hash)
+        # Rollback
+        before.rollback(self.root, "sub/leaf.txt")
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(before.file_hash("sub/leaf.txt"), reverted.file_hash("sub/leaf.txt"))
+
+    def test_incremental_update_with_add_and_remove(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        write(self.root, "sub/new_file.txt", "new file\n")
+        (self.root / "README.md").unlink()
+        incremental, diff = before.update(self.root)
+        full = MerkleTree.build(self.root)
+        self.assertEqual(incremental.root_hash, full.root_hash)
+        self.assertEqual(diff.added, ("sub/new_file.txt",))
+        self.assertEqual(diff.removed, ("README.md",))
+
+    def test_full_rollback_removes_added_files_and_restores_removed(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        write(self.root, "sub/added.txt", "added\n")
+        (self.root / "README.md").unlink()
+        (self.root / "sub" / "leaf.txt").write_text("corrupt\n", encoding="utf-8")
+        # Full rollback
+        before.rollback(self.root)
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(reverted.root_hash, before.root_hash)
+        self.assertFalse((self.root / "sub" / "added.txt").exists())
+        self.assertTrue((self.root / "README.md").exists())
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+
+    def test_rollback_with_target_tree_signature(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken\n", encoding="utf-8")
+        after = MerkleTree.build(self.root)
+        MerkleTree.rollback(after, before, self.root, "sub/leaf.txt")
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(reverted.file_hash("sub/leaf.txt"), before.file_hash("sub/leaf.txt"))
 
 
 class SimhashTests(unittest.TestCase):
