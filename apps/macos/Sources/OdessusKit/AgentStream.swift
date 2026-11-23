@@ -306,3 +306,25 @@ public struct AgentStreamParser: Sendable, Equatable {
         return single.count > limit ? String(single.prefix(limit)) + "…" : single
     }
 }
+
+/// Strips terminal ANSI/VT control and hyperlink sequences from PTY output so
+/// Chat transcripts remain legible without escape noise.
+public enum ANSIScrubber {
+    private static let patterns: [String] = [
+        "\u{1b}\\][^\u{07}\u{1b}]*(?:\u{07}|\u{1b}\\\\)", // OSC sequences (incl. OSC 8 hyperlinks)
+        "\u{1b}\\[[0-9;?]*[ -/]*[@-~]",                  // CSI color/cursor/private mode sequences
+        "\u{1b}[@-Z\\\\-_]",                             // 2-byte ESC sequences
+        "\\]8;;[^\n]*",                                  // Leftover OSC 8 markers if ESC was stripped
+    ]
+
+    public static func clean(_ text: String) -> String {
+        var result = text
+        for pattern in patterns {
+            result = result.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        return result
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\u{1b}", with: "")
+            .replacingOccurrences(of: "\u{07}", with: "")
+    }
+}

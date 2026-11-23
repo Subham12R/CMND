@@ -176,7 +176,7 @@ extension AppModel {
         remember(repository: request.repository)
         await refresh()
         withAnimation(.snappy) { selection = .session(session.id) }
-        notify(.success, "Session \(session.shortId) started", detail: IsolationLabel.describe(session.isolationMode).title)
+        notify(.success, "Session \(session.shortId) started", detail: Theme.displayMode(session.isolationMode))
         return true
     }
 

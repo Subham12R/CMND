@@ -112,4 +112,15 @@ final class AgentStreamTests: XCTestCase {
         ])
         XCTAssertEqual(parser.events, [.error("Not logged in · Please run /login")])
     }
+
+    func testANSIScrubberRemovesColorAndHyperlinkCodes() {
+        let raw = "\u{1b}[38;2;245;159;90m[Context]\u{1b}[39m \u{1b}]8;;https://example.com\u{1b}\\docs\u{1b}]8;;\u{1b}\\\r\nline 2"
+        XCTAssertEqual(ANSIScrubber.clean(raw), "[Context] docs\nline 2")
+
+        let belTerminated = "\u{1b}[1mTitle\u{1b}[0m \u{1b}]8;;file:///a\u{07}file\u{1b}]8;;\u{07}"
+        XCTAssertEqual(ANSIScrubber.clean(belTerminated), "Title file")
+
+        let markdown = "# Title\n```swift\nlet x = [1, 2]\n```\nNormal text"
+        XCTAssertEqual(ANSIScrubber.clean(markdown), markdown)
+    }
 }

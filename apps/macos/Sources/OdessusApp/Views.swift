@@ -173,14 +173,6 @@ struct AgentScreenHubView: View {
     }
 }
 
-struct VLine: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
-}
-
-struct HLine: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 0.5) }
-}
-
 struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
     let message: String
@@ -345,16 +337,20 @@ struct SessionTab: View {
             .opacity(hovering || isSelected ? 1 : 0)
         }
         .padding(.leading, 10).padding(.trailing, 6)
-        .frame(height: 44)
-        .contentShape(Rectangle())
-        .onTapGesture { withAnimation(Motion.snappy) { model.selection = .session(id) } }
-        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
-        .overlay(alignment: .bottom) {
+        .frame(height: 30)
+        .background {
             if isSelected {
-                Rectangle().fill(Theme.foreground).frame(height: 1.5)
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Theme.surface)
                     .matchedGeometryEffect(id: "underline", in: underline)
+            } else if hovering {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Theme.hover.opacity(0.6))
             }
         }
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture { withAnimation(Motion.snappy) { model.selection = .session(id) } }
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
         .frame(maxWidth: 200)
     }
 
@@ -675,7 +671,7 @@ struct SessionRow: View {
 
     private var help: String {
         let agent = model.profile(session.profileId).map(model.label(for:)) ?? "agent"
-        return "\(agent) · \(StateStyle(session.state).title) · \(IsolationLabel.describe(session.isolationMode).title)"
+        return "\(agent) · \(StateStyle(session.state).title) · \(Theme.displayMode(session.isolationMode))"
     }
 
     static func short(since date: Date) -> String {
@@ -848,7 +844,7 @@ struct BackendPanel: View {
                         if backend.ready == true {
                             IsolationBadge(mode: mode)
                         } else {
-                            Text(IsolationLabel.describe(mode).title + " · unavailable")
+                            Text(Theme.displayMode(mode) + " · unavailable")
                                 .font(Theme.small).foregroundStyle(Theme.muted)
                         }
                     }
@@ -985,6 +981,7 @@ struct Transcript: View {
     let evidence: SessionEvidence?
     @State private var showsRaw = false
     @State private var showsSteps = false
+    @State private var showsRawTranscript = false
 
     var body: some View {
         let steps = SessionSteps.derive(
@@ -1008,7 +1005,7 @@ struct Transcript: View {
                     }
                     HStack(spacing: 10) {
                         JiggyStatusRing(kind: .init(sessionState: session.state), size: 12)
-                        Text("\(model.profile(session.profileId).map { model.label(for: $0) } ?? "Agent") · \(IsolationLabel.describe(session.isolationMode).title)")
+                        Text("\(model.profile(session.profileId).map { model.label(for: $0) } ?? "Agent") · \(Theme.displayMode(session.isolationMode))")
                             .font(Theme.caption.weight(.medium))
                             .foregroundStyle(Theme.muted)
                         Button {
@@ -1046,8 +1043,52 @@ struct Transcript: View {
                                  : "Earlier output was dropped to keep the view bounded.")
                     }
                     if let output, !output.isEmpty {
+                        let isPureTerminalRaw = model.isTerminal(session.id)
+                            && !output.stream.events.isEmpty
+                            && output.stream.events.allSatisfy { if case .raw = $0 { return true } else { return false } }
                         if showsRaw {
                             ForEach(output.chunks) { OutputBlock(chunk: $0) }
+                        } else if isPureTerminalRaw {
+                            HStack(spacing: 12) {
+                                JiggyStatusRing(kind: .init(sessionState: session.state), size: 14)
+                                Text(session.isActive ? "Interactive Terminal session" : "Interactive Terminal session · ended")
+                                    .font(Theme.small)
+                                    .foregroundStyle(Theme.muted)
+                                Spacer()
+                                Button("Open Terminal") {
+                                    withAnimation(Motion.snappy) {
+                                        model.sessionViewMode[session.id] = .terminals
+                                    }
+                                }
+                                .buttonStyle(.secondaryAction)
+                            }
+                            .padding(14)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
+
+                            Button {
+                                withAnimation(Motion.snappy) { showsRawTranscript.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .rotationEffect(.degrees(showsRawTranscript ? 90 : 0))
+                                    Text(showsRawTranscript ? "Hide terminal transcript" : "Show terminal transcript")
+                                }
+                                .font(Theme.caption.weight(.medium))
+                                .foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showsRawTranscript {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(Array(output.stream.events.enumerated()), id: \.offset) { index, event in
+                                        StreamEventView(event: event, live: session.isActive && index == output.stream.events.count - 1)
+                                    }
+                                }
+                                .padding(12)
+                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
                         } else {
                             ForEach(Array(output.stream.events.enumerated()), id: \.offset) { index, event in
                                 StreamEventView(event: event, live: session.isActive && index == output.stream.events.count - 1)
@@ -1170,9 +1211,12 @@ struct StreamEventView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         case .raw(let text):
-            Text(text.trimmingCharacters(in: .newlines))
-                .font(Theme.mono).lineSpacing(3).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            let cleaned = ANSIScrubber.clean(text).trimmingCharacters(in: .newlines)
+            if !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(cleaned)
+                    .font(Theme.monoSmall).lineSpacing(3).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -1429,10 +1473,10 @@ struct IsolationPill: View {
         case .microVM: .green
         }
         HStack(spacing: 7) {
-            Image(systemName: description.isStrong ? "lock.fill" : description.strength == .none ? "exclamationmark.triangle.fill" : "shippingbox")
+            Image(systemName: description.isStrong ? "lock.fill" : description.strength == .none ? "laptopcomputer" : "shippingbox")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(tint)
-            Text(description.title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+            Text(Theme.displayMode(mode)).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
         }
         .padding(.horizontal, 12)
         .modifier(PillBackground())
@@ -1959,7 +2003,7 @@ struct StartCard: View {
         let count = model.connectedProfiles.count
         if model.profiles == nil { return "Discovering agents…" }
         if count == 0 { return "No connected agents yet. Connect one in Settings." }
-        return "\(count) connected agent\(count == 1 ? "" : "s") · runs on this Mac without isolation"
+        return "\(count) connected agent\(count == 1 ? "" : "s") ready"
     }
 }
 

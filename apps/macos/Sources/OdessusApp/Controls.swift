@@ -120,8 +120,7 @@ struct SheetChrome<Content: View, Footer: View>: View {
             .padding(20)
             VStack(alignment: .leading, spacing: 14) { content }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 18)
-            Rectangle().fill(Theme.hairline).frame(height: 0.5)
+                .padding(.bottom, 14)
             HStack(spacing: 8) { footer }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)

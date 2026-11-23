@@ -94,6 +94,19 @@ enum Theme {
         rgb(scheme == .dark ? 0x9A9AA6 : 0x63636E)
     }
 
+    static func displayMode(_ mode: String) -> String {
+        switch mode {
+        case "trusted_host": "This Mac"
+        case "docker": "Docker"
+        case "docker_sandbox": "Docker Sandbox"
+        case "apple_virtualization": "Apple MicroVM"
+        case "firecracker": "Firecracker VM"
+        case "wasmtime": "Wasm Sandbox"
+        case "hyperv", "wsl2": "VM (\(mode))"
+        default: mode.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
     private static func dynamic(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -155,9 +168,9 @@ struct IsolationBadge: View {
         let description = IsolationLabel.describe(mode)
         let tint = color(description.strength)
         HStack(spacing: 5) {
-            Image(systemName: description.isStrong ? "lock.fill" : description.strength == .none ? "exclamationmark.triangle.fill" : "shippingbox")
+            Image(systemName: description.isStrong ? "lock.fill" : description.strength == .none ? "laptopcomputer" : "shippingbox")
                 .font(.system(size: 9, weight: .semibold))
-            Text(description.title).lineLimit(1)
+            Text(Theme.displayMode(mode)).lineLimit(1)
         }
         .fixedSize()
         .font(Theme.caption.weight(.medium))

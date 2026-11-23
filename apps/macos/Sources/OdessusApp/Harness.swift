@@ -146,7 +146,7 @@ struct IsolationMenu: View {
         PillMenu {
             Section("Execution Environment") {
                 Button { select("trusted_host") } label: {
-                    Label("On this Mac — not isolated", systemImage: isolation == "trusted_host" ? "checkmark" : "laptopcomputer")
+                    Label("This Mac", systemImage: isolation == "trusted_host" ? "checkmark" : "laptopcomputer")
                 }
 
                 if let docker, docker.available {
@@ -234,7 +234,7 @@ struct IsolationMenu: View {
         case "docker":
             "Container isolation: only allowlisted provider hosts are reachable, key injected safely"
         default:
-            "Not isolated: agent runs directly on this Mac as your user"
+            "Runs directly on this Mac as your local user"
         }
     }
 

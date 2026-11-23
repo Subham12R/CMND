@@ -142,10 +142,10 @@ private struct AgentTimelineView: View {
 
                     timelineStep(
                         ring: .completed,
-                        title: "Policy & Isolation Boundary",
+                        title: "Policy Boundary",
                         tags: [
-                            IsolationLabel.describe(session.isolationMode).title,
-                            session.executionMode,
+                            Theme.displayMode(session.isolationMode),
+                            session.executionMode == "trusted_host" ? "Local" : "Sandboxed",
                         ],
                         isLast: false
                     ) { EmptyView() }
@@ -500,106 +500,308 @@ private struct AgentTimelineView: View {
     }
 }
 
-// MARK: - Dot-Grid Flow Canvas (Image 9)
+// MARK: - Dot-Grid Flow Canvas
+
+private struct FlowNodeData: Identifiable {
+    let key: String
+    let symbol: String
+    let title: String
+    let subtitle: String
+    let metric1: String
+    let metric2: String
+    let alertText: String?
+    let ring: JiggyStatusRing.Kind
+    let center: CGPoint
+    var hasInputPort = true
+    var hasOutputPort = true
+    var hasBottomPort = false
+
+    var id: String { key }
+}
+
+private struct FlowEdgeData: Identifiable {
+    let id: String
+    let from: CGPoint
+    let to: CGPoint
+    let status: JiggyStatusRing.Kind
+    var verticalBranch = false
+}
 
 private struct AgentFlowCanvasView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: ManagedSession
     let memory: SessionMemoryDocument?
     let evidence: SessionEvidence?
     let panes: [AgentPane]
     @Binding var selectedNode: String?
 
+    private let nodeWidth: CGFloat = 236
+    private let nodeHeight: CGFloat = 94
+    private let hGap: CGFloat = 76
+
     var body: some View {
+        let graph = buildGraph()
         ZStack(alignment: .topLeading) {
             dotGridBackground
 
             ScrollView([.horizontal, .vertical]) {
-                VStack(alignment: .center, spacing: 28) {
+                VStack(alignment: .center, spacing: 20) {
                     topBranchPill
 
-                    // Flow graph nodes connected cleanly
-                    HStack(spacing: 22) {
-                        flowNode(
-                            key: "policy",
-                            symbol: "shield.lefthalf.filled",
-                            title: "Policy Gate",
-                            subtitle: IsolationLabel.describe(session.isolationMode).title,
-                            metric1: session.executionMode,
-                            metric2: session.shortId,
-                            alertText: nil,
-                            ring: .completed
-                        )
+                    ZStack(alignment: .topLeading) {
+                        edgesLayer(edges: graph.edges)
 
-                        connectorArrow
-
-                        let stages = memory?.stageHistory ?? []
-                        let active = memory?.activeStage
-                        let hasUnmatchedActive = active.map { act in !stages.contains(where: { $0.index == act.index }) } ?? false
-                        if stages.isEmpty && !hasUnmatchedActive {
-                            let harness = model.profile(session.profileId)?.name ?? "agent"
-                            flowNode(
-                                key: "stage-0",
-                                symbol: "terminal",
-                                title: harness,
-                                subtitle: "Stage 1 · Harness",
-                                metric1: StateStyle(session.state).title,
-                                metric2: "\(evidence?.changes?.count ?? 0) files",
-                                alertText: memory?.errorProvenance.hasError == true ? "Stage Error Provenance" : nil,
-                                ring: .init(sessionState: session.state)
-                            )
-                        } else {
-                            ForEach(Array(stages.enumerated()), id: \.offset) { idx, stage in
-                                flowNode(
-                                    key: "stage-\(stage.index)",
-                                    symbol: "cpu",
-                                    title: stage.profileName,
-                                    subtitle: stage.shortHarnessSessionId.map { "Stage \(stage.index + 1) · #\($0)" } ?? "Stage \(stage.index + 1)",
-                                    metric1: "exit \(stage.exitCode)",
-                                    metric2: "\(stage.modifiedPaths.count) files",
-                                    alertText: (memory?.errorProvenance.hasError == true && memory?.errorProvenance.failedStage == stage.index) ? "Culprit Error" : nil,
-                                    ring: .init(paneStatus: stage.status, exitCode: stage.exitCode)
-                                )
-                                if idx < stages.count - 1 {
-                                    connectorArrow
-                                }
-                            }
-                            if let active, hasUnmatchedActive {
-                                if !stages.isEmpty {
-                                    connectorArrow
-                                }
-                                flowNode(
-                                    key: "stage-\(active.index)",
-                                    symbol: "cpu",
-                                    title: active.profileName,
-                                    subtitle: active.harnessSessionId.map { "Stage \(active.index + 1) · #\(String($0.prefix(8)))" } ?? "Stage \(active.index + 1)",
-                                    metric1: active.status,
-                                    metric2: "live",
-                                    alertText: nil,
-                                    ring: .running
-                                )
-                            }
+                        ForEach(graph.nodes) { node in
+                            flowNode(node)
+                                .position(node.center)
                         }
-
-                        connectorArrow
-
-                        flowNode(
-                            key: "merkle",
-                            symbol: "point.3.connected.trianglepath.dotted",
-                            title: "Merkle Memory",
-                            subtitle: (memory?.merkleRoot ?? evidence?.merkleRoot).map { String($0.prefix(12)) } ?? "Session Evidence",
-                            metric1: evidence?.integrity?.valid == true ? "Verified" : "Recorded",
-                            metric2: "\(evidence?.changes?.count ?? 0) diffs",
-                            alertText: nil,
-                            ring: memory?.errorProvenance.hasError == true ? .failed : (session.isActive ? .running : .completed)
-                        )
                     }
-                    .padding(36)
+                    .frame(width: graph.size.width, height: graph.size.height)
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 28)
                 }
-                .frame(maxWidth: .infinity, minHeight: 420)
+                .frame(minWidth: graph.size.width + 56, maxWidth: .infinity, minHeight: 420)
             }
         }
+    }
+
+    private func buildGraph() -> (nodes: [FlowNodeData], edges: [FlowEdgeData], size: CGSize) {
+        let startX: CGFloat = 32 + nodeWidth / 2
+        let baseY: CGFloat = 96
+        let stepX = nodeWidth + hGap
+
+        var chain: [FlowNodeData] = []
+        let modeTitle = Theme.displayMode(session.isolationMode)
+        let scopeTitle = session.executionMode == "trusted_host" ? "Local" : "Sandboxed"
+
+        chain.append(
+            FlowNodeData(
+                key: "policy",
+                symbol: session.isIsolated ? "slider.horizontal.3" : "laptopcomputer",
+                title: "Policy Gate",
+                subtitle: modeTitle,
+                metric1: scopeTitle,
+                metric2: session.shortId,
+                alertText: nil,
+                ring: .completed,
+                center: CGPoint(x: startX, y: baseY),
+                hasInputPort: false,
+                hasOutputPort: true
+            )
+        )
+
+        let stages = memory?.stageHistory ?? []
+        let active = memory?.activeStage
+        let hasUnmatchedActive = active.map { act in !stages.contains(where: { $0.index == act.index }) } ?? false
+        let failedStageIndex = memory?.errorProvenance.hasError == true ? memory?.errorProvenance.failedStage : nil
+
+        if stages.isEmpty && !hasUnmatchedActive {
+            let x = startX + stepX * CGFloat(chain.count)
+            let y = baseY - 14
+            let harness = model.profile(session.profileId)?.name ?? "agent"
+            let isErr = memory?.errorProvenance.hasError == true
+            chain.append(
+                FlowNodeData(
+                    key: "stage-0",
+                    symbol: "terminal",
+                    title: harness,
+                    subtitle: "Stage 1 · Harness",
+                    metric1: StateStyle(session.state).title,
+                    metric2: "\(evidence?.changes?.count ?? 0) files",
+                    alertText: isErr ? "Error Traced" : nil,
+                    ring: .init(sessionState: session.state),
+                    center: CGPoint(x: x, y: y),
+                    hasBottomPort: isErr
+                )
+            )
+        } else {
+            for stage in stages {
+                let col = chain.count
+                let x = startX + stepX * CGFloat(col)
+                let stagger: CGFloat = col.isMultiple(of: 2) ? 14 : -16
+                let isErr = failedStageIndex == stage.index
+                chain.append(
+                    FlowNodeData(
+                        key: "stage-\(stage.index)",
+                        symbol: "cpu",
+                        title: stage.profileName,
+                        subtitle: stage.shortHarnessSessionId.map { "Stage \(stage.index + 1) · #\($0)" } ?? "Stage \(stage.index + 1)",
+                        metric1: "exit \(stage.exitCode)",
+                        metric2: "\(stage.modifiedPaths.count) files",
+                        alertText: isErr ? "Culprit Error" : nil,
+                        ring: .init(paneStatus: stage.status, exitCode: stage.exitCode),
+                        center: CGPoint(x: x, y: baseY + stagger),
+                        hasBottomPort: isErr
+                    )
+                )
+            }
+            if let active, hasUnmatchedActive {
+                let col = chain.count
+                let x = startX + stepX * CGFloat(col)
+                let stagger: CGFloat = col.isMultiple(of: 2) ? 14 : -16
+                chain.append(
+                    FlowNodeData(
+                        key: "stage-\(active.index)",
+                        symbol: "cpu",
+                        title: active.profileName,
+                        subtitle: active.harnessSessionId.map { "Stage \(active.index + 1) · #\(String($0.prefix(8)))" } ?? "Stage \(active.index + 1)",
+                        metric1: active.status,
+                        metric2: "live",
+                        alertText: nil,
+                        ring: .running,
+                        center: CGPoint(x: x, y: baseY + stagger)
+                    )
+                )
+            }
+        }
+
+        let merkleX = startX + stepX * CGFloat(chain.count)
+        let merkleRing: JiggyStatusRing.Kind = memory?.errorProvenance.hasError == true
+            ? .failed
+            : (session.isActive ? .running : .completed)
+        chain.append(
+            FlowNodeData(
+                key: "merkle",
+                symbol: "point.3.connected.trianglepath.dotted",
+                title: "Merkle Memory",
+                subtitle: (memory?.merkleRoot ?? evidence?.merkleRoot).map { String($0.prefix(12)) } ?? "Session Evidence",
+                metric1: evidence?.integrity?.valid == true ? "Verified" : "Recorded",
+                metric2: "\(evidence?.changes?.count ?? 0) diffs",
+                alertText: nil,
+                ring: merkleRing,
+                center: CGPoint(x: merkleX, y: baseY),
+                hasInputPort: true,
+                hasOutputPort: false
+            )
+        )
+
+        var edges: [FlowEdgeData] = []
+        for idx in 0..<(chain.count - 1) {
+            let src = chain[idx]
+            let dst = chain[idx + 1]
+            let from = CGPoint(x: src.center.x + nodeWidth / 2, y: src.center.y)
+            let to = CGPoint(x: dst.center.x - nodeWidth / 2, y: dst.center.y)
+            edges.append(
+                FlowEdgeData(
+                    id: "\(src.key)->\(dst.key)",
+                    from: from,
+                    to: to,
+                    status: dst.ring,
+                    verticalBranch: false
+                )
+            )
+        }
+
+        var nodes = chain
+        var maxY = nodes.map { $0.center.y + nodeHeight / 2 }.max() ?? 200
+        var maxX = (nodes.last?.center.x ?? 300) + nodeWidth / 2 + 32
+
+        if let err = memory?.errorProvenance, err.hasError {
+            let sourceNode = chain.first(where: { $0.hasBottomPort }) ?? (chain.count > 1 ? chain[1] : chain[0])
+            let branchCenter = CGPoint(x: sourceNode.center.x + nodeWidth / 2 + 44, y: baseY + 142)
+            let branchNode = FlowNodeData(
+                key: "error",
+                symbol: "exclamationmark.triangle.fill",
+                title: "Error Provenance",
+                subtitle: "\(err.culpritPaths.count) culprit file(s)",
+                metric1: "exit \(err.exitCode)",
+                metric2: err.culpritChunkHashes.first.map { String($0.prefix(8)) } ?? "traced",
+                alertText: nil,
+                ring: .failed,
+                center: branchCenter,
+                hasInputPort: true,
+                hasOutputPort: false
+            )
+            nodes.append(branchNode)
+            edges.append(
+                FlowEdgeData(
+                    id: "\(sourceNode.key)->error",
+                    from: CGPoint(x: sourceNode.center.x, y: sourceNode.center.y + nodeHeight / 2),
+                    to: CGPoint(x: branchCenter.x - nodeWidth / 2, y: branchCenter.y),
+                    status: .failed,
+                    verticalBranch: true
+                )
+            )
+            maxY = max(maxY, branchCenter.y + nodeHeight / 2)
+            maxX = max(maxX, branchCenter.x + nodeWidth / 2 + 32)
+        }
+
+        return (nodes, edges, CGSize(width: maxX, height: maxY + 36))
+    }
+
+    @ViewBuilder
+    private func edgesLayer(edges: [FlowEdgeData]) -> some View {
+        let hasActiveEdge = !reduceMotion && edges.contains { $0.status == .running }
+        if hasActiveEdge {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                let phase = CGFloat(context.date.timeIntervalSinceReferenceDate * 24)
+                    .truncatingRemainder(dividingBy: 24)
+                edgesCanvas(edges: edges, dashPhase: phase)
+            }
+        } else {
+            edgesCanvas(edges: edges, dashPhase: 0)
+        }
+    }
+
+    private func edgesCanvas(edges: [FlowEdgeData], dashPhase: CGFloat) -> some View {
+        Canvas { ctx, _ in
+            for edge in edges {
+                let path = bezierPath(for: edge)
+                let color: Color = switch edge.status {
+                case .running: Theme.accent
+                case .failed: Theme.removed.opacity(0.65)
+                case .completed: Theme.muted.opacity(0.45)
+                default: Theme.border
+                }
+
+                ctx.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+                )
+
+                if edge.status == .running {
+                    ctx.stroke(
+                        path,
+                        with: .color(Theme.accent.opacity(0.85)),
+                        style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 7], dashPhase: -dashPhase)
+                    )
+                }
+
+                // Crisp filled arrowhead flush against the target left port ring.
+                let tip = CGPoint(x: edge.to.x - 4, y: edge.to.y)
+                var arrow = Path()
+                arrow.move(to: tip)
+                arrow.addLine(to: CGPoint(x: tip.x - 7, y: tip.y - 4))
+                arrow.addLine(to: CGPoint(x: tip.x - 5.2, y: tip.y))
+                arrow.addLine(to: CGPoint(x: tip.x - 7, y: tip.y + 4))
+                arrow.closeSubpath()
+                ctx.fill(arrow, with: .color(color))
+            }
+        }
+    }
+
+    private func bezierPath(for edge: FlowEdgeData) -> Path {
+        var path = Path()
+        path.move(to: edge.from)
+        if edge.verticalBranch {
+            let midX = (edge.from.x + edge.to.x) * 0.5
+            path.addCurve(
+                to: edge.to,
+                control1: CGPoint(x: edge.from.x, y: edge.to.y),
+                control2: CGPoint(x: midX, y: edge.to.y)
+            )
+        } else {
+            let dx = max(36, abs(edge.to.x - edge.from.x) * 0.48)
+            path.addCurve(
+                to: edge.to,
+                control1: CGPoint(x: edge.from.x + dx, y: edge.from.y),
+                control2: CGPoint(x: edge.to.x - dx, y: edge.to.y)
+            )
+        }
+        return path
     }
 
     private var dotGridBackground: some View {
@@ -642,83 +844,98 @@ private struct AgentFlowCanvasView: View {
         .padding(.top, 18)
     }
 
-    private var connectorArrow: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(Theme.border).frame(width: 24, height: 1.5)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Theme.subtle)
+    private func flowNode(_ node: FlowNodeData) -> some View {
+        let isSelected = selectedNode == node.key
+        let portColor: Color = switch node.ring {
+        case .running: Theme.accent
+        case .failed: Theme.removed.opacity(0.75)
+        case .completed: Theme.added.opacity(0.75)
+        default: Theme.muted.opacity(0.6)
         }
-    }
 
-    private func flowNode(
-        key: String,
-        symbol: String,
-        title: String,
-        subtitle: String,
-        metric1: String,
-        metric2: String,
-        alertText: String?,
-        ring: JiggyStatusRing.Kind
-    ) -> some View {
-        let isSelected = selectedNode == key
         return Button {
-            withAnimation(Motion.snappy) { selectedNode = (isSelected ? nil : key) }
+            withAnimation(Motion.snappy) { selectedNode = (isSelected ? nil : node.key) }
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                if let alertText {
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10))
-                        Text(alertText)
-                            .font(Theme.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(Theme.amber)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.amber.opacity(0.12))
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Image(systemName: symbol)
-                            .font(.system(size: 14, weight: .semibold))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: node.symbol)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(node.ring == .failed ? Theme.removed : Theme.foreground)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            (node.ring == .failed ? Theme.removed.opacity(0.12) : Theme.surface),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(node.title)
+                            .font(Theme.body.weight(.semibold))
                             .foregroundStyle(Theme.foreground)
-                            .frame(width: 28, height: 28)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title)
-                                .font(Theme.body.weight(.semibold))
-                                .foregroundStyle(Theme.foreground)
-                            Text(subtitle)
-                                .font(Theme.caption)
-                                .foregroundStyle(Theme.muted)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 6)
-                        JiggyStatusRing(kind: ring, size: 14)
-                    }
-                    HStack {
-                        Text(metric1)
-                            .font(Theme.monoSmall)
+                            .lineLimit(1)
+                        Text(node.subtitle)
+                            .font(Theme.caption)
                             .foregroundStyle(Theme.muted)
-                        Spacer()
-                        Text(metric2)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    JiggyStatusRing(kind: node.ring, size: 14)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack {
+                    Text(node.metric1)
+                        .font(Theme.monoSmall)
+                        .foregroundStyle(node.ring == .failed ? Theme.removed : Theme.muted)
+                    Spacer()
+                    if let alertText = node.alertText {
+                        Text(alertText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.amber)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.amber.opacity(0.12), in: Capsule())
+                    } else {
+                        Text(node.metric2)
                             .font(Theme.monoSmall)
                             .foregroundStyle(Theme.subtle)
                     }
                 }
-                .padding(12)
             }
-            .frame(width: 224)
+            .padding(12)
+            .frame(width: nodeWidth, height: nodeHeight)
             .background(Theme.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(
                 RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(isSelected ? Theme.accent : (alertText != nil ? Theme.amber.opacity(0.6) : Theme.hairline), lineWidth: isSelected ? 1.5 : 0.5)
+                    .strokeBorder(
+                        isSelected ? Theme.accent : (node.alertText != nil ? Theme.amber.opacity(0.55) : Theme.hairline),
+                        lineWidth: isSelected ? 1.5 : 0.75
+                    )
             )
-            .shadow(color: .black.opacity(isSelected ? 0.12 : 0.06), radius: isSelected ? 12 : 8, y: 3)
+            .shadow(color: .black.opacity(isSelected ? 0.14 : 0.06), radius: isSelected ? 12 : 8, y: 3)
+            .overlay(alignment: .leading) {
+                if node.hasInputPort {
+                    portPin(color: portColor).offset(x: -4)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if node.hasOutputPort {
+                    portPin(color: portColor).offset(x: 4)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if node.hasBottomPort {
+                    portPin(color: Theme.removed.opacity(0.8)).offset(y: 4)
+                }
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    private func portPin(color: Color) -> some View {
+        Circle()
+            .fill(Theme.background)
+            .frame(width: 8, height: 8)
+            .overlay(Circle().strokeBorder(color, lineWidth: 1.5))
     }
 }
 
@@ -774,7 +991,7 @@ private struct RunDetailsCard: View {
                     if tab == .general {
                         detailRow("Node", value: nodeKey)
                         detailRow("Session", value: session.id)
-                        detailRow("Isolation", value: IsolationLabel.describe(session.isolationMode).title)
+                        detailRow("Environment", value: Theme.displayMode(session.isolationMode))
                         if let root = memory?.merkleRoot ?? evidence?.merkleRoot {
                             detailRow("Merkle Root", value: String(root.prefix(16)))
                         }

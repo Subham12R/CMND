@@ -244,7 +244,7 @@ private struct SafetySettings: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Trusted-host launches").font(Theme.body.weight(.medium))
                         Text(model.trustedHostAcknowledged
-                             ? "Allowed until Odessus quits. Agents run on this Mac without isolation."
+                             ? "Allowed until Odessus quits. Agents run locally on this Mac."
                              : "Ask before every app session. Nothing runs until you acknowledge.")
                             .font(Theme.small).foregroundStyle(Theme.muted)
                     }
@@ -361,7 +361,7 @@ private struct ControlPlaneSettings: View {
 
     private var backendText: String {
         guard let backend = model.overview?.hostBackend, let mode = backend.mode else { return "Unknown" }
-        let title = IsolationLabel.describe(mode).title
+        let title = Theme.displayMode(mode)
         return backend.ready == true ? "\(title) · ready" : "\(title) · not ready" + (backend.issues.first.map { " (\($0))" } ?? "")
     }
 
