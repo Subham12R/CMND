@@ -50,22 +50,26 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Apple-native refined neutral palette: crisp depth in Dark Mode, quiet porcelain in Light Mode.
+/// Apple-native porcelain-and-white palette (Light-first) with balanced Obsidian Dark mode.
 enum Theme {
-    static let background = dynamic(light: 0xFFFFFF, dark: 0x0D0D0F)
-    static let sidebar = dynamic(light: 0xF5F5F7, dark: 0x121215)
-    static let surface = dynamic(light: 0xEFEFF4, dark: 0x1A1A1F)
-    static let hover = dynamic(light: 0xE8E8ED, dark: 0x1E1E24)
-    static let selected = dynamic(light: 0xE2E2E8, dark: 0x24242A)
-    static let border = dynamic(light: 0xE5E5EA, dark: 0x24242A)
-    static let composer = dynamic(light: 0xFFFFFF, dark: 0x16161B)
-    static let pill = dynamic(light: 0xF2F2F7, dark: 0x222229)
-    static let pillHover = dynamic(light: 0xE5E5EA, dark: 0x2C2C34)
-    static let pillBorder = dynamic(light: 0xD8D8DF, dark: 0x32323A)
-    static let foreground = dynamic(light: 0x1D1D1F, dark: 0xF5F5F7)
-    static let muted = dynamic(light: 0x6E6E73, dark: 0x98989D)
-    static let subtle = dynamic(light: 0x8E8E93, dark: 0x636366)
-    static let accent = dynamic(light: 0x007AFF, dark: 0x0A84FF)
+    static let shell = dynamic(light: 0xF4F4F6, dark: 0x101013)
+    static let background = dynamic(light: 0xFFFFFF, dark: 0x16161B)
+    static let sidebar = dynamic(light: 0xF4F4F6, dark: 0x101013)
+    static let surface = dynamic(light: 0xF7F7F9, dark: 0x1D1D24)
+    static let hover = dynamic(light: 0xECECF0, dark: 0x22222A)
+    static let selected = dynamic(light: 0xFFFFFF, dark: 0x262630)
+    static let border = dynamic(light: 0xE6E6EC, dark: 0x272730)
+    static let composer = dynamic(light: 0xFFFFFF, dark: 0x18181E)
+    static let pill = dynamic(light: 0xF3F3F6, dark: 0x22222A)
+    static let pillHover = dynamic(light: 0xE9E9EE, dark: 0x2B2B35)
+    static let pillBorder = dynamic(light: 0xE2E2E8, dark: 0x31313C)
+    static let foreground = dynamic(light: 0x18181B, dark: 0xF4F4F6)
+    static let muted = dynamic(light: 0x63636E, dark: 0x9A9AA6)
+    static let subtle = dynamic(light: 0x8E8E99, dark: 0x676773)
+    static let accent = dynamic(light: 0x2563EB, dark: 0x3B82F6)
+    static let added = dynamic(light: 0x16A34A, dark: 0x22C55E)
+    static let removed = dynamic(light: 0xDC2626, dark: 0xEF4444)
+    static let amber = dynamic(light: 0xD97706, dark: 0xF59E0B)
 
     static let body = Font.system(size: 13)
     static let small = Font.system(size: 12)
@@ -73,16 +77,20 @@ enum Theme {
     static let mono = Font.system(size: 12, design: .monospaced)
     static let monoSmall = Font.system(size: 11, design: .monospaced)
 
+    static func resolvedShellNSColor(for scheme: ColorScheme) -> NSColor {
+        rgb(scheme == .dark ? 0x101013 : 0xF4F4F6)
+    }
+
     static func resolvedBackgroundNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x0D0D0F : 0xFFFFFF)
+        rgb(scheme == .dark ? 0x16161B : 0xFFFFFF)
     }
 
     static func resolvedForegroundNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0xF5F5F7 : 0x1D1D1F)
+        rgb(scheme == .dark ? 0xF4F4F6 : 0x18181B)
     }
 
     static func resolvedCaretNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x98989D : 0x6E6E73)
+        rgb(scheme == .dark ? 0x9A9AA6 : 0x63636E)
     }
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
@@ -167,7 +175,7 @@ struct IsolationBadge: View {
     }
 }
 
-/// Plain row with T3-style hover and selection fills.
+/// Clean porcelain-elevated selection pill (Linear / Conductor style).
 struct RowButtonStyle: ButtonStyle {
     var isSelected = false
     @State private var hovering = false
@@ -176,14 +184,19 @@ struct RowButtonStyle: ButtonStyle {
         configuration.label
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: 8)
                     .fill(isSelected ? Theme.selected : hovering || configuration.isPressed ? Theme.hover : .clear)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isSelected ? Theme.border : .clear, lineWidth: 1)
+            )
+            .shadow(color: isSelected ? .black.opacity(0.04) : .clear, radius: 2, y: 1)
             .onHover { hovering = $0 }
     }
 }
 
-/// Small borderless icon button for headers.
+/// Small borderless icon button for headers with subtle spring hover micro-motion.
 struct IconButton: View {
     let symbol: String
     let help: String
@@ -192,9 +205,7 @@ struct IconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.muted)
+            JiggyIcon(symbol: symbol, size: 12, effect: .wiggle, tint: hovering ? Theme.foreground : Theme.muted)
                 .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Theme.hover : .clear))
                 .contentShape(Rectangle())
@@ -233,6 +244,6 @@ struct WindowChrome: NSViewRepresentable {
         window.isMovableByWindowBackground = true
         window.titlebarAppearsTransparent = true
         window.appearance = mode.nsAppearance
-        window.backgroundColor = Theme.resolvedBackgroundNSColor(for: scheme)
+        window.backgroundColor = Theme.resolvedShellNSColor(for: scheme)
     }
 }

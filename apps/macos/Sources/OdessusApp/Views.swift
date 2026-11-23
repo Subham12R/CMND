@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - Shell
 
-/// Three panes: workspaces sidebar · tabbed session transcript · changes inspector.
+/// Porcelain shell framing a floating white workspace card: sidebar · card (tabs + view + inspector).
 struct ContentView: View {
     @Environment(AppModel.self) private var model
 
@@ -12,41 +12,52 @@ struct ContentView: View {
         @Bindable var model = model
         HStack(spacing: 0) {
             if model.showsSidebar {
-                HStack(spacing: 0) {
-                    Sidebar()
-                        .frame(width: 260)
-                    VLine()
-                }
-                .transition(.move(edge: .leading).combined(with: .opacity))
+                Sidebar()
+                    .frame(width: 260)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
             }
-            VStack(spacing: 0) {
-                TabStrip()
-                if case .failed(let message) = model.connection {
-                    ConnectionBanner(message: message)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                Group {
-                    switch model.selection {
-                    case .newSession: NewSessionView()
-                    case .overview: OverviewView()
-                    case .approvals: ApprovalsView()
-                    case .session(let id): SessionView(sessionId: id)
-                    }
-                }
-                .id(model.selection)
-                .transition(.opacity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
 
-            if case .session(let id) = model.selection, model.showsInspector {
-                HStack(spacing: 0) {
-                    VLine()
-                    Inspector(sessionId: id)
-                        .frame(width: 340)
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    TabStrip()
+                    if case .failed(let message) = model.connection {
+                        ConnectionBanner(message: message)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if model.connection == .connected, model.overview?.isReady == false {
+                        ControlStoreBanner(reason: model.overview?.reason)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    Group {
+                        switch model.selection {
+                        case .newSession: NewSessionView()
+                        case .agentScreen: AgentScreenHubView()
+                        case .overview: OverviewView()
+                        case .approvals: ApprovalsView()
+                        case .session(let id): SessionView(sessionId: id)
+                        }
+                    }
+                    .id(model.selection)
+                    .transition(.opacity)
                 }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.background)
+
+                if case .session(let id) = model.selection, model.showsInspector {
+                    HStack(spacing: 0) {
+                        VLine()
+                        Inspector(sessionId: id)
+                            .frame(width: 340)
+                    }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+            .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+            .padding(.top, 8)
+            .padding(.trailing, 8)
+            .padding(.bottom, 8)
+            .padding(.leading, model.showsSidebar ? 0 : 8)
         }
         .animation(Motion.snappy, value: model.showsSidebar)
         .animation(Motion.snappy, value: model.showsInspector)
@@ -55,9 +66,117 @@ struct ContentView: View {
         .font(Theme.body)
         .foregroundStyle(Theme.foreground)
         .ignoresSafeArea(.container, edges: .top)
+        .background(Theme.shell)
         .background(WindowChrome())
         .overlay { ToastStack() }
         .sheet(item: $model.sheet) { SheetHost(sheet: $0) }
+    }
+}
+
+struct ControlStoreBanner: View {
+    @Environment(AppModel.self) private var model
+    let reason: String?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            JiggyStatusRing(kind: .blocked, size: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("PostgreSQL control store is unavailable")
+                    .font(Theme.small.weight(.semibold))
+                if let reason, !reason.isEmpty, reason != "PostgreSQL control store is unavailable" {
+                    Text(reason).font(Theme.caption).foregroundStyle(Theme.muted)
+                }
+            }
+            Spacer()
+            Button {
+                Task { await model.startControlStore() }
+            } label: {
+                if model.inFlight.contains("store-start") {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("Start PostgreSQL")
+                }
+            }
+            .buttonStyle(.primaryAction)
+            .disabled(model.inFlight.contains("store-start"))
+            Button("Retry") {
+                Task {
+                    await model.refresh()
+                    await model.loadProfiles()
+                }
+            }
+            .buttonStyle(.secondaryAction)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.amber.opacity(0.08))
+        .overlay(alignment: .bottom) { HLine() }
+    }
+}
+
+struct AgentScreenHubView: View {
+    @Environment(AppModel.self) private var model
+    @State private var pickedSessionId: String?
+
+    var body: some View {
+        let all = model.sessions?.sessions ?? []
+        let target = pickedSessionId.flatMap { id in all.first { $0.id == id } }
+            ?? model.selectedSession
+            ?? all.first
+
+        if let session = target {
+            VStack(spacing: 0) {
+                if all.count > 1 {
+                    HStack(spacing: 8) {
+                        Text("Inspecting")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.muted)
+                        Menu {
+                            ForEach(all.prefix(15)) { item in
+                                Button {
+                                    withAnimation(Motion.snappy) { pickedSessionId = item.id }
+                                } label: {
+                                    if item.id == session.id {
+                                        Label("\(model.title(for: item)) (\(item.shortId))", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(model.title(for: item)) (\(item.shortId))")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("\(model.title(for: session)) · \(session.shortId)")
+                                    .font(Theme.small.weight(.medium))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(Theme.subtle)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Theme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.border))
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        Spacer()
+                        Button("Open Session") {
+                            model.selection = .session(session.id)
+                        }
+                        .buttonStyle(.secondaryAction)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Theme.surface.opacity(0.45))
+                    HLine()
+                }
+                AgentScreenView(session: session)
+            }
+        } else {
+            EmptyState(
+                symbol: "cpu",
+                title: "No agent runs yet",
+                detail: "Launch a conversation from New Conversation to inspect live timeline steps, tool calls, and Merkle node flow."
+            )
+        }
     }
 }
 
@@ -129,12 +248,16 @@ struct TabStrip: View {
             if !model.showsSidebar {
                 Color.clear.frame(width: 70) // traffic lights
                 IconButton(symbol: "sidebar.left", help: "Show sidebar (⌃⌘S)") { model.showsSidebar = true }
-                IconButton(symbol: "square.and.pencil", help: "New session (⌘N)") {
-                    model.startNewSession()
-                }
+                IconButton(symbol: "chevron.left", help: "Back") { model.navigateBack() }
+                    .disabled(!model.canGoBack)
+                    .opacity(model.canGoBack ? 1 : 0.4)
+                IconButton(symbol: "chevron.right", help: "Forward") { model.navigateForward() }
+                    .disabled(!model.canGoForward)
+                    .opacity(model.canGoForward ? 1 : 0.4)
             }
             switch model.selection {
-            case .newSession: PageTitle(symbol: "square.and.pencil", title: "New session")
+            case .newSession: PageTitle(symbol: "square.and.pencil", title: "New Conversation")
+            case .agentScreen: PageTitle(symbol: "cpu", title: "Agent Screen")
             case .overview: PageTitle(symbol: "gauge.with.dots.needle.33percent", title: "Overview")
             case .approvals: PageTitle(symbol: "checkmark.shield", title: "Approvals")
             case .session: EmptyView()
@@ -150,16 +273,30 @@ struct TabStrip: View {
             .scrollIndicators(.never)
             .animation(Motion.snappy, value: model.openTabs)
             Spacer(minLength: 8)
-            if case .session(let id) = model.selection, let session = model.session(id), session.isActive {
-                Button {
-                    model.sheet = .cancelSession(id)
-                } label: {
-                    Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
+            if case .session(let id) = model.selection, let session = model.session(id) {
+                Picker("View Mode", selection: Binding(
+                    get: { model.effectiveViewMode(for: session) },
+                    set: { mode in withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = mode } }
+                )) {
+                    ForEach(SessionViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
-                .buttonStyle(.secondaryAction)
-                .disabled(model.inFlight.contains("cancel-\(id)"))
-                .help("Cancel this session")
-                .transition(.opacity)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 230)
+
+                if session.isActive {
+                    Button {
+                        model.sheet = .cancelSession(id)
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.secondaryAction)
+                    .disabled(model.inFlight.contains("cancel-\(id)"))
+                    .help("Cancel this session")
+                    .transition(.opacity)
+                }
             }
             IconButton(symbol: model.appearanceMode.symbol,
                        help: "Appearance: \(model.appearanceMode.label) (click to switch)") {
@@ -292,6 +429,7 @@ struct Sidebar: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 NewSessionRow()
+                NavRow(symbol: "cpu", title: "Agent Screen", selection: .agentScreen)
                 NavRow(symbol: "gauge.with.dots.needle.33percent", title: "Overview", selection: .overview)
                 NavRow(symbol: "checkmark.shield", title: "Approvals", selection: .approvals,
                        count: model.overview?.pendingApprovals ?? 0)
@@ -469,11 +607,10 @@ struct SessionRow: View {
 
     var body: some View {
         let isSelected = model.selection == .session(session.id)
+        let changes = model.evidence[session.id]?.changes
         Button { withAnimation(Motion.snappy) { model.selection = .session(session.id) } } label: {
             HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
+                JiggyStatusRing(kind: .init(sessionState: session.state), size: 12)
                     .frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.title(for: session))
@@ -487,6 +624,9 @@ struct SessionRow: View {
                     }
                 }
                 Spacer(minLength: 6)
+                if let changes, changes.count > 0, !hovering {
+                    DiffBadge(added: changes.added.count + changes.modified.count, removed: changes.removed.count)
+                }
                 trailing
             }
             .padding(.leading, 12).padding(.trailing, 8)
@@ -757,7 +897,7 @@ struct ApprovalsView: View {
         } else if let approvals = model.approvals?.approvals, !approvals.isEmpty {
             ScrollView {
                 VStack(spacing: 12) {
-                    ForEach(approvals) { ApprovalCard(approval: $0) }
+                    ForEach(approvals) { BeautifulApprovalCard(approval: $0) }
                     Text("Each decision is one-use, scoped to its session, and recorded with your reason.")
                         .font(Theme.caption).foregroundStyle(Theme.subtle)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,9 +977,12 @@ struct SessionView: View {
 
     var body: some View {
         if let session = model.session(sessionId) {
-            if model.isTerminal(session.id) {
+            switch model.effectiveViewMode(for: session) {
+            case .agentScreen:
+                AgentScreenView(session: session)
+            case .terminals:
                 TerminalSessionView(session: session)
-            } else {
+            case .chat:
                 VStack(spacing: 0) {
                     Transcript(session: session, output: model.outputs[session.id], evidence: model.evidence[session.id])
                     Composer(session: session)
@@ -875,7 +1018,7 @@ struct Transcript: View {
                         OriginalChangedNotice(paths: changed)
                     }
                     if let prompt = model.launchedPrompts[session.id] {
-                        PromptBubble(text: prompt)
+                        BeautifulUserBubble(text: prompt)
                     }
                     HStack {
                         MetaLine(symbol: "play.circle",
@@ -976,23 +1119,20 @@ struct StreamEventView: View {
     var body: some View {
         switch event {
         case .text(let text):
-            MarkdownText(text: text, live: live)
+            BeautifulStreamingMarkdown(text: text, live: live)
         case .thinking(let text):
-            Disclosure(title: "Thinking", symbol: "brain", text: text, tint: Theme.muted)
+            BeautifulThinkingCard(text: text, live: live)
         case .tool(let name, let detail):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon(for: name)).font(.system(size: 11)).foregroundStyle(Theme.muted).frame(width: 14)
-                Text(name).font(Theme.small.weight(.semibold))
-                Text(detail).font(Theme.monoSmall).foregroundStyle(Theme.muted).lineLimit(2).textSelection(.enabled)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            BeautifulToolCallRow(name: name, detail: detail)
         case .toolResult(let text, let isError):
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Disclosure(title: isError ? "Tool error" : "Result", symbol: isError ? "xmark.octagon" : "arrow.turn.down.right",
-                           text: text, tint: isError ? .red : Theme.subtle, mono: true)
-                    .padding(.leading, 22)
+                BeautifulToolCallRow(
+                    name: isError ? "Tool error" : "Tool result",
+                    detail: text.split(separator: "\n").first.map(String.init) ?? "Output",
+                    resultText: text,
+                    isError: isError
+                )
+                .padding(.leading, 18)
             }
         case .status(let text):
             MetaLine(symbol: "circle.dashed", text: text)
@@ -1322,6 +1462,7 @@ struct Inspector: View {
     @Environment(AppModel.self) private var model
     let sessionId: String
     @State private var tab: Tab = .changes
+    @State private var drawerPane: String? = nil
 
     enum Tab { case changes, merkle, details }
 
@@ -1329,6 +1470,10 @@ struct Inspector: View {
         let evidence = model.evidence[sessionId]
         let memory = model.sessionMemories[sessionId]
         let session = model.session(sessionId)
+        let panes = model.panes[sessionId] ?? []
+        let viewMode = session.map { model.effectiveViewMode(for: $0) } ?? .chat
+        let hasEmbeddedTerminal = viewMode != .terminals && (model.isTerminal(sessionId) || !panes.isEmpty)
+
         VStack(spacing: 0) {
             GitHeader(context: evidence?.gitContext, state: session?.state)
             HStack(spacing: 4) {
@@ -1344,14 +1489,104 @@ struct Inspector: View {
                 if let integrity = evidence?.integrity { IntegritySeal(integrity: integrity) }
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
-            switch tab {
-            case .changes: ChangesList(evidence: evidence)
-            case .merkle: MerkleEvidenceView(evidence: evidence, memory: memory)
-            case .details:
-                if let session { DetailsList(session: session, context: evidence?.gitContext) }
+            Group {
+                switch tab {
+                case .changes: ChangesList(evidence: evidence)
+                case .merkle: MerkleEvidenceView(evidence: evidence, memory: memory)
+                case .details:
+                    if let session { DetailsList(session: session, context: evidence?.gitContext) }
+                }
+            }
+            .frame(maxHeight: .infinity)
+
+            if let session, hasEmbeddedTerminal {
+                HLine()
+                EmbeddedTerminalDrawer(session: session, panes: panes, selectedPane: $drawerPane)
             }
         }
-        .background(Theme.sidebar)
+        .background(Theme.surface.opacity(0.45))
+    }
+}
+
+/// Embedded tabbed terminal drawer in the right Inspector (Image 5).
+struct EmbeddedTerminalDrawer: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    let panes: [AgentPane]
+    @Binding var selectedPane: String?
+
+    var body: some View {
+        let displayPanes = panes.isEmpty
+            ? [AgentPane(pane: "0", profileId: session.profileId, name: "Terminal",
+                         status: session.isActive ? "working" : "done", exitCode: nil)]
+            : panes
+        let activePane = selectedPane.flatMap { id in displayPanes.first { $0.pane == id } } ?? displayPanes.first!
+
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 2) {
+                        ForEach(displayPanes) { pane in
+                            let on = pane.pane == activePane.pane
+                            Button {
+                                withAnimation(Motion.fade) { selectedPane = pane.pane }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    PaneStatusDot(status: pane.status)
+                                    Text(displayPanes.count > 1 ? "\(pane.name)" : "Terminal")
+                                        .font(Theme.caption.weight(on ? .semibold : .regular))
+                                        .foregroundStyle(on ? Theme.foreground : Theme.muted)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Theme.border : .clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.never)
+
+                Button {
+                    withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = .terminals }
+                } label: {
+                    JiggyIcon(symbol: "arrow.up.left.and.arrow.down.right", size: 10.5, effect: .wiggle, tint: Theme.muted)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("Expand to Herdr multi-terminal grid")
+
+                Button {
+                    withAnimation(Motion.snappy) { model.showsTerminalDrawer.toggle() }
+                } label: {
+                    Image(systemName: model.showsTerminalDrawer ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(model.showsTerminalDrawer ? "Collapse terminal drawer" : "Expand terminal drawer")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .background(Theme.surface)
+
+            if model.showsTerminalDrawer {
+                HLine()
+                TerminalPane(
+                    sessionId: session.id,
+                    pane: activePane.pane,
+                    live: session.isActive && activePane.status != "done" && activePane.closed != true,
+                    focused: false
+                )
+                .id("drawer-\(session.id)-\(activePane.pane)")
+                .padding(.leading, 8)
+                .padding(.top, 4)
+                .background(Theme.background)
+                .frame(height: 220)
+            }
+        }
     }
 }
 

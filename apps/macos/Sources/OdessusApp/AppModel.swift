@@ -55,13 +55,21 @@ final class AppModel {
     var pendingPipeline: (repository: String, stages: [PipelineStageSpec], objective: String, customNeeds: CustomPolicyNeedsRequest?)?
     private var pollCount = 0
 
-    /// User-selected appearance (System / Light / Dark), synced to window & SwiftTerm.
+    /// User-selected appearance (Light default, plus Dark / Auto), synced to window & SwiftTerm.
     var appearanceMode: AppearanceMode = AppearanceMode(
-        rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "system"
-    ) ?? .system {
+        rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "light"
+    ) ?? .light {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: "appearanceMode")
         }
+    }
+
+    var sessionViewMode: [String: SessionViewMode] = [:]
+    var showsTerminalDrawer = true
+
+    func effectiveViewMode(for session: ManagedSession) -> SessionViewMode {
+        if let explicit = sessionViewMode[session.id] { return explicit }
+        return isTerminal(session.id) ? .terminals : .chat
     }
 
     var sidebarSearch = ""
@@ -285,8 +293,17 @@ struct SessionDraft: Equatable {
     var pipelineProfileIds: [String] = []
 }
 
+enum SessionViewMode: String, CaseIterable, Identifiable, Sendable {
+    case chat = "Chat"
+    case agentScreen = "Agent Screen"
+    case terminals = "Terminals"
+
+    var id: String { rawValue }
+}
+
 enum Selection: Hashable {
     case newSession
+    case agentScreen
     case overview
     case approvals
     case session(String)

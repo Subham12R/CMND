@@ -287,4 +287,21 @@ final class PipelineAndMemoryClientTests: XCTestCase {
         XCTAssertEqual(box.params?["objective"], .string("Ship UI"))
         await client.close()
     }
+
+    func testStartControlStore() async throws {
+        let box = ParamsBox()
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            box.set(method, params)
+            if method == "store_start" { return [ok(id, #"{"status":"ready"}"#)] }
+            return [ok(id, #"{"status":"blocked"}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+
+        let result = try await client.startControlStore()
+        XCTAssertEqual(result.status, "ready")
+        XCTAssertEqual(box.method, "store_start")
+        await client.close()
+    }
 }

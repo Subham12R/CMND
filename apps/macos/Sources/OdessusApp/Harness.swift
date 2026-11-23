@@ -242,16 +242,25 @@ struct NewSessionView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             Spacer()
-            VStack(spacing: 14) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 52, weight: .thin))
-                    .foregroundStyle(Theme.subtle.opacity(0.65))
+            VStack(spacing: 16) {
+                JiggyIcon(symbol: "shield.lefthalf.filled", size: 42, weight: .light, effect: .wiggle, tint: Theme.accent)
+                    .padding(14)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.border))
                 Text(greeting)
                     .font(.system(size: 24, weight: .semibold, design: .default))
                     .multilineTextAlignment(.center)
-                Text("Unified Merkle session memory connects every harness stage automatically.")
+                Text("Supervise coding agents with unified Merkle memory, live Agent Screen tracing, and deterministic policy.")
                     .font(Theme.small)
                     .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 520)
+
+                BeautifulSuggestionsStrip { prompt in
+                    withAnimation(Motion.snappy) { model.draft.prompt = prompt }
+                }
+                .frame(maxWidth: 740)
+                .padding(.top, 8)
             }
             .padding(.horizontal, 24)
             Spacer()
@@ -381,20 +390,53 @@ struct HarnessComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showsProject || (showsCustomNeeds && model.draft.pipelineProfileIds.count >= 2) {
-                HStack(spacing: 10) {
-                    if showsProject {
-                        ProjectMenu(repository: $repository)
+            if showsProject || (showsCustomNeeds && hasActiveCustomNeeds) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        if showsProject {
+                            ProjectMenu(repository: $repository)
+                            if let repo = repository {
+                                let repoName = URL(fileURLWithPath: repo).lastPathComponent
+                                BeautifulContextChip(
+                                    symbol: "folder.fill",
+                                    symbolColor: Theme.amber,
+                                    title: repoName.isEmpty ? repo : repoName,
+                                    badges: ["WORKSPACE", repositoryIssue == nil ? "READY" : "MISSING"],
+                                    summaryTitle: "Target Repository Copy",
+                                    summaryBody: repo
+                                )
+                            }
+                        }
+                        if showsCustomNeeds, model.draft.pipelineProfileIds.count >= 2 {
+                            pipelineBanner
+                        }
+                        if showsCustomNeeds, model.draft.preset != "auto_route" {
+                            BeautifulContextChip(
+                                symbol: "slider.horizontal.3",
+                                symbolColor: Theme.accent,
+                                title: model.draft.preset.replacingOccurrences(of: "_", with: " "),
+                                onRemove: { model.draft.preset = "auto_route" }
+                            )
+                        }
+                        if showsCustomNeeds, !model.draft.customAllowHosts.isEmpty {
+                            BeautifulContextChip(
+                                symbol: "network",
+                                symbolColor: Theme.added,
+                                title: "\(model.draft.customAllowHosts.count) allowed host(s)",
+                                badges: model.draft.customAllowHosts,
+                                summaryTitle: "Explicit Egress Allowlist",
+                                summaryBody: model.draft.customAllowHosts.joined(separator: "\n"),
+                                onRemove: { model.draft.customAllowHosts.removeAll() }
+                            )
+                        }
+                        if let issue = repositoryIssue {
+                            Text(issue).font(Theme.caption).foregroundStyle(Theme.amber).transition(.opacity)
+                        }
                     }
-                    if showsCustomNeeds, model.draft.pipelineProfileIds.count >= 2 {
-                        pipelineBanner
-                    }
-                    Spacer()
-                    if let issue = repositoryIssue {
-                        Text(issue).font(Theme.caption).foregroundStyle(.orange).transition(.opacity)
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                 }
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
+                .scrollIndicators(.never)
                 HLine()
             }
             ZStack(alignment: .topLeading) {

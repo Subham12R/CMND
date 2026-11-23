@@ -320,4 +320,9 @@ extension AdapterClient {
     public func startContainerRuntime() async throws -> TerminalWriteResult {
         try await request("runtime_start", timeout: .seconds(20)).decode()
     }
+
+    /// Starts local PostgreSQL 17 (`brew services start postgresql@17`) and initializes schema.
+    public func startControlStore() async throws -> TerminalWriteResult {
+        try await request("store_start", timeout: .seconds(25)).decode()
+    }
 }

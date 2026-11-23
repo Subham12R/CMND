@@ -183,6 +183,17 @@ extension AppModel {
         }
     }
 
+    func startControlStore() async {
+        guard let result = await performAction("store-start", { try await $0.startControlStore() }) else { return }
+        if result.status == "ready" {
+            await refresh()
+            await loadProfiles()
+            notify(.success, "PostgreSQL control store is ready")
+        } else {
+            notify(.failure, "Couldn't start PostgreSQL", detail: result.reason)
+        }
+    }
+
     // MARK: Titles
 
     /// A readable title: the first line of the prompt typed in this app
