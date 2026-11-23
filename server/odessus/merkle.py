@@ -608,6 +608,45 @@ class MerkleTree:
             for p in target_tree._files:
                 restore_file(p)
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "root_hash": self.root_hash,
+            "dirs": {
+                d: {name: list(entry) for name, entry in entries.items()}
+                for d, entries in self._dirs.items()
+            },
+            "dir_hashes": self._dir_hashes,
+            "files": self._files,
+            "skipped": list(self.skipped),
+            "mtimes": {p: list(m) for p, m in self._mtimes.items()},
+            "file_chunks": {p: list(chunks) for p, chunks in self._file_chunks.items()},
+            "symlinks": self._symlinks,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], *, root_path: Path | None = None) -> "MerkleTree":
+        dirs = {
+            d: {name: (entry[0], entry[1]) for name, entry in entries.items()}
+            for d, entries in data.get("dirs", {}).items()
+        }
+        mtimes = {
+            p: (int(m[0]), int(m[1])) for p, m in data.get("mtimes", {}).items()
+        }
+        file_chunks = {
+            p: tuple(chunks) for p, chunks in data.get("file_chunks", {}).items()
+        }
+        return cls(
+            root_hash=str(data["root_hash"]),
+            _dirs=dirs,
+            _dir_hashes=dict(data.get("dir_hashes", {})),
+            _files=dict(data.get("files", {})),
+            skipped=tuple(data.get("skipped", ())),
+            _mtimes=mtimes,
+            _file_chunks=file_chunks,
+            _symlinks=dict(data.get("symlinks", {})),
+            _root_path=root_path,
+        )
+
     def simhash(self) -> int:
         """64-bit similarity hash over file content hashes (rename-insensitive)."""
         if not self._files:

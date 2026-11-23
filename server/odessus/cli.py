@@ -277,6 +277,51 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument("path", type=Path, help="session or evidence directory")
     verify_parser.add_argument("--json", action="store_true")
 
+    tree_cmd = commands.add_parser(
+        "tree",
+        help="inspect workspace Merkle tree, error provenance, and rollback",
+    )
+    tree_sub = tree_cmd.add_subparsers(dest="tree_command", required=True)
+
+    trace_error_parser = tree_sub.add_parser(
+        "trace-error",
+        help="trace error provenance and culprit chunks in active session",
+    )
+    trace_error_parser.add_argument(
+        "workspace",
+        type=Path,
+        nargs="?",
+        default=Path("."),
+        help="workspace directory (default: current directory)",
+    )
+    trace_error_parser.add_argument(
+        "--workspace",
+        dest="workspace_flag",
+        type=Path,
+        default=None,
+        help="workspace directory",
+    )
+    trace_error_parser.add_argument("--json", action="store_true")
+
+    rollback_parser = tree_sub.add_parser(
+        "rollback",
+        help="rollback workspace to a previous merkle root",
+    )
+    rollback_parser.add_argument("root_hash", help="merkle root hash to roll back to")
+    rollback_parser.add_argument(
+        "relative_path",
+        nargs="?",
+        default=None,
+        help="optional relative path to roll back",
+    )
+    rollback_parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=Path("."),
+        help="workspace directory (default: current directory)",
+    )
+    rollback_parser.add_argument("--json", action="store_true")
+
     commands.add_parser(
         "tui-adapter",
         help=argparse.SUPPRESS,
@@ -1199,9 +1244,120 @@ def run_evidence_verify(args) -> int:
     return EXIT_OK if report["valid"] else EXIT_FAILED
 
 
+def run_tree_trace_error(args) -> int:
+    from odessus.session_memory import SessionMemory, load_tree_snapshot
+
+    workspace_arg = getattr(args, "workspace_flag", None) or args.workspace
+    workspace = Path(workspace_arg).expanduser().resolve()
+    memory = SessionMemory.load(workspace)
+    if memory is None:
+        if args.json:
+            _print_json({"error": f"no session memory found in {workspace}", "has_error": False})
+        else:
+            print(f"No session memory found in {workspace}", file=sys.stderr)
+        return EXIT_FAILED
+
+    prov = memory.error_provenance
+    if not prov or not prov.has_error:
+        if args.json:
+            _print_json({"has_error": False, "session_id": memory.session_id})
+        else:
+            print(f"No error provenance recorded in active session ({memory.session_id}).")
+        return EXIT_OK
+
+    harness = None
+    if prov.failed_stage is not None:
+        for s in memory.stage_history:
+            if s.index == prov.failed_stage:
+                harness = s.profile_name
+                break
+
+    culprit_paths = list(prov.culprit_paths)
+    culprit_chunks = list(prov.culprit_chunk_hashes)
+
+    if not culprit_chunks and culprit_paths:
+        tree = load_tree_snapshot(workspace, memory.merkle_root)
+        if tree is not None:
+            culprit_chunks = list(tree.trace_error(tuple(culprit_paths)))
+
+    doc = {
+        "has_error": True,
+        "session_id": memory.session_id,
+        "failed_stage": prov.failed_stage,
+        "harness": harness,
+        "exit_code": prov.exit_code,
+        "culprit_paths": culprit_paths,
+        "culprit_chunk_hashes": culprit_chunks,
+        "error_excerpt": prov.error_excerpt,
+    }
+
+    if args.json:
+        _print_json(doc)
+    else:
+        print(f"Error trace for session {memory.session_id}:")
+        print(
+            f"  Failed stage: {prov.failed_stage} (harness: {harness or 'unknown'}, exit code: {prov.exit_code})"
+        )
+        paths_str = ", ".join(culprit_paths) if culprit_paths else "none"
+        print(f"  Culprit paths: {paths_str}")
+        chunks_str = ", ".join(culprit_chunks) if culprit_chunks else "none"
+        print(f"  Culprit chunks: {chunks_str}")
+        if prov.error_excerpt:
+            print(f"  Error excerpt:\n    {prov.error_excerpt}")
+
+    return EXIT_OK
+
+
+def run_tree_rollback(args) -> int:
+    from odessus.session_memory import SessionMemory, load_tree_snapshot
+
+    workspace = args.workspace.expanduser().resolve()
+    root_hash = args.root_hash.strip()
+    relative_path = args.relative_path
+
+    tree = load_tree_snapshot(workspace, root_hash)
+    if tree is None:
+        msg = f"tree snapshot not found for root: {root_hash}"
+        if args.json:
+            _print_json({"error": msg, "status": "error", "root_hash": root_hash})
+        else:
+            print(f"Error: {msg}", file=sys.stderr)
+        return EXIT_FAILED
+
+    try:
+        tree.rollback(workspace, relative_path)
+    except Exception as err:
+        if args.json:
+            _print_json({"error": str(err), "status": "error", "root_hash": root_hash})
+        else:
+            print(f"Rollback failed: {err}", file=sys.stderr)
+        return EXIT_FAILED
+
+    memory = SessionMemory.load(workspace)
+    if memory is not None:
+        memory.merkle_root = root_hash
+        if relative_path is None:
+            memory.clear_error()
+        memory.save(workspace)
+
+    if args.json:
+        _print_json({
+            "status": "ok",
+            "root_hash": root_hash,
+            "relative_path": relative_path,
+        })
+    else:
+        path_suffix = f" (path: {relative_path})" if relative_path else ""
+        print(f"Rolled back workspace to {root_hash}{path_suffix}")
+
+    return EXIT_OK
+
+
 HANDLERS = {
     ("doctor",): run_doctor,
     ("evidence", "verify"): run_evidence_verify,
+    ("tree", "trace-error"): run_tree_trace_error,
+    ("tree", "rollback"): run_tree_rollback,
     ("profile",): run_profile,
     ("decide",): run_decide,
     ("wasm", "probe"): run_wasm_probe,
@@ -1243,6 +1399,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) + (
         (args.evidence_command,)
         if args.command == "evidence"
+        else ()
+    ) + (
+        (args.tree_command,)
+        if args.command == "tree"
         else ()
     )
 
