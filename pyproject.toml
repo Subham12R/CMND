@@ -6,11 +6,21 @@ build-backend = "setuptools.build_meta"
 name = "cmnd"
 version = "0.1.0"
 description = "CMND — Command center for all your harnesses"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Subham Karmakar" }]
+keywords = ["ai", "agents", "cli", "harness", "sandbox", "merkle", "supervision", "macos"]
 requires-python = ">=3.11"
 dependencies = [
     "psycopg[binary]>=3.2,<4",
     "wasmtime",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Subham12R/CMND"
+Repository = "https://github.com/Subham12R/CMND.git"
+Issues = "https://github.com/Subham12R/CMND/issues"
+Changelog = "https://github.com/Subham12R/CMND/blob/master/CHANGELOG.md"
 
 [project.scripts]
 cmnd = "cmnd.cli:main"

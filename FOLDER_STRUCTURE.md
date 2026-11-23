@@ -11,7 +11,12 @@ CMND/
 ├── README.md                  # System overview, architecture flows, quick start, and reference index
 ├── FOLDER_STRUCTURE.md        # This repository structure guide
 ├── TEST.md                    # Multi-language testing matrix, invariants, and integration proofs
-├── LICENSE                    # Proprietary license (All Rights Reserved — not open source)
+├── LICENSE                    # MIT License (open source)
+├── CONTRIBUTING.md            # Contribution guidelines & security invariants
+├── CODE_OF_CONDUCT.md         # Contributor Covenant v2.1
+├── SECURITY.md                # Vulnerability reporting & security boundaries
+├── CHANGELOG.md               # Release history
+├── .github/                   # GitHub issue forms & pull request template
 ├── pyproject.toml             # Python package metadata, dependencies, `cmnd` CLI entry point, pytest config
 ├── uv.lock                    # Locked Python dependency versions
 ├── .mcp.json                  # Local MCP tooling configuration

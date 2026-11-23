@@ -11,7 +11,11 @@ Unified index of all operator guides, architectural references, research notes, 
 | [`README.md`](../README.md) | System overview, architecture diagrams, feature flows, quick start, configuration, and known limitations |
 | [`FOLDER_STRUCTURE.md`](../FOLDER_STRUCTURE.md) | Directory map covering `apps/`, `server/`, `runtimes/`, `scripts/`, `tests/`, and `docs/` |
 | [`TEST.md`](../TEST.md) | Multi-language testing guide, unit vs integration rules, and exact commands across Python, Swift, Bun, and Go |
-| [`LICENSE`](../LICENSE) | Proprietary software license (All Rights Reserved — not open source) |
+| [`LICENSE`](../LICENSE) | MIT open-source license |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, coding standards, and security invariants |
+| [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) | Contributor Covenant v2.1 |
+| [`SECURITY.md`](../SECURITY.md) | Vulnerability disclosure policy and security scope |
+| [`CHANGELOG.md`](../CHANGELOG.md) | Version and release history |
 
 ---
 
