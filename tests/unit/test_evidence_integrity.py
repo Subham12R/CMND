@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.evidence import REDACTED, EvidenceWriter, verify_evidence
-from odessus.host_process import trusted_host_environment
-from odessus.workspace import create_workspace, is_secret_file_name
+from cmnd.evidence import REDACTED, EvidenceWriter, verify_evidence
+from cmnd.host_process import trusted_host_environment
+from cmnd.workspace import create_workspace, is_secret_file_name
 
 
 class RedactionTests(unittest.TestCase):
@@ -125,14 +125,14 @@ class TrustedHostEnvironmentTests(unittest.TestCase):
     def test_operator_can_extend_by_name(self):
         env = trusted_host_environment({
             "HOME": "/h", "OPENAI_API_KEY": "sk",
-            "ODESSUS_TRUSTED_HOST_ENV_ALLOW": "OPENAI_API_KEY, ",
+            "CMND_TRUSTED_HOST_ENV_ALLOW": "OPENAI_API_KEY, ",
         })
         self.assertEqual(env, {"HOME": "/h", "OPENAI_API_KEY": "sk"})
 
 
 class CliTests(unittest.TestCase):
     def test_evidence_verify_exit_codes(self):
-        from odessus.cli import EXIT_FAILED, EXIT_OK, main
+        from cmnd.cli import EXIT_FAILED, EXIT_OK, main
 
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp) / "evidence"
@@ -143,7 +143,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(main(["evidence", "verify", tmp, "--json"]), EXIT_FAILED)
 
     def test_doctor_readiness_only_counts_required_failures(self):
-        from odessus.doctor import Check, ready, run_checks
+        from cmnd.doctor import Check, ready, run_checks
 
         def optional_fail():
             return Check("docker", "fail", "down")

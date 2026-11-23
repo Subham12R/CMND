@@ -2,8 +2,10 @@ import unittest
 from pathlib import Path
 from uuid import UUID
 
-from odessus.models import (
+from cmnd.models import (
     BackendKind,
+    CustomPolicyNeeds,
+    ExecutionPreset,
     ExecutionTier,
     FileSystemAccess,
     NetworkAccess,
@@ -14,8 +16,14 @@ from odessus.models import (
     AgentProfileReadiness,
     ExecutionMode,
     IsolationMode,
+    WorkKind,
 )
-from odessus.policy import decide, decide_trusted_host
+from cmnd.policy import (
+    classify_prompt_requirements,
+    decide,
+    decide_trusted_host,
+    decide_with_preset,
+)
 
 
 def fixture_profile() -> RepositoryProfile:
@@ -267,6 +275,121 @@ class Tier2BackendSelectionTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+
+
+class PromptAwarePolicyTests(unittest.TestCase):
+    def test_classify_prompt_requirements_read_only(self):
+        assessment = classify_prompt_requirements(
+            "Review and audit the authentication middleware for leaks"
+        )
+        self.assertEqual(assessment.work_kind, WorkKind.READ_ONLY)
+        self.assertEqual(assessment.requirements.filesystem, FileSystemAccess.READ_ONLY)
+        self.assertEqual(assessment.requirements.network, NetworkAccess.NONE)
+        self.assertEqual(assessment.suggested_harness_role, "architect")
+
+    def test_classify_prompt_requirements_network_sync_synthesizes_hosts(self):
+        assessment = classify_prompt_requirements(
+            "pip install requests and run pytest on api client"
+        )
+        self.assertEqual(assessment.work_kind, WorkKind.NETWORK_SYNC)
+        self.assertEqual(assessment.requirements.network, NetworkAccess.ALLOWLISTED)
+        self.assertTrue(assessment.requirements.package_install)
+        self.assertIn("pypi.org:443", assessment.suggested_hosts)
+        self.assertEqual(assessment.suggested_preset, ExecutionPreset.DOCKER_SANDBOX)
+
+    def test_classify_prompt_requirements_execution_and_edit(self):
+        exec_assess = classify_prompt_requirements("Run swift test and compile the app")
+        self.assertEqual(exec_assess.work_kind, WorkKind.EXECUTION)
+        self.assertTrue(exec_assess.requirements.compiler)
+        self.assertEqual(exec_assess.suggested_harness_role, "verifier")
+
+        edit_assess = classify_prompt_requirements("Refactor session_memory.py to add diffs")
+        self.assertEqual(edit_assess.work_kind, WorkKind.WORKSPACE_EDIT)
+        self.assertEqual(edit_assess.requirements.filesystem, FileSystemAccess.SCOPED_WRITE)
+        self.assertEqual(edit_assess.suggested_harness_role, "implementer")
+
+    def test_custom_needs_overrides_duration_memory_and_airgap(self):
+        needs = CustomPolicyNeeds(
+            preset=ExecutionPreset.AIRGAPPED,
+            allow_hosts=("api.example.com:443",),
+            max_duration_seconds=600,
+            max_memory_mb=2048,
+        )
+        assessment = classify_prompt_requirements(
+            "npm install lodash", custom_needs=needs
+        )
+        self.assertEqual(assessment.requirements.network, NetworkAccess.NONE)
+        self.assertEqual(assessment.requirements.max_duration_seconds, 600)
+        self.assertEqual(assessment.requirements.max_memory_mb, 2048)
+        self.assertEqual(assessment.suggested_preset, ExecutionPreset.AIRGAPPED)
+
+    def test_decide_with_preset_trusted_host_normalizes_network(self):
+        agent = fixture_agent_profile()
+        decision = decide_with_preset(
+            ExecutionPreset.TRUSTED_HOST,
+            TaskRequirements(network=NetworkAccess.NONE),
+            agent_profile=agent,
+            launch_acknowledged=True,
+        )
+        self.assertEqual(decision.selected_tier, ExecutionTier.TRUSTED_HOST)
+        self.assertEqual(decision.selected_backend, BackendKind.TRUSTED_HOST)
+
+    def test_decide_with_preset_airgapped_and_docker_and_sbx(self):
+        air = decide_with_preset(
+            ExecutionPreset.AIRGAPPED,
+            TaskRequirements(shell=True, network=NetworkAccess.ALLOWLISTED),
+            available_tier2_backends=(BackendKind.DOCKER, BackendKind.DOCKER_SANDBOX),
+        )
+        self.assertEqual(air.selected_backend, BackendKind.DOCKER)
+
+        container = decide_with_preset(
+            ExecutionPreset.CONTAINER_DOCKER,
+            TaskRequirements(network=NetworkAccess.HOST_DEFAULT),
+            available_tier2_backends=(BackendKind.DOCKER,),
+        )
+        self.assertEqual(container.selected_backend, BackendKind.DOCKER)
+
+        sbx = decide_with_preset(
+            ExecutionPreset.DOCKER_SANDBOX,
+            TaskRequirements(shell=True, network=NetworkAccess.NONE, agent_cli=True),
+            available_tier2_backends=(BackendKind.DOCKER, BackendKind.DOCKER_SANDBOX),
+        )
+        self.assertEqual(sbx.selected_backend, BackendKind.DOCKER_SANDBOX)
+
+        sbx_missing = decide_with_preset(
+            ExecutionPreset.DOCKER_SANDBOX,
+            TaskRequirements(shell=True, network=NetworkAccess.ALLOWLISTED),
+            available_tier2_backends=(BackendKind.DOCKER,),
+        )
+        self.assertEqual(sbx_missing.selected_tier, ExecutionTier.BLOCKED)
+        self.assertIn("container fallback", " ".join(sbx_missing.reasons))
+
+    def test_decide_with_preset_high_sensitivity_never_downgrades(self):
+        agent = fixture_agent_profile()
+        decision = decide_with_preset(
+            ExecutionPreset.AUTO_ROUTE,
+            TaskRequirements(
+                shell=True,
+                network=NetworkAccess.ALLOWLISTED,
+                sensitivity=Sensitivity.HIGH,
+            ),
+            agent_profile=agent,
+            launch_acknowledged=True,
+            approval_granted=True,
+            available_tier2_backends=(BackendKind.DOCKER, BackendKind.DOCKER_SANDBOX),
+        )
+        self.assertEqual(decision.selected_tier, ExecutionTier.BLOCKED)
+
+    def test_decide_with_preset_stage_pipeline(self):
+        agent = fixture_agent_profile()
+        decision = decide_with_preset(
+            ExecutionPreset.STAGE_PIPELINE,
+            TaskRequirements(),
+            agent_profile=agent,
+            launch_acknowledged=True,
+        )
+        self.assertEqual(decision.selected_tier, ExecutionTier.TRUSTED_HOST)
+        self.assertIn("consecutive multi-harness pipeline", decision.reasons)
 
 
 if __name__ == "__main__":

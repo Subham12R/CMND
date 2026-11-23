@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in CMND
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please do **not** open a public issue — use [GitHub Security Advisories](https://github.com/Subham12R/CMND/security/advisories/new) instead.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Python Control Plane (server/cmnd)
+        - Native macOS App (apps/macos)
+        - OpenTUI Shell (apps/tui)
+        - Docker / Egress Proxy (runtimes/egress-proxy)
+        - Docker Sandboxes (sbx)
+        - Apple Virtualization / Guest Agent (runtimes/apple-vm, runtimes/guest-agent)
+        - Documentation / Scripts
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands, UI steps, or minimal test case.
+      placeholder: |
+        1. Run `uv run cmnd ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS version, Python / Swift / Bun / Go versions, and output of `uv run cmnd doctor` (redact any secrets).
+      placeholder: |
+        - macOS:
+        - Python / uv:
+        - Docker / OrbStack:
+        - `uv run cmnd doctor` output:

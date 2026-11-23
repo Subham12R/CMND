@@ -1,10 +1,10 @@
 import subprocess
 import unittest
 
-from odessus.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
-from odessus.host_capabilities import HostBackendReport
-from odessus.local_backends import prepare_local_backends
-from odessus.models import IsolationMode
+from cmnd.container_runtime import ContainerRuntimeKind, ContainerRuntimeReport
+from cmnd.host_capabilities import HostBackendReport
+from cmnd.local_backends import prepare_local_backends
+from cmnd.models import IsolationMode
 
 
 HOST_REPORT = HostBackendReport(

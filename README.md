@@ -1,278 +1,260 @@
-# Odessus
+<div align="center">
 
-Odessus is a local execution and supervision plane for coding-agent work. It
-keeps deterministic policy, evidence, disposable workspaces, and runtime
-selection separate from the agent CLI that proposes work.
+# CMND
 
-## Why Odessus
+### Command center for all your harnesses.
 
-Codex and Claude Code each sandbox themselves, each in their own way, and each
-keeps its own logs. That is fine for one agent and useless for comparing or
-governing several. Odessus works one level up:
+A local-first execution and supervision plane for coding-agent CLIs (`claude`, `codex`, `gemini`, `opencode`, `pi`, `agy`, or custom binaries) — with deterministic policy, isolated runtimes, hash-chained evidence, and unified Merkle session memory.
 
-- **Cross-CLI policy.** One deterministic policy decides where any agent CLI
-  (claude, codex, gemini, opencode, pi, agy, or your own) may run, with what
-  network and which secrets, before it starts.
-- **Truthful isolation labels.** A session is labelled with the boundary that
-  actually ran it: trusted host, container, or microVM. Never stronger, and an
-  unavailable backend blocks instead of quietly downgrading.
-- **Shared, tamper-evident evidence.** Every session, whatever the agent, writes
-  the same evidence: decision, git context, changed paths, output, and a
-  hash-chained `events.jsonl` that also pins every artifact's SHA-256.
-  `odessus evidence verify <session>` detects any edit, reorder or deletion.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](apps/macos/Package.swift)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)](apps/macos/)
+[![TypeScript / Bun](https://img.shields.io/badge/Bun-1.4%2B-f9f1e1?logo=bun&logoColor=black)](apps/tui/package.json)
+[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](runtimes/egress-proxy/go.mod)
 
-A local router can suggest which agent fits a task. It is advisory only: policy
-decides where it runs.
+[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
-## Repository layout
+</div>
 
-```text
-server/odessus/       Production Python package
-  control_store.py    PostgreSQL + pgvector readiness boundary
-  *_executor.py       Wasmtime, Docker, Docker Sandboxes, Apple VM, and Firecracker adapters
-  merkle.py           Merkle fingerprint, diff, simhash, chunking
-  git_context.py      Read-only git base and pull-request stack context
-odessus-app/            Native SwiftUI client (OdessusKit protocol client + app + probe)
-apple-virtualization-helper/  Signed macOS Virtualization.framework helper
-guest-agent/            Linux arm64 AF_VSOCK guest agent
-tests/unit/           Fast deterministic tests; no real runtime required
-tests/integration/    Environment-gated real-runtime proofs
-tests/fixtures/       Repositories, task JSON, and harmless test data
-docs/                 Specs, Phase 1 plan, roadmap, and integration contract
-```
+---
 
-## Current implementation status
+## Why CMND?
 
-| Area | Status | How to check |
-| --- | --- | --- |
-| Wasmtime bounded inspection | Ready | Run the Wasmtime probe below. |
-| Container runtime | OrbStack preferred; probe locally | `uv run odessus docker doctor --json` |
-| Docker real isolated execution | Executor + enforced allowlisted path implemented; proof opt-in | Requires a locally materialized digest-pinned image and static egress proxy binary. |
-| Apple Virtualization.framework | Executor implemented; real proof opt-in | Signed helper and Linux arm64 guest assets are environment-owned; run the doctor before execution. |
-| Shared local backend probe | Ready | `odessus virtualization doctor --json` and the TUI overview report host readiness; Hyper-V/WSL2 execution is deferred. |
-| PostgreSQL + pgvector control store | Ready | Run the local-store check below. |
-| OpenTUI operator TUI | Phase 1 local operator surface | Bun/OpenTUI React shell wires profile discovery/probe/connect, explicit custom profiles, session launch/cancel, bounded output, approval decisions, and local skill/MCP manifest registration through versioned stdio; provider authentication and extension application remain unverified/adapter-gated. |
-| Docker Sandboxes (`sbx`) microVM | Executor implemented, opt-in (`ODESSUS_DOCKER_SANDBOX=1`); unproven | `uv run odessus sandbox doctor --json`; needs `sbx` installed and a tightened global `sbx policy`. |
-| Git/PR-base context | Implemented | Each session writes `git_context.json` (head, base, merge-base, dirty); no remote URLs recorded. |
-| Merkle change evidence | Implemented | Each executed session writes `changes.json` (added/removed/modified paths and root hashes, never contents). |
-| Native macOS app (SwiftUI) | Operator harness: launch, live streamed output, cancel, approvals, agent setup | `scripts/build-odessus-app.sh`, then open `dist/Odessus.app`; `cd odessus-app && swift test`. Trusted-host launches need an explicit per-run acknowledgement. |
-| Evidence integrity | Hash-chained events + artifact digests | `uv run odessus evidence verify <session-dir>` |
-| Hyper-V / WSL2 | Paused (scope freeze 2026-11-20) | No work until the Docker egress proof ships. |
-| Firecracker | Retired (scope freeze 2026-11-20) | Code retained but unrouted; no new work. |
+Running multiple coding-agent CLIs against real repositories usually means juggling disconnected terminal tabs, opaque permissions, lost context between tools, and zero audit trail.
 
-## Start local development
+**CMND** separates **policy, isolation, memory, and evidence** from the agent CLIs proposing code changes:
+
+- **Operator surfaces hold zero policy.** Neither the native macOS app (`apps/macos/`) nor the OpenTUI shell (`apps/tui/`) imports agent SDKs, stores provider credentials, or authorizes host access. Both speak strictly over version-1 JSON-lines stdio (`cmnd tui-adapter`).
+- **Fail-closed isolation.** Unavailable backends block with clear diagnostics instead of silently downgrading to host execution.
+- **Local-first control plane.** Policy enforcement, orchestration, Merkle memory, and audit storage run locally on your machine *(note: third-party cloud coding CLIs still send prompts to their own configured providers when allowed)*.
+
+---
+
+## Features
+
+- **Cross-CLI supervision & custom binaries** — Discover, probe (`--version`), connect, and run coding-agent CLIs (`claude`, `codex`, `gemini`, `opencode`, `pi`, `agy`) or any custom local executable without storing provider credentials in CMND profiles.
+- **Consecutive multi-harness pipelines (`StageSpec`)** — Chain multiple harnesses sequentially inside one `session_id` under single-writer `stage_lock` fencing so agents never stomp on each other's edits.
+- **Unified Merkle session memory (`.cmnd/session_memory.json`)** — Incremental SHA-256 Merkle DAG with `(st_mtime_ns, st_size)` subtree pruning and a bounded LRU chunk cache lets downstream harnesses pick up state directly without prompt dumping.
+- **Error provenance & safe rollback** — Failed stages pin non-zero exit codes to culprit files and line-bounded Merkle chunk digests (`cmnd tree trace-error`) and support targeted or full `cmnd tree rollback` while preserving secrets and `.cmnd/`.
+- **Prompt-aware policy & presets** — Deterministic classifier (`classify_prompt_requirements()`) maps prompts to `WorkKind` modes, synthesizes package/provider egress allowlists, and supports `ExecutionPreset` (`auto_route`, `safe_read_only`, `workspace_edit`, `network_sync`, `full_trusted`, `custom`).
+- **Truthful isolation tiers** — Accurately labels every run as `wasmtime`, `docker` (with static Go `host:port` CONNECT egress proxy), `docker_sandbox` (`sbx` `direct_mount` or `clone`), `apple_virtualization` (`Virtualization.framework` ARM64 Linux VM), or `trusted_host`.
+- **Hash-chained tamper-evident evidence** — Every session writes `decision.json`, `git_context.json`, `changes.json`, SHA-256 hash-chained `events.jsonl`, `result.json`, and transcripts; verify offline with `cmnd evidence verify <session>`.
+- **Native macOS app & OpenTUI shell** — Swift 6 / SwiftUI desktop workspace (`apps/macos/`) with Herder-style auto-tiling terminals, floating prompt composer, Merkle Inspector, and Light/Dark/Auto mode; plus a keyboard-first OpenTUI terminal UI (`apps/tui/`).
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **macOS 14+ (Apple Silicon)** *(primary target)*
+- **Python >= 3.11** with [`uv`](https://docs.astral.sh/uv/)
+- **PostgreSQL 17 + `pgvector`** *(for the local control store at `~/.cmnd/postgres-socket`)*
+- **Xcode / Swift 6** *(for `apps/macos/` and `runtimes/apple-vm/`)*
+- **Bun 1.4+** *(for `apps/tui/`)* & **Go 1.22+** *(for `runtimes/egress-proxy/` and `runtimes/guest-agent/`)*
+- **OrbStack** or Docker *(optional, for isolated container / `sbx` runs)*
+
+### 1. Clone & install
 
 ```bash
-cd /Users/subham/Dev/Odessus
+git clone https://github.com/Subham12R/CMND.git
+cd CMND
 uv sync
-uv run odessus doctor   # one report: every dependency, with the command that fixes each gap
+uv run cmnd doctor
 ```
 
-Start the already configured local PostgreSQL 17 service when it is not
-running:
+Start local PostgreSQL 17 (Unix socket only; TCP disabled):
 
 ```bash
 brew services start postgresql@17
 ```
 
-Start OrbStack from macOS before Docker work. Odessus addresses the `orbstack`
-context explicitly when it is running and never changes your global Docker
-context; another reachable Docker-compatible daemon is fallback. The doctor
-must be ready before a Docker task is attempted:
+### 2. Run a quick Wasmtime probe (no Docker required)
 
 ```bash
-uv run odessus docker doctor --json
-```
-
-Expected result while OrbStack is running:
-
-```json
-{"available": true, "runtime": "orbstack", "issues": []}
-```
-
-## Check whether local prerequisites are steady
-
-```bash
-PG17=/opt/homebrew/opt/postgresql@17/bin
-SOCKET="$HOME/.odessus/postgres-socket"
-
-# PostgreSQL is accepting Unix-socket connections.
-"$PG17/pg_isready" -h "$SOCKET" -d odessus
-
-# pgvector is installed; an empty first line confirms TCP listening is disabled.
-"$PG17/psql" -h "$SOCKET" -d odessus -Atqc \
-  "show listen_addresses; select extversion from pg_extension where extname = 'vector'"
-
-# Docker daemon is ready.
-uv run odessus docker doctor --json
-```
-
-A healthy PostgreSQL result ends with `0.8.6` (or a later installed pgvector
-version). PostgreSQL is intentionally Unix-socket-only; do not enable a TCP
-listener for Odessus.
-
-## Local OrbStack Docker with allowlisted egress
-
-Odessus never pulls images or changes the global Docker context. Materialize an
-approved image yourself, resolve its local immutable digest, and build the
-checked-in Linux arm64 egress proxy:
-
-```bash
-docker --context orbstack pull ubuntu:24.04
-uv run odessus docker pin --image ubuntu:24.04 --json
-scripts/build-docker-egress-proxy.sh
-```
-
-Configure only the destinations needed by the task. The default allowlist is
-empty; entries are exact `host:port` values:
-
-```bash
-export ODESSUS_DOCKER_IMAGE='ubuntu@sha256:<digest-from-docker-pin>'
-export ODESSUS_DOCKER_ALLOW_HOSTS='api.example.com:443'
-export ODESSUS_DOCKER_EGRESS_PROXY_BINARY="$PWD/dist/odessus-egress-proxy"
-```
-
-For an allowlisted task that declares `shell` or `native_processes`, run with
-`--exec`. The task container uses an internal Docker network and can leave it
-only through the per-session proxy; missing enforcement blocks the session.
-
-The real proof is opt-in and requires an image containing `sh` and `curl` plus
-`example.com:443` in the explicit allowlist:
-
-```bash
-ODESSUS_DOCKER_INTEGRATION=1 \
-  uv run --with pytest python -m pytest \
-  tests/integration/test_docker_integration.py -q
-```
-
-`docker pin` and Odessus execution never invoke `docker pull`.
-
-## Fast real-agent CLI MVP
-
-The shortest honest demo path is the trusted-host CLI runner. It launches the
-operator's already-installed agent executable (not a fake model), in a copied
-workspace, under the existing process supervisor, with bounded live output and
-evidence. Trusted-host is **not isolation**: the child inherits the user's
-normal host/network permissions and provider login.
-
-Discover the local profiles and their non-interactive launch templates:
-
-```bash
-uv run odessus agent discover --json
-```
-
-Run one real locally authenticated CLI; the acknowledgement is intentionally
-required:
-
-```bash
-uv run odessus agent run \
-  --agent codex \
-  --repository "$PWD" \
-  --prompt "Summarize the current MVP blockers in this repository." \
-  --confirm-trusted-host
-```
-
-The same command supports `pi`, `opencode`, `claude`, `agy` (Antigravity), and
-`gemini`. For an unlisted CLI such as a local `clot` executable, provide an
-explicit tokenized headless template:
-
-```bash
-uv run odessus agent run \
-  --executable "$(command -v clot)" \
-  --launch-arg=--print \
-  --launch-arg={prompt} \
-  --repository "$PWD" \
-  --prompt "Say which workspace you are operating in." \
-  --confirm-trusted-host
-```
-
-Use `--json` for automation; child output is streamed on stderr and stdout
-contains one final JSON result. The result points to `decision.json`,
-`events.jsonl`, bounded stdout/stderr, and `result.json`.
-
-For the TUI path, run `uv run odessus tui`, open `/profiles`, probe/connect
-with `p` then `c`, return with F1, acknowledge trusted-host with F6, and submit
-the prompt.
-
-## Run Odessus now
-
-A Wasmtime proof uses the committed harmless fixture repository and does not
-need Docker:
-
-```bash
-uv run odessus wasm probe \
+uv run cmnd wasm probe \
   --repository tests/fixtures/demo_repo \
   --task tests/fixtures/tasks/read_only.json \
   --json
 ```
 
-The control-store health seam can be checked directly; the TUI presents an
-unavailable state when this boundary is not ready:
+### 3. Discover & supervise a coding-agent CLI
 
 ```bash
-uv run python - <<'PY'
-from pathlib import Path
-from odessus.control_store import ControlStore
+# Discover locally installed coding CLIs
+uv run cmnd agent discover --json
 
-print(ControlStore(
-    socket_directory=Path.home() / ".odessus" / "postgres-socket",
-    database="odessus",
-).health())
-PY
+# Run one supervised trusted-host session (copied workspace + hash-chained evidence)
+uv run cmnd agent run \
+  --agent codex \
+  --repository "$PWD" \
+  --prompt "Summarize pending items." \
+  --confirm-trusted-host
 ```
 
-## Local Apple VM (opt-in)
-
-Build the signed helper and dependency-free Linux arm64 guest agent locally,
-then provide an ARM64 kernel and rootfs containing the guest agent:
+### 4. Launch the Native macOS App or OpenTUI
 
 ```bash
-scripts/build-apple-virtualization-helper.sh
-scripts/build-apple-guest-agent.sh
-export ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR=/absolute/path/to/odessus-apple-vm
-export ODESSUS_APPLE_VIRTUALIZATION_KERNEL=/absolute/path/to/Image
-export ODESSUS_APPLE_VIRTUALIZATION_ROOTFS=/absolute/path/to/rootfs.ext4
-uv run odessus virtualization doctor --json
+# Build and open the native macOS SwiftUI app (ad-hoc signed)
+./scripts/build-cmnd-app.sh
+open dist/CMND.app
+
+# Or launch the OpenTUI terminal interface
+uv run cmnd tui
 ```
 
-The integration proof is opt-in and runs only against those local assets:
+<details>
+<summary><strong>Isolated Docker execution with allowlisted egress</strong></summary>
 
 ```bash
-ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1 \
-  scripts/verify-apple-virtualization-helper.sh
+docker --context orbstack pull ubuntu:24.04
+uv run cmnd docker pin --image ubuntu:24.04 --json
+./scripts/build-docker-egress-proxy.sh
+
+export CMND_DOCKER_IMAGE='ubuntu@sha256:<digest-from-docker-pin>'
+export CMND_DOCKER_ALLOW_HOSTS='api.example.com:443'
+export CMND_DOCKER_EGRESS_PROXY_BINARY="$PWD/dist/cmnd-egress-proxy"
 ```
 
-No cloud VM, SSH transport, or guest network device is used. See
-[docs/apple-virtualization-assets.md](docs/apple-virtualization-assets.md).
+</details>
 
-## Tests
+---
+
+## Architecture
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│                 Operator Surfaces (Zero Policy Logic)                    │
+│   Native macOS SwiftUI App (apps/macos)  │  OpenTUI Shell (apps/tui)     │
+│   - Sidebar, Composer & Merkle Inspector │  - Command palette & panes    │
+│   - Herder PaneGrid + Light/Dark/Auto    │  - Keyboard workflows         │
+└────────────────────────────────────┬─────────────────────────────────────┘
+                                     │ Version-1 JSON-lines stdio
+                                     ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│               Python Control Plane (server/cmnd/)                        │
+│                                                                          │
+│  ┌───────────────┐   ┌──────────────┐   ┌─────────────────────────────┐  │
+│  │   stdio.py    │──▶│  policy.py   │──▶│      control_plane.py       │  │
+│  │  RPC router   │   │  & router.py │   │ stage_lock · PTY/subprocess │  │
+│  └───────────────┘   └──────────────┘   └──────────────┬──────────────┘  │
+│                                                        │                 │
+│     ┌──────────────────────┬───────────────────────────┼──────────────┐  │
+│     ▼                      ▼                           ▼              ▼  │
+│  merkle.py +         control_store.py            evidence.py      executors
+│  session_memory.py   (PostgreSQL 17 +           (hash-chained     - wasmtime
+│  (.cmnd/*.json)       pgvector Unix socket)      events.jsonl)    - docker + proxy
+│                                                                   - docker_sandbox
+│                                                                   - apple_vm + vsock
+│                                                                   - trusted_host
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### Execution Backends
+
+| Backend | Mechanism | Network Egress | Secret Injection | Status |
+| --- | --- | --- | --- | --- |
+| `wasmtime` | Embedded Wasmtime WASM sandbox | Disabled | None | Implemented |
+| `docker` | Hardened OCI container (`--cap-drop ALL`, RO rootfs, internal net) | Exact `host:port` allowlist via `egress-proxy` | Named keys (`~/.cmnd/secrets.env`) | Implemented & proven |
+| `docker_sandbox` | Docker Sandboxes (`sbx`) microVM (`direct_mount` / `clone`) | Verified global `sbx` deny-by-default policy | Named keys when configured | Opt-in (`sbx login`) |
+| `apple_virtualization` | macOS `Virtualization.framework` ARM64 Linux VM (`AF_VSOCK`) | No guest NIC | None | Opt-in local VM assets |
+| `trusted_host` | Copied repository workspace on host (allowlisted env) | Inherits host user | Uses host auth | Explicit confirmation |
+
+---
+
+## Project Layout
+
+```text
+CMND/
+├── apps/
+│   ├── macos/               # Swift 6 SwiftUI + SwiftTerm native app (CMNDKit, CMNDApp, CMNDProbe)
+│   └── tui/                 # Bun + React OpenTUI operator shell (cmnd tui)
+├── server/cmnd/             # Python control plane, policy, Merkle DAG, executors, CLI & stdio RPC
+├── runtimes/
+│   ├── apple-vm/            # Signed Virtualization.framework Swift helper (cmnd-apple-vm)
+│   ├── guest-agent/         # Static Linux arm64 Go guest command server (cmnd-guest)
+│   ├── egress-proxy/        # Static Linux arm64 Go HTTP/CONNECT allowlisted proxy (cmnd-egress-proxy)
+│   └── docker/              # Container image definitions
+├── scripts/                 # macOS app bundle, egress proxy, Apple VM & Docker proof scripts
+├── tests/                   # Offline Python unit tests (tests/unit/), integration proofs, fixtures
+├── docs/                    # Guides, architecture reference, research & design specs
+├── CONTRIBUTING.md          # Contribution workflow & security invariants
+├── SECURITY.md              # Vulnerability disclosure & threat boundaries
+├── TEST.md                  # Multi-language test matrix & safety invariants
+└── LICENSE                  # MIT License
+```
+
+See [`FOLDER_STRUCTURE.md`](FOLDER_STRUCTURE.md) for a module-by-module guide.
+
+---
+
+## Testing
+
+All unit tests run offline using explicit fakes; environment-gated integration proofs live in `tests/integration/`. See [`TEST.md`](TEST.md) for details.
 
 ```bash
-# Fast Python tests only.
+# Python control plane
 uv run --with pytest python -m pytest tests/unit -q
 
-# Full Python suite. Firecracker proof tests remain and skip until real Linux/KVM assets exist.
-uv run --with pytest python -m pytest tests -q
+# Native macOS app & protocol client (Swift 6)
+cd apps/macos && swift test
 
-# Native app (Swift 6 / Xcode): protocol client, models, labels, launcher.
-(cd odessus-app && swift test)
+# OpenTUI shell (TypeScript + Bun)
+cd apps/tui && bun run typecheck && bun test
 
-# OpenTUI package (Bun 1.3+).
-cd tui
-bun install --frozen-lockfile
-bun run typecheck
-bun test
+# Native runtimes (Swift Apple VM + Go proxy & guest agent)
+cd runtimes/apple-vm && swift test
+(cd runtimes/egress-proxy && go test ./...) && (cd runtimes/guest-agent && go test ./...)
 ```
 
-The current `bun run start` command opens the TUI shell and reads its initial
-state from the local versioned stdio adapter; it does not bind a TCP/HTTP
-listener. `odessus tui` launches the same Bun entry point. Use `F1`–`F5` to
-switch views, `F6` to acknowledge trusted-host execution, Enter to submit the
-session prompt, `↑/↓` in Sessions to select a managed session, and `F7` to
-request cancellation of the selected active session.
+---
 
-See [docs/phase-1-operator-guide.md](docs/phase-1-operator-guide.md) for
-profile, launch, observation, cancellation, evidence, and troubleshooting
-steps. See [tests/README.md](tests/README.md) for test-tier rules. The Phase 1
-implementation contract is in
-[docs/superpowers/phases/2026-08-27-phase-1-trusted-host-tui-mvp.md](docs/superpowers/phases/2026-08-27-phase-1-trusted-host-tui-mvp.md).
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `CMND_REPO` / `CMND_TUI_ADAPTER` | Explicit checkout path or `cmnd` binary override for `apps/macos/` |
+| `CMND_REPOSITORY` | Initial repository path passed to `cmnd tui` |
+| `CMND_MAX_SESSIONS` | Maximum concurrent supervised sessions (default `4`) |
+| `CMND_SECRETS_FILE` | Path to `chmod 600` secrets env file (default `~/.cmnd/secrets.env`) |
+| `CMND_DOCKER_IMAGE` | Digest-pinned image reference (`name@sha256:...`) for Docker runs |
+| `CMND_DOCKER_ALLOW_HOSTS` | Explicit `host:port` egress allowlist (empty by default) |
+| `CMND_DOCKER_EGRESS_PROXY_BINARY` | Path to static `cmnd-egress-proxy` binary (default `dist/cmnd-egress-proxy`) |
+| `CMND_DOCKER_SANDBOX` | Opt-in (`1`) enablement flag for Docker Sandboxes (`sbx`) |
+| `CMND_ROUTER_BASE_URL` / `CMND_ROUTER_MODEL` | Local LM Studio router endpoint and active model |
+| `CMND_APPLE_VIRTUALIZATION_EXECUTOR` / `KERNEL` / `ROOTFS` | Absolute local asset paths for `apple_virtualization` |
+
+---
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [`docs/README.md`](docs/README.md) | Unified documentation hub |
+| [`docs/guides/operator-guide.md`](docs/guides/operator-guide.md) | Setup, UI surfaces, troubleshooting fail-closed states |
+| [`docs/guides/agent-contract.md`](docs/guides/agent-contract.md) | `schema task`, `run`, exit codes, secret injection |
+| [`docs/guides/apple-vm-assets.md`](docs/guides/apple-vm-assets.md) | Building Apple Virtualization helper, guest agent, kernel & rootfs |
+| [`docs/reference/glossary.md`](docs/reference/glossary.md) | Definitions for isolation tiers, Merkle memory, and pipelines |
+| [`docs/reference/roadmap.md`](docs/reference/roadmap.md) | Delivered milestones, deferred items, and future direction |
+| [`FOLDER_STRUCTURE.md`](FOLDER_STRUCTURE.md) | Detailed file-by-file structural guide |
+| [`TEST.md`](TEST.md) | Multi-language test commands and security invariants |
+
+---
+
+## Contributing & Community
+
+Contributions are welcome! Please read:
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — development setup, coding standards, security invariants, and PR workflow
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) — community standards
+- [`SECURITY.md`](SECURITY.md) — private vulnerability reporting and security scope
+- [`CHANGELOG.md`](CHANGELOG.md) — release history
+
+---
+
+## License
+
+CMND is open-source software licensed under the [MIT License](LICENSE).
+
+Copyright (c) 2026 Subham Karmakar.

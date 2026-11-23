@@ -29,8 +29,8 @@
 ### Task 1: Add typed Apple VM configuration and complete readiness checks
 
 **Files:**
-- Modify: `server/odessus/apple_virtualization.py`
-- Modify: `server/odessus/host_capabilities.py`
+- Modify: `server/cmnd/apple_virtualization.py`
+- Modify: `server/cmnd/host_capabilities.py`
 - Modify: `tests/unit/test_apple_virtualization.py`
 - Modify: `tests/unit/test_host_capabilities.py`
 
@@ -46,9 +46,9 @@ Add tests with temporary files and injected checks for:
 
 ```python
 config, issues = load_apple_virtualization_config({
-    "ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR": "/tmp/helper",
-    "ODESSUS_APPLE_VIRTUALIZATION_KERNEL": "/tmp/vmlinuz",
-    "ODESSUS_APPLE_VIRTUALIZATION_ROOTFS": "/tmp/rootfs.ext4",
+    "CMND_APPLE_VIRTUALIZATION_EXECUTOR": "/tmp/helper",
+    "CMND_APPLE_VIRTUALIZATION_KERNEL": "/tmp/vmlinuz",
+    "CMND_APPLE_VIRTUALIZATION_ROOTFS": "/tmp/rootfs.ext4",
 })
 assert config is not None
 assert issues == ()
@@ -109,8 +109,8 @@ Run the command from Step 2. Expected: all configuration, entitlement, asset, an
 - [ ] **Step 5: Commit only this task.**
 
 ```bash
-git add server/odessus/apple_virtualization.py \
-  server/odessus/host_capabilities.py \
+git add server/cmnd/apple_virtualization.py \
+  server/cmnd/host_capabilities.py \
   tests/unit/test_apple_virtualization.py \
   tests/unit/test_host_capabilities.py
 git commit -m "feat: add Apple VM asset readiness contract"
@@ -122,20 +122,20 @@ git commit -m "feat: add Apple VM asset readiness contract"
 
 **Files:**
 - Create: `apple-virtualization-helper/Package.swift`
-- Create: `apple-virtualization-helper/Sources/OdessusAppleVM/main.swift`
-- Create: `apple-virtualization-helper/Sources/OdessusAppleVMCore/ControlProtocol.swift`
-- Create: `apple-virtualization-helper/Sources/OdessusAppleVMCore/HelperConfiguration.swift`
-- Create: `apple-virtualization-helper/Sources/OdessusAppleVM/VirtualMachineSession.swift`
-- Create: `apple-virtualization-helper/Resources/odessus-virtualization.entitlements`
-- Create: `apple-virtualization-helper/Tests/OdessusAppleVMTests/ControlProtocolTests.swift`
+- Create: `apple-virtualization-helper/Sources/CMNDAppleVM/main.swift`
+- Create: `apple-virtualization-helper/Sources/CMNDAppleVMCore/ControlProtocol.swift`
+- Create: `apple-virtualization-helper/Sources/CMNDAppleVMCore/HelperConfiguration.swift`
+- Create: `apple-virtualization-helper/Sources/CMNDAppleVM/VirtualMachineSession.swift`
+- Create: `apple-virtualization-helper/Resources/cmnd-virtualization.entitlements`
+- Create: `apple-virtualization-helper/Tests/CMNDAppleVMTests/ControlProtocolTests.swift`
 
 **Interfaces:**
-- The release executable is named `odessus-apple-vm`.
+- The release executable is named `cmnd-apple-vm`.
 - Its only stdout content is newline-delimited JSON control responses; diagnostics go to stderr.
 - Its argv contract is:
 
 ```text
-odessus-apple-vm \
+cmnd-apple-vm \
   --kernel <absolute-file> \
   --rootfs-template <absolute-file> \
   --rootfs-copy <absolute-file> \
@@ -177,25 +177,25 @@ Expected: failure because the package and protocol types do not yet exist. On a 
 
 - [ ] **Step 3: Implement the dependency-free Swift package and protocol.**
 
-Use `Foundation.Codable` with explicit bounds. Reject unknown operations, non-argv execution fields, frames over 64 KiB, and any request that is not terminated by a newline. Keep parser/encoder code independent from Virtualization.framework so it is testable without a VM. Put the protocol and startup configuration in `OdessusAppleVMCore`; keep only VM lifecycle code in the executable target.
+Use `Foundation.Codable` with explicit bounds. Reject unknown operations, non-argv execution fields, frames over 64 KiB, and any request that is not terminated by a newline. Keep parser/encoder code independent from Virtualization.framework so it is testable without a VM. Put the protocol and startup configuration in `CMNDAppleVMCore`; keep only VM lifecycle code in the executable target.
 
 Create a macOS executable target with no third-party package dependencies:
 
 ```swift
 // Package.swift
 let package = Package(
-    name: "OdessusAppleVM",
+    name: "CMNDAppleVM",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "odessus-apple-vm", targets: ["OdessusAppleVM"])],
+    products: [.executable(name: "cmnd-apple-vm", targets: ["CMNDAppleVM"])],
     targets: [
-        .target(name: "OdessusAppleVMCore"),
+        .target(name: "CMNDAppleVMCore"),
         .executableTarget(
-            name: "OdessusAppleVM",
-            dependencies: ["OdessusAppleVMCore"]
+            name: "CMNDAppleVM",
+            dependencies: ["CMNDAppleVMCore"]
         ),
         .testTarget(
-            name: "OdessusAppleVMTests",
-            dependencies: ["OdessusAppleVMCore"]
+            name: "CMNDAppleVMTests",
+            dependencies: ["CMNDAppleVMCore"]
         ),
     ]
 )
@@ -216,7 +216,7 @@ The entitlement file contains only the virtualization entitlement:
 </dict></plist>
 ```
 
-Add `scripts/build-apple-virtualization-helper.sh` to run `swift build --configuration release`, locate `.build/arm64-apple-macosx/release/odessus-apple-vm`, and sign it with `codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --entitlements apple-virtualization-helper/Resources/odessus-virtualization.entitlements`. The script must fail if `xcrun`, the release binary, or the entitlement file is missing; it must not upload or install anything.
+Add `scripts/build-apple-virtualization-helper.sh` to run `swift build --configuration release`, locate `.build/arm64-apple-macosx/release/cmnd-apple-vm`, and sign it with `codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --entitlements apple-virtualization-helper/Resources/cmnd-virtualization.entitlements`. The script must fail if `xcrun`, the release binary, or the entitlement file is missing; it must not upload or install anything.
 
 - [ ] **Step 5: Run protocol/package checks.**
 
@@ -250,11 +250,11 @@ git commit -m "feat: add Apple VM control helper protocol"
 - Create: `docs/apple-virtualization-assets.md`
 
 **Interfaces:**
-- The guest binary is `odessus-guest` for Linux arm64.
+- The guest binary is `cmnd-guest` for Linux arm64.
 - The guest agent listens on AF_VSOCK port `AppleVirtualizationConfig.vsock_port` and accepts only the same version-1 `exec` frame as the Swift helper.
 - The build is dependency-free: `guest-agent/go.mod` has no external requirements; the production binary is built with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`.
-- `scripts/build-apple-guest-agent.sh` takes `ODESSUS_GUEST_OUTPUT` or writes `dist/odessus-guest`; it never modifies a rootfs automatically.
-- The asset guide documents the required ARM64 kernel, writable rootfs template, and a rootfs provisioning step that installs `/usr/local/bin/odessus-guest` and starts it before readiness.
+- `scripts/build-apple-guest-agent.sh` takes `CMND_GUEST_OUTPUT` or writes `dist/cmnd-guest`; it never modifies a rootfs automatically.
+- The asset guide documents the required ARM64 kernel, writable rootfs template, and a rootfs provisioning step that installs `/usr/local/bin/cmnd-guest` and starts it before readiness.
 
 - [ ] **Step 1: Write failing guest protocol tests.**
 
@@ -298,11 +298,11 @@ The portable decoder must be usable by unit tests on macOS, while the AF_VSOCK l
 The build script must use:
 
 ```bash
-: "${ODESSUS_GUEST_OUTPUT:=dist/odessus-guest}"
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$ODESSUS_GUEST_OUTPUT" ./guest-agent
+: "${CMND_GUEST_OUTPUT:=dist/cmnd-guest}"
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$CMND_GUEST_OUTPUT" ./guest-agent
 ```
 
-Fail if `go` is absent or the output is not an executable. The asset guide must state that Odessus does not download kernels/rootfs files, that the rootfs must contain the guest agent, and that a missing asset causes a blocked doctor result.
+Fail if `go` is absent or the output is not an executable. The asset guide must state that CMND does not download kernels/rootfs files, that the rootfs must contain the guest agent, and that a missing asset causes a blocked doctor result.
 
 - [ ] **Step 5: Run guest unit/build checks.**
 
@@ -328,9 +328,9 @@ git commit -m "feat: add local VM guest agent contract"
 ### Task 4: Implement the Python Apple VM executor and fake-helper tests
 
 **Files:**
-- Create: `server/odessus/apple_virtualization_executor.py`
+- Create: `server/cmnd/apple_virtualization_executor.py`
 - Create: `tests/unit/test_apple_virtualization_executor.py`
-- Modify: `server/odessus/evidence.py` only if the existing bounded writer cannot represent the new typed fields
+- Modify: `server/cmnd/evidence.py` only if the existing bounded writer cannot represent the new typed fields
 
 **Interfaces:**
 - `AppleVirtualizationExecutor` implements `Executor` and an idempotent `close()`.
@@ -442,9 +442,9 @@ Expected: the new fake-helper tests and the existing suite pass.
 - [ ] **Step 7: Commit only this task.**
 
 ```bash
-git add server/odessus/apple_virtualization_executor.py \
+git add server/cmnd/apple_virtualization_executor.py \
   tests/unit/test_apple_virtualization_executor.py \
-  server/odessus/evidence.py
+  server/cmnd/evidence.py
 git commit -m "feat: add Apple Virtualization executor"
 ```
 
@@ -453,10 +453,10 @@ git commit -m "feat: add Apple Virtualization executor"
 ### Task 5: Wire readiness, policy routing, CLI, and TUI startup to the executor
 
 **Files:**
-- Modify: `server/odessus/cli.py`
-- Modify: `server/odessus/session.py`
-- Modify: `server/odessus/local_backends.py`
-- Modify: `server/odessus/stdio.py`
+- Modify: `server/cmnd/cli.py`
+- Modify: `server/cmnd/session.py`
+- Modify: `server/cmnd/local_backends.py`
+- Modify: `server/cmnd/stdio.py`
 - Modify: `tui/src/control-plane.ts` only if the overview needs a new typed runtime field
 - Modify: `tests/unit/test_cli.py`
 - Modify: `tests/unit/test_session.py`
@@ -465,9 +465,9 @@ git commit -m "feat: add Apple Virtualization executor"
 - Modify: `tui/src/control-plane.test.ts` only if a new response field is added
 
 **Interfaces:**
-- `odessus virtualization doctor --json` loads the three `ODESSUS_APPLE_VIRTUALIZATION_*` paths when flags are absent and reports framework/asset/entitlement readiness.
-- `odessus backends doctor --json` continues to return both container and host readiness.
-- `odessus tui --auto-start-backends` may start OrbStack only after an explicit flag; it never starts a VM at TUI launch. Apple VM readiness is probed only.
+- `cmnd virtualization doctor --json` loads the three `CMND_APPLE_VIRTUALIZATION_*` paths when flags are absent and reports framework/asset/entitlement readiness.
+- `cmnd backends doctor --json` continues to return both container and host readiness.
+- `cmnd tui --auto-start-backends` may start OrbStack only after an explicit flag; it never starts a VM at TUI launch. Apple VM readiness is probed only.
 - `SessionRunner` receives an `apple_virtualization` executor factory only when the shared doctor says it is available.
 - Policy order remains Apple Virtualization → Firecracker for high sensitivity, and Docker → local VM for ordinary Tier 2; no cloud backend key is added.
 
@@ -551,8 +551,8 @@ cd tui
 bun run typecheck
 bun test
 cd ..
-uv run odessus virtualization doctor --json
-uv run odessus backends doctor --json
+uv run cmnd virtualization doctor --json
+uv run cmnd backends doctor --json
 ```
 
 Expected: Python and Bun tests pass. On the current machine, the doctor may exit `2` with `Apple Virtualization executor is not installed` and/or Docker unavailable; that is a truthful degraded result, not a test failure in the unit suite. Existing Bun `act(...)` warnings are tracked separately and do not count as VM proof.
@@ -560,8 +560,8 @@ Expected: Python and Bun tests pass. On the current machine, the doctor may exit
 - [ ] **Step 8: Commit only this task.**
 
 ```bash
-git add server/odessus/cli.py server/odessus/session.py \
-  server/odessus/local_backends.py server/odessus/stdio.py \
+git add server/cmnd/cli.py server/cmnd/session.py \
+  server/cmnd/local_backends.py server/cmnd/stdio.py \
   tests/unit/test_cli.py tests/unit/test_session.py \
   tests/unit/test_local_backends.py tests/unit/test_stdio.py tui/src
 git commit -m "feat: route ready Apple VM backend locally"
@@ -580,8 +580,8 @@ git commit -m "feat: route ready Apple VM backend locally"
 - Create: `tests/fixtures/tasks/apple_virtualization_read_only.json` if the existing fixture task cannot express the harmless operation
 
 **Interfaces:**
-- Integration is enabled only when `ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1` and all three asset environment variables point to local files.
-- The verification script checks helper signing/entitlement and invokes only local `codesign`, `swift`, and the Odessus integration test.
+- Integration is enabled only when `CMND_APPLE_VIRTUALIZATION_INTEGRATION=1` and all three asset environment variables point to local files.
+- The verification script checks helper signing/entitlement and invokes only local `codesign`, `swift`, and the CMND integration test.
 - The operator guide documents build, asset configuration, doctor, opt-in integration, and TUI usage without telling operators to launch a separate waiting adapter.
 
 - [ ] **Step 1: Write the opt-in integration test with named skips.**
@@ -625,8 +625,8 @@ The script must use absolute paths and fail closed:
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-: "${ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR:?set helper path}"
-codesign -d --entitlements - "$ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR" >/dev/null
+: "${CMND_APPLE_VIRTUALIZATION_EXECUTOR:?set helper path}"
+codesign -d --entitlements - "$CMND_APPLE_VIRTUALIZATION_EXECUTOR" >/dev/null
 uv run --with pytest python -m pytest \
   tests/integration/test_apple_virtualization_integration.py -q
 ```
@@ -636,15 +636,15 @@ Document these commands:
 ```bash
 scripts/build-apple-virtualization-helper.sh
 scripts/build-apple-guest-agent.sh
-export ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR=/absolute/path/to/odessus-apple-vm
-export ODESSUS_APPLE_VIRTUALIZATION_KERNEL=/absolute/path/to/Image
-export ODESSUS_APPLE_VIRTUALIZATION_ROOTFS=/absolute/path/to/rootfs.ext4
-uv run odessus virtualization doctor --json
-ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1 \
+export CMND_APPLE_VIRTUALIZATION_EXECUTOR=/absolute/path/to/cmnd-apple-vm
+export CMND_APPLE_VIRTUALIZATION_KERNEL=/absolute/path/to/Image
+export CMND_APPLE_VIRTUALIZATION_ROOTFS=/absolute/path/to/rootfs.ext4
+uv run cmnd virtualization doctor --json
+CMND_APPLE_VIRTUALIZATION_INTEGRATION=1 \
   scripts/verify-apple-virtualization-helper.sh
 ```
 
-State clearly that framework readiness without an entitled helper/assets is unavailable, that no cloud fallback exists, and that `odessus tui` probes readiness but does not boot a VM until a policy-selected session is launched.
+State clearly that framework readiness without an entitled helper/assets is unavailable, that no cloud fallback exists, and that `cmnd tui` probes readiness but does not boot a VM until a policy-selected session is launched.
 
 - [ ] **Step 4: Update the roadmap with evidence.**
 

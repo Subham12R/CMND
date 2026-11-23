@@ -6,13 +6,20 @@ from urllib.error import HTTPError
 from urllib.request import Request
 from unittest import mock
 
-from odessus.router import LocalRouter, RouterCandidate, RouterUnavailable
+from cmnd.models import WorkKind
+from cmnd.router import (
+    LocalRouter,
+    RouterCandidate,
+    RouterUnavailable,
+    recommend_pipeline_for_prompt,
+    recommend_profile_for_prompt,
+)
 
 
 class RouterTests(unittest.TestCase):
     def setUp(self):
-        # Hermetic: an operator's ODESSUS_ROUTER_* settings must not leak in.
-        environment = {k: v for k, v in os.environ.items() if not k.startswith("ODESSUS_ROUTER_")}
+        # Hermetic: an operator's CMND_ROUTER_* settings must not leak in.
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("CMND_ROUTER_")}
         patcher = mock.patch.dict(os.environ, environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -210,7 +217,7 @@ class RouterTests(unittest.TestCase):
 
         opener = mock.Mock()
         opener.open.return_value = Response()
-        with mock.patch("odessus.router.build_opener", return_value=opener) as build_opener:
+        with mock.patch("cmnd.router.build_opener", return_value=opener) as build_opener:
             LocalRouter._request_json_http(
                 "GET",
                 "http://127.0.0.1:1234/v1/models",
@@ -232,6 +239,58 @@ class RouterTests(unittest.TestCase):
                 "https://example.com/redirected",
             )
         raised.exception.close()
+
+
+class DeterministicPromptRouterTests(unittest.TestCase):
+    def setUp(self):
+        self.candidates = (
+            RouterCandidate("p-claude", "claude", "connected"),
+            RouterCandidate("p-codex", "codex", "connected"),
+            RouterCandidate("p-opencode", "opencode", "connected"),
+            RouterCandidate("p-offline", "pi", "detected"),
+        )
+
+    def test_recommend_profile_for_prompt_respects_work_kind_and_connected(self):
+        read_decision = recommend_profile_for_prompt(
+            "Review and audit the auth design", self.candidates
+        )
+        self.assertEqual(read_decision.recommended_profile_id, "p-claude")
+        self.assertNotIn("p-offline", read_decision.eligible_profile_ids)
+
+        edit_decision = recommend_profile_for_prompt(
+            "Implement new cache module", self.candidates
+        )
+        self.assertEqual(edit_decision.recommended_profile_id, "p-codex")
+
+        verify_decision = recommend_profile_for_prompt(
+            "Run pytest and verify build", self.candidates, work_kind=WorkKind.EXECUTION
+        )
+        self.assertEqual(verify_decision.recommended_profile_id, "p-opencode")
+
+    def test_recommend_profile_honors_focus_override(self):
+        decision = recommend_profile_for_prompt(
+            "Implement new feature",
+            self.candidates,
+            focus_harness_name="claude",
+        )
+        self.assertEqual(decision.recommended_profile_id, "p-claude")
+        self.assertEqual(decision.confidence, 1.0)
+
+        by_id = recommend_profile_for_prompt(
+            "Review codebase",
+            self.candidates,
+            focus_profile_id="p-opencode",
+        )
+        self.assertEqual(by_id.recommended_profile_id, "p-opencode")
+
+    def test_recommend_pipeline_for_prompt_orders_distinct_stages(self):
+        pipeline = recommend_pipeline_for_prompt("Build and test", self.candidates)
+        self.assertEqual([c.name for c in pipeline], ["claude", "codex", "opencode"])
+
+        custom = recommend_pipeline_for_prompt(
+            "Custom order", self.candidates, custom_harnesses=("codex", "claude")
+        )
+        self.assertEqual([c.name for c in custom], ["codex", "claude"])
 
 
 if __name__ == "__main__":

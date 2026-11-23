@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/Subham12R/CMND/security/advisories/new
+    about: Privately report a security vulnerability in CMND
+  - name: Contributing Guide
+    url: https://github.com/Subham12R/CMND/blob/master/CONTRIBUTING.md
+    about: Read setup instructions, coding standards, and security invariants

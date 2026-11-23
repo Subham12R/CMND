@@ -7,14 +7,16 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
-from odessus.control_plane import ControlPlane, LaunchRequest
-from odessus.control_store import (
+from unittest import mock
+
+from cmnd.control_plane import ControlPlane, LaunchRequest, StageSpec
+from cmnd.control_store import (
     AgentCliProfileResult,
     ManagedSessionListResult,
     ManagedSessionResult,
 )
-from odessus.host_process import HostProcessOutput, HostProcessResult
-from odessus.models import (
+from cmnd.host_process import HostProcessOutput, HostProcessResult
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ManagedSessionState,
@@ -429,7 +431,7 @@ class TerminalSessionTests(unittest.TestCase):
         events = [json.loads(line) for line in (evidence / "events.jsonl").read_text().splitlines()]
         typed = [e for e in events if e["kind"] == "terminal_input"]
         self.assertEqual(typed[0]["payload"]["bytes_written"], len(b"stty size; echo DONE-$((40+2)); exit\r"))
-        from odessus.evidence import verify_evidence
+        from cmnd.evidence import verify_evidence
         self.assertTrue(verify_evidence(evidence)["valid"])
 
         with self.assertRaises(ValueError):
@@ -494,7 +496,7 @@ class MultiAgentSessionTests(unittest.TestCase):
         self.assertIn("agent_exited", kinds)
         changes = json.loads((evidence / "changes.json").read_text())
         self.assertIn("note.txt", changes["added"])
-        from odessus.evidence import verify_evidence
+        from cmnd.evidence import verify_evidence
         self.assertTrue(verify_evidence(evidence)["valid"])
         self.assertEqual(
             [pane["status"] for pane in control_plane.session_panes(session_id)], ["done", "done"]
@@ -514,7 +516,7 @@ class MultiAgentSessionTests(unittest.TestCase):
 
 class IsolatedOutcomeTests(unittest.TestCase):
     def test_only_a_clean_successful_run_completes(self):
-        from odessus.control_plane import isolated_outcome_state
+        from cmnd.control_plane import isolated_outcome_state
 
         good = {"result": {"status": "succeeded"}, "original_unchanged": True, "cleanup_status": "clean"}
         self.assertEqual(isolated_outcome_state("completed", good), ManagedSessionState.COMPLETED)
@@ -526,3 +528,215 @@ class IsolatedOutcomeTests(unittest.TestCase):
             self.assertEqual(isolated_outcome_state("completed", {**good, **change}), ManagedSessionState.FAILED)
         self.assertEqual(isolated_outcome_state("cancelled", good), ManagedSessionState.FAILED)
         self.assertEqual(isolated_outcome_state("completed", {}), ManagedSessionState.FAILED)
+
+
+class _MultiProfileStore(_Store):
+    def __init__(self, profiles: list[AgentCliProfile]):
+        super().__init__(profiles[0])
+        self.profiles = {p.id: p for p in profiles}
+
+    def get_agent_profile(self, profile_id):
+        return AgentCliProfileResult(
+            available=True,
+            profile=self.profiles.get(profile_id),
+        )
+
+
+class ConsecutivePipelineTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.repository = self.root / "repository"
+        self.repository.mkdir()
+        (self.repository / "main.py").write_text("x = 1\n", encoding="utf-8")
+        self.stage0_id = UUID("11111111-1111-1111-1111-111111111111")
+        self.stage1_id = UUID("22222222-2222-2222-2222-222222222222")
+        self.stage0 = AgentCliProfile(
+            id=self.stage0_id,
+            display_name="claude",
+            executable=Path("/bin/sh"),
+            version_argv=("--version",),
+            launch_argv_template=("-c", "{prompt}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+        self.stage1 = AgentCliProfile(
+            id=self.stage1_id,
+            display_name="codex",
+            executable=Path("/bin/sh"),
+            version_argv=("--version",),
+            launch_argv_template=("-c", "{prompt}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+
+    def test_consecutive_pipeline_handoff_via_unified_memory(self):
+        store = _MultiProfileStore([self.stage0, self.stage1])
+        cp = ControlPlane(store=store, sessions_root=self.root / "sessions")
+        stages = [
+            StageSpec(
+                profile_id=self.stage0_id,
+                prompt=(
+                    "python3 -c 'import pathlib; pathlib.Path(\"app.py\").write_text(\"v1\\n\")'; "
+                    "echo STAGE0_DONE"
+                ),
+            ),
+            StageSpec(
+                profile_id=self.stage1_id,
+                prompt=(
+                    "python3 -c 'import json, pathlib; "
+                    "mem = json.loads(pathlib.Path(\".cmnd/session_memory.json\").read_text()); "
+                    "assert len(mem[\"stage_history\"]) == 1, mem; "
+                    "assert \"app.py\" in mem[\"cumulative_diff\"][\"added\"], mem; "
+                    "pathlib.Path(\"seen_root.txt\").write_text(mem[\"merkle_root\"]); "
+                    "pathlib.Path(\"app.py\").write_text(\"v2\\n\")'; "
+                    "echo STAGE1_DONE"
+                ),
+            ),
+        ]
+        launched = cp.launch_pipeline(
+            self.repository,
+            stages,
+            objective="Create and refine app.py",
+            trusted_host_confirmation=True,
+        )
+        self.assertEqual(launched.status, "running")
+        self.assertTrue(store.finished.wait(10))
+
+        session_id = launched.session.id
+        self.assertEqual(store.sessions[session_id].state, ManagedSessionState.COMPLETED)
+
+        evidence = launched.session.evidence_directory
+        from cmnd.evidence import verify_evidence
+
+        self.assertTrue(verify_evidence(evidence)["valid"])
+        panes = json.loads((evidence / "panes.json").read_text())
+        self.assertEqual(len(panes), 2)
+        self.assertEqual(panes[0]["name"], "claude")
+        self.assertEqual(panes[1]["name"], "codex")
+        self.assertNotEqual(panes[0]["harness_session_id"], panes[1]["harness_session_id"])
+        self.assertEqual(panes[1]["merkle_root_before"], panes[0]["merkle_root_after"])
+
+        memory = cp.get_session_memory(session_id)
+        self.assertIsNotNone(memory)
+        self.assertEqual(len(memory["stage_history"]), 2)
+        self.assertEqual(memory["merkle_root"], panes[1]["merkle_root_after"])
+        self.assertFalse(memory["error_provenance"]["has_error"])
+
+        out0 = cp.read_terminal(session_id, 0, 1 << 20, "0")[0]
+        out1 = cp.read_terminal(session_id, 0, 1 << 20, "1")[0]
+        self.assertIn(b"STAGE0_DONE", out0)
+        self.assertIn(b"STAGE1_DONE", out1)
+
+    def test_pipeline_error_provenance_traces_to_next_stage_and_clears_on_fix(self):
+        store = _MultiProfileStore([self.stage0, self.stage1])
+        cp = ControlPlane(store=store, sessions_root=self.root / "sessions")
+        stages = [
+            StageSpec(
+                profile_id=self.stage0_id,
+                prompt=(
+                    "python3 -c 'import pathlib; pathlib.Path(\"broken.py\").write_text(\"def x(:\\n\")'; "
+                    "echo 'SyntaxError: bad token' >&2; exit 2"
+                ),
+            ),
+            StageSpec(
+                profile_id=self.stage1_id,
+                prompt=(
+                    "python3 -c 'import json, pathlib; "
+                    "mem = json.loads(pathlib.Path(\".cmnd/session_memory.json\").read_text()); "
+                    "ep = mem[\"error_provenance\"]; "
+                    "assert ep[\"has_error\"] is True, ep; "
+                    "assert ep[\"failed_stage\"] == 0, ep; "
+                    "assert \"broken.py\" in ep[\"culprit_paths\"], ep; "
+                    "assert len(ep[\"culprit_chunk_hashes\"]) > 0, ep; "
+                    "assert \"SyntaxError\" in ep[\"error_excerpt\"], ep; "
+                    "pathlib.Path(\"broken.py\").write_text(\"def x():\\n    return 1\\n\")'; "
+                    "echo FIXED"
+                ),
+            ),
+        ]
+        launched = cp.launch_pipeline(
+            self.repository,
+            stages,
+            objective="Fix broken.py",
+            trusted_host_confirmation=True,
+        )
+        self.assertEqual(launched.status, "running")
+        self.assertTrue(store.finished.wait(10))
+        self.assertEqual(
+            store.sessions[launched.session.id].state, ManagedSessionState.COMPLETED
+        )
+        memory = cp.get_session_memory(launched.session.id)
+        self.assertFalse(memory["error_provenance"]["has_error"])
+
+    def test_close_stage_closes_first_pane_and_advances_pipeline(self):
+        store = _MultiProfileStore([self.stage0, self.stage1])
+        cp = ControlPlane(store=store, sessions_root=self.root / "sessions")
+        stages = [
+            StageSpec(profile_id=self.stage0_id, prompt="", interactive=True),
+            StageSpec(profile_id=self.stage1_id, prompt="", interactive=True),
+        ]
+        launched = cp.launch_pipeline(
+            self.repository,
+            stages,
+            objective="Interactive multi-stage",
+            trusted_host_confirmation=True,
+            interactive=True,
+        )
+        self.assertEqual(launched.status, "running")
+        session_id = launched.session.id
+
+        # Wait for stage 0 PTY to start
+        deadline = time.monotonic() + 5
+        while True:
+            panes = cp.session_panes(session_id)
+            if panes and panes[0]["status"] in {"working", "idle"}:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+        cp.close_stage(session_id, "0")
+
+        # Stage 1 should now start cleanly
+        deadline = time.monotonic() + 5
+        while True:
+            panes = cp.session_panes(session_id)
+            if len(panes) == 2 and panes[1]["status"] in {"working", "idle"}:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+        cp.terminal_write(session_id, b"echo STAGE1_PTY; exit\r", "1")
+        self.assertTrue(store.finished.wait(5))
+        self.assertIn(b"STAGE1_PTY", cp.read_terminal(session_id, 0, 1 << 20, "1")[0])
+
+    def test_docker_sandbox_launch_blocks_truthfully_when_sbx_unavailable(self):
+        store = _MultiProfileStore([self.stage0])
+        cp = ControlPlane(store=store, sessions_root=self.root / "sessions")
+        from cmnd.agent_containers import IsolationOption
+
+        with mock.patch(
+            "cmnd.control_plane.sbx_option",
+            return_value=IsolationOption(
+                "docker_sandbox",
+                False,
+                reason="sbx ls exited 1",
+                fix="Run 'sbx login'",
+                fallback_mode="docker",
+                modes=("direct_mount", "clone"),
+            ),
+        ):
+            res = cp.launch_session(
+                LaunchRequest(
+                    profile_id=self.stage0_id,
+                    repository=self.repository,
+                    prompt="Run isolated",
+                    requirements=TaskRequirements(
+                        network=NetworkAccess.ALLOWLISTED, agent_cli=True
+                    ),
+                    isolation="docker_sandbox",
+                ),
+                trusted_host_confirmation=True,
+            )
+        self.assertEqual(res.status, "blocked")
+        self.assertIn("sbx login", res.reason or "")
+        self.assertIn("docker", res.reason or "")

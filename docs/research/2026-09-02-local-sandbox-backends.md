@@ -1,6 +1,6 @@
 # Research: Local-only Tier-2 sandbox backends (Firecracker / Virtualization.framework / Hyper-V) vs cloud VM endpoints
 
-Date: 2026-09-02. Question: can Odessus's Tier-2 sandbox run fully local on every host OS —
+Date: 2026-09-02. Question: can CMND's Tier-2 sandbox run fully local on every host OS —
 Linux → Firecracker, macOS → Virtualization.framework, Windows → Hyper-V — instead of
 routing sandbox execution through a provider cloud endpoint (Claude Code cloud sandboxes,
 Antigravity `environment="remote"` sandboxes)? Driver: keep credentials/workspace local and
@@ -28,11 +28,11 @@ primary sources only. Every claim below cites its owning source.
 - Host/guest kernel version coupling is a documented support policy
   — `docs/kernel-policy.md`: https://github.com/firecracker-microvm/firecracker/blob/v1.16.0/docs/kernel-policy.md
 
-Implication: on Linux, Firecracker is a direct backend. No cloud involved. This matches Odessus's
+Implication: on Linux, Firecracker is a direct backend. No cloud involved. This matches CMND's
 existing "Firecracker remains a later Linux/KVM backend. No third-party cloud sandboxes"
 (2026-08-24 container-tier addendum).
 
-## 2. macOS → Virtualization.framework — supported (already Odessus's execution target)
+## 2. macOS → Virtualization.framework — supported (already CMND's execution target)
 
 - "The Virtualization framework provides high-level APIs for creating and managing virtual
   machines (VM) on Apple silicon and Intel-based Mac computers. Use this framework to boot and
@@ -47,8 +47,8 @@ existing "Firecracker remains a later Linux/KVM backend. No third-party cloud sa
   — https://developer.apple.com/documentation/virtualization/vzvirtualmachineconfiguration
 
 Implication: ephemeral ARM64 Linux VMs on Apple silicon are the documented pattern — this is
-already Odessus's `apple_virtualization` isolation mode. (x86_64 Linux guests on Apple silicon
-would go through Rosetta; no need for the ARM64-typical Odessus workload.)
+already CMND's `apple_virtualization` isolation mode. (x86_64 Linux guests on Apple silicon
+would go through Rosetta; no need for the ARM64-typical CMND workload.)
 
 ## 3. Windows → Hyper-V — supported, with edition constraints
 
@@ -83,7 +83,7 @@ cannot run on Windows directly (KVM is Linux-only per §1).
   network": repository checkouts, build artifacts, and secrets stay on your machines; only the
   conversation (prompts, responses, tool results) goes to `api.anthropic.com` for inference.
   — same page.
-  Consequence: if Odessus ran agents inside Anthropic's cloud sandbox endpoint, repo + secrets +
+  Consequence: if CMND ran agents inside Anthropic's cloud sandbox endpoint, repo + secrets +
   tool execution would sit on Anthropic infrastructure. That is the real, documented trade-off —
   not a ToS violation.
 - Antigravity agent (Gemini API): "A single API call gives you an agent that reasons, executes
@@ -111,14 +111,14 @@ cannot run on Windows directly (KVM is Linux-only per §1).
 
 - Model **inference** always stays at the provider (Anthropic self-hosted docs: "Session content
   still goes to `api.anthropic.com` for model inference"; the runner's control plane is
-  Anthropic-hosted too). Odessus local-only removes the *execution* data plane from the cloud —
+  Anthropic-hosted too). CMND local-only removes the *execution* data plane from the cloud —
   repo, secrets, tool runs stay local — but prompt/response traffic to the model API is inherent
   to using any connected agent CLI (Claude, Antigravity, Codex) at all.
 - "Short-lived credentials for cloud sandboxes" (user's plan) becomes unnecessary: with local
   execution, the local agent CLI's existing auth is used in place; there is no remote sandbox
   that needs creds.
 
-## 5. Bottom line for Odessus
+## 5. Bottom line for CMND
 
 | Host | Backend | Status | Notes |
 |---|---|---|---|

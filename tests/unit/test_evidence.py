@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.evidence import EvidenceWriter
-from odessus.models import (
+from cmnd.evidence import EvidenceWriter
+from cmnd.models import (
     BackendKind,
     ExecutionTier,
     PolicyDecision,

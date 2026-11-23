@@ -2,10 +2,10 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-output_dir="${ODESSUS_APPLE_ASSET_OUTPUT:-${repo_root}/dist/apple-virtualization}"
-builder="${ODESSUS_APPLE_ASSET_BUILDER:-odessus-apple-noble}"
-ubuntu_release="${ODESSUS_APPLE_UBUNTU_RELEASE:-noble}"
-rootfs_size="${ODESSUS_APPLE_ROOTFS_SIZE:-4G}"
+output_dir="${CMND_APPLE_ASSET_OUTPUT:-${repo_root}/dist/apple-virtualization}"
+builder="${CMND_APPLE_ASSET_BUILDER:-cmnd-apple-noble}"
+ubuntu_release="${CMND_APPLE_UBUNTU_RELEASE:-noble}"
+rootfs_size="${CMND_APPLE_ROOTFS_SIZE:-4G}"
 plan=false
 force=false
 auto_start=false
@@ -20,7 +20,7 @@ Usage:
 
 Options:
   --output-dir PATH       Asset output directory (default: dist/apple-virtualization)
-  --builder NAME          OrbStack machine name (default: odessus-apple-noble)
+  --builder NAME          OrbStack machine name (default: cmnd-apple-noble)
   --ubuntu-release NAME   Ubuntu release passed to debootstrap (default: noble)
   --rootfs-size SIZE      Raw ext4 image size, e.g. 4G (default: 4G)
   --auto-start-orbstack   Start OrbStack when it is installed but stopped
@@ -142,7 +142,7 @@ mkdir -p "$output_dir"
 
 printf 'building guest agent\n' >&2
 guest_output="$output_dir/guest"
-ODESSUS_GUEST_OUTPUT="$guest_output" \
+CMND_GUEST_OUTPUT="$guest_output" \
   "$repo_root/scripts/build-apple-guest-agent.sh" >/dev/null
 
 printf 'building signed Apple helper\n' >&2
@@ -160,9 +160,9 @@ fi
 orb -m "$builder" sh -c 'test "$(uname -m)" = aarch64'
 orb -m "$builder" sh -c '. /etc/os-release && test "$ID" = ubuntu'
 
-build_id="odessus-apple-$$-$(date +%s)"
+build_id="cmnd-apple-$$-$(date +%s)"
 builder_home=$(orb -m "$builder" sh -c 'printf %s "$HOME"')
-remote_guest_dir="${builder_home}/odessus-assets/${build_id}"
+remote_guest_dir="${builder_home}/cmnd-assets/${build_id}"
 remote_guest="${remote_guest_dir}/guest"
 remote_root="/tmp/${build_id}"
 remote_kernel="${remote_root}/Image"
@@ -171,7 +171,7 @@ remote_rootfs="${remote_root}/rootfs.ext4"
 remote_config="${remote_root}/kernel.config"
 
 orbctl run -m "$builder" mkdir -p "$remote_guest_dir" "$remote_root"
-orbctl push -m "$builder" "$guest_output" "odessus-assets/${build_id}/"
+orbctl push -m "$builder" "$guest_output" "cmnd-assets/${build_id}/"
 
 printf 'provisioning Ubuntu ARM64 rootfs in OrbStack\n' >&2
 orb -m "$builder" sudo bash -s -- \
@@ -217,7 +217,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
   e2fsprogs
 
 truncate -s "$rootfs_size" "$rootfs_output"
-mkfs.ext4 -F -L odessus-root "$rootfs_output"
+mkfs.ext4 -F -L cmnd-root "$rootfs_output"
 mount -o loop "$rootfs_output" "$mount_point"
 debootstrap --arch=arm64 --variant=minbase "$release" "$mount_point" "$mirror"
 
@@ -251,27 +251,27 @@ apt-get install -y \
 mkdir -p /workspace /usr/local/bin /etc/modules-load.d /etc/systemd/system/multi-user.target.wants
 ROOTFS
 
-install -m 0755 "$guest_binary" "$mount_point/usr/local/bin/odessus-guest"
+install -m 0755 "$guest_binary" "$mount_point/usr/local/bin/cmnd-guest"
 
 cat > "$mount_point/etc/fstab" <<'EOF'
 workspace /workspace virtiofs defaults 0 0
 EOF
 
-cat > "$mount_point/etc/modules-load.d/odessus.conf" <<'EOF'
+cat > "$mount_point/etc/modules-load.d/cmnd.conf" <<'EOF'
 virtiofs
 vsock
 vmw_vsock_virtio_transport_common
 vmw_vsock_virtio_transport
 EOF
 
-cat > "$mount_point/etc/systemd/system/odessus-guest.service" <<'EOF'
+cat > "$mount_point/etc/systemd/system/cmnd-guest.service" <<'EOF'
 [Unit]
-Description=Odessus guest command agent
+Description=CMND guest command agent
 After=systemd-modules-load.service local-fs.target
 RequiresMountsFor=/workspace
 
 [Service]
-ExecStart=/usr/local/bin/odessus-guest --port 1024
+ExecStart=/usr/local/bin/cmnd-guest --port 1024
 Restart=on-failure
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -279,8 +279,8 @@ PrivateTmp=yes
 [Install]
 WantedBy=multi-user.target
 EOF
-ln -s ../odessus-guest.service \
-  "$mount_point/etc/systemd/system/multi-user.target.wants/odessus-guest.service"
+ln -s ../cmnd-guest.service \
+  "$mount_point/etc/systemd/system/multi-user.target.wants/cmnd-guest.service"
 
 kernel=$(find "$mount_point/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort | tail -n 1)
 [[ -n "$kernel" ]] || { echo 'Ubuntu kernel image was not installed' >&2; exit 1; }
@@ -347,9 +347,9 @@ sha256() {
 }
 
 cat > "$output_dir/env" <<EOF
-export ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR=$(printf '%q' "$output_dir/helper")
-export ODESSUS_APPLE_VIRTUALIZATION_KERNEL=$(printf '%q' "$output_dir/kernel")
-export ODESSUS_APPLE_VIRTUALIZATION_ROOTFS=$(printf '%q' "$output_dir/rootfs")
+export CMND_APPLE_VIRTUALIZATION_EXECUTOR=$(printf '%q' "$output_dir/helper")
+export CMND_APPLE_VIRTUALIZATION_KERNEL=$(printf '%q' "$output_dir/kernel")
+export CMND_APPLE_VIRTUALIZATION_ROOTFS=$(printf '%q' "$output_dir/rootfs")
 EOF
 
 python3 - "$output_dir/manifest.json" \
@@ -391,12 +391,12 @@ EOF
 set -a
 . "$output_dir/env"
 set +a
-uv run odessus virtualization doctor --json | tee "$output_dir/doctor.json"
+uv run cmnd virtualization doctor --json | tee "$output_dir/doctor.json"
 
 if [[ "$integration" == true ]]; then
-  ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1 \
+  CMND_APPLE_VIRTUALIZATION_INTEGRATION=1 \
     "$repo_root/scripts/verify-apple-virtualization-helper.sh"
 fi
 
 printf 'assets written to %s\n' "$output_dir"
-printf 'source %s/env before running Odessus\n' "$output_dir"
+printf 'source %s/env before running CMND\n' "$output_dir"

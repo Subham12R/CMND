@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.microvm import (
+from cmnd.microvm import (
     FirecrackerConfig,
     doctor,
     doctor_host,

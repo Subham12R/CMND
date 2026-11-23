@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-output="${ODESSUS_DOCKER_EGRESS_PROXY_OUTPUT:-${repo_root}/dist/odessus-egress-proxy}"
+output="${CMND_DOCKER_EGRESS_PROXY_OUTPUT:-${repo_root}/dist/cmnd-egress-proxy}"
 
 if [[ "$output" != /* ]]; then
   output="${repo_root}/${output}"
@@ -15,7 +15,7 @@ fi
 
 mkdir -p "$(dirname "$output")"
 (
-  cd "${repo_root}/egress-proxy"
+  cd "${repo_root}/runtimes/egress-proxy"
   GOTOOLCHAIN=local GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
     go build -trimpath -ldflags='-s -w' -o "$output" .
 )

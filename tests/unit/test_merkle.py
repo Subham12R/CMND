@@ -3,9 +3,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.merkle import (
+from cmnd.merkle import (
+    _CHUNK_STORE,
+    ErrorRecord,
     MerkleTree,
     chunk_text,
+    clear_chunk_cache,
     hamming_distance,
     possession_filter,
 )
@@ -112,6 +115,202 @@ class MerkleTreeTests(unittest.TestCase):
     def test_missing_root_is_rejected(self):
         with self.assertRaises(NotADirectoryError):
             MerkleTree.build(self.root / "nope")
+
+    def test_incremental_update_matches_full_build(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        before = MerkleTree.build(self.root)
+        # Edit one file
+        (self.root / "sub" / "leaf.txt").write_text("modified content", encoding="utf-8")
+        incremental, diff = before.update(self.root)
+        full = MerkleTree.build(self.root)
+        self.assertEqual(incremental.root_hash, full.root_hash)
+        self.assertEqual(diff.modified, ("sub/leaf.txt",))
+
+    def test_error_provenance_and_trace(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        tree = MerkleTree.build(self.root)
+        culprit_chunks = tree.trace_error(("sub/leaf.txt",))
+        self.assertTrue(len(culprit_chunks) > 0)
+        record = ErrorRecord(
+            failed_stage=1,
+            culprit_paths=("sub/leaf.txt",),
+            culprit_chunks=culprit_chunks,
+            error_excerpt="Error at line 1",
+            exit_code=1,
+        )
+        self.assertEqual(record.failed_stage, 1)
+        self.assertEqual(record.culprit_paths, ("sub/leaf.txt",))
+        self.assertEqual(record.culprit_chunks, culprit_chunks)
+        self.assertEqual(record.exit_code, 1)
+
+    def test_rollback_to_prior_tree(self):
+        write(self.root, "sub/leaf.txt", "initial leaf content\n")
+        before = MerkleTree.build(self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken syntax", encoding="utf-8")
+        after = MerkleTree.build(self.root)
+        self.assertNotEqual(before.root_hash, after.root_hash)
+        # Rollback
+        before.rollback(self.root, "sub/leaf.txt")
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(before.file_hash("sub/leaf.txt"), reverted.file_hash("sub/leaf.txt"))
+
+    def test_incremental_update_with_add_and_remove(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        write(self.root, "sub/new_file.txt", "new file\n")
+        (self.root / "README.md").unlink()
+        incremental, diff = before.update(self.root)
+        full = MerkleTree.build(self.root)
+        self.assertEqual(incremental.root_hash, full.root_hash)
+        self.assertEqual(diff.added, ("sub/new_file.txt",))
+        self.assertEqual(diff.removed, ("README.md",))
+
+    def test_full_rollback_removes_added_files_and_restores_removed(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        write(self.root, "sub/added.txt", "added\n")
+        (self.root / "README.md").unlink()
+        (self.root / "sub" / "leaf.txt").write_text("corrupt\n", encoding="utf-8")
+        # Full rollback
+        before.rollback(self.root)
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(reverted.root_hash, before.root_hash)
+        self.assertFalse((self.root / "sub" / "added.txt").exists())
+        self.assertTrue((self.root / "README.md").exists())
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+
+    def test_rollback_with_target_tree_signature(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken\n", encoding="utf-8")
+        # Test class method call with 3 arguments: MerkleTree.rollback(before, self.root, "sub/leaf.txt")
+        MerkleTree.rollback(before, self.root, "sub/leaf.txt")
+        reverted = MerkleTree.build(self.root)
+        self.assertEqual(reverted.file_hash("sub/leaf.txt"), before.file_hash("sub/leaf.txt"))
+
+        # Test class method call with 2 arguments: MerkleTree.rollback(before, self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken again\n", encoding="utf-8")
+        MerkleTree.rollback(before, self.root)
+        reverted2 = MerkleTree.build(self.root)
+        self.assertEqual(reverted2.file_hash("sub/leaf.txt"), before.file_hash("sub/leaf.txt"))
+
+    def test_rollback_preserves_secrets_and_excluded_directories(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        write(self.root, ".env", "API_KEY=secret123\n")
+        write(self.root, ".cmnd/session.json", '{"session": 1}\n')
+        write(self.root, "sub/.env.local", "LOCAL_SECRET=abc\n")
+        write(self.root, "sub/.cmnd/panes.json", "{}\n")
+        before = MerkleTree.build(self.root)
+
+        # Corrupt tracked file and add untracked file
+        (self.root / "sub" / "leaf.txt").write_text("corrupted\n", encoding="utf-8")
+        write(self.root, "sub/untracked.txt", "temp\n")
+
+        # Full rollback
+        before.rollback(self.root)
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+        self.assertFalse((self.root / "sub" / "untracked.txt").exists())
+
+        # Ensure secrets and excluded dirs are preserved
+        self.assertTrue((self.root / ".env").exists())
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "API_KEY=secret123\n")
+        self.assertTrue((self.root / ".cmnd/session.json").exists())
+        self.assertTrue((self.root / "sub/.env.local").exists())
+        self.assertTrue((self.root / "sub/.cmnd/panes.json").exists())
+
+        # Also test scoped directory rollback preserves secrets & excluded dirs
+        write(self.root, "sub/untracked.txt", "temp\n")
+        before.rollback(self.root, "sub")
+        self.assertFalse((self.root / "sub" / "untracked.txt").exists())
+        self.assertTrue((self.root / "sub/.env.local").exists())
+        self.assertTrue((self.root / "sub/.cmnd/panes.json").exists())
+
+    def test_rollback_handles_root_relative_paths(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+        (self.root / "sub" / "leaf.txt").write_text("broken\n", encoding="utf-8")
+        write(self.root, "added.txt", "added\n")
+
+        # Rollback with "." does full workspace rollback without deleting workspace root
+        before.rollback(self.root, ".")
+        self.assertTrue(self.root.exists())
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+        self.assertFalse((self.root / "added.txt").exists())
+
+        # Rollback with "" also does full workspace rollback
+        (self.root / "sub" / "leaf.txt").write_text("broken2\n", encoding="utf-8")
+        before.rollback(self.root, "")
+        self.assertTrue(self.root.exists())
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+
+    def test_rollback_handles_file_replaced_by_directory(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        before = MerkleTree.build(self.root)
+
+        # Replace file with a directory
+        (self.root / "sub" / "leaf.txt").unlink()
+        (self.root / "sub" / "leaf.txt").mkdir()
+        write(self.root, "sub/leaf.txt/nested.txt", "nested\n")
+
+        # Rollback should cleanly remove conflicting directory and restore file
+        before.rollback(self.root, "sub/leaf.txt")
+        self.assertTrue((self.root / "sub" / "leaf.txt").is_file())
+        self.assertEqual((self.root / "sub" / "leaf.txt").read_text(encoding="utf-8"), "initial\n")
+
+    def test_rollback_dotfiles_and_safe_untracked_dir_removal(self):
+        write(self.root, ".gitignore", "*.pyc\n__pycache__/\n")
+        write(self.root, "sub/.config", "theme=dark\n")
+        before = MerkleTree.build(self.root)
+        self.assertIn(".gitignore", before.file_paths)
+        self.assertIn("sub/.config", before.file_paths)
+
+        # Modify dotfile and rollback specific dotfile
+        (self.root / ".gitignore").write_text("corrupted\n", encoding="utf-8")
+        before.rollback(self.root, ".gitignore")
+        self.assertEqual((self.root / ".gitignore").read_text(encoding="utf-8"), "*.pyc\n__pycache__/\n")
+
+        # Rollback nested dotfile
+        (self.root / "sub/.config").write_text("corrupted\n", encoding="utf-8")
+        before.rollback(self.root, "sub/.config")
+        self.assertEqual((self.root / "sub/.config").read_text(encoding="utf-8"), "theme=dark\n")
+
+        # Add an untracked directory containing an excluded dir and a secret file
+        write(self.root, "untracked_dir/temp.txt", "temp\n")
+        write(self.root, "untracked_dir/.env", "SECRET=xyz\n")
+        write(self.root, "untracked_dir/.git/config", "repo\n")
+
+        # Rollback untracked directory
+        before.rollback(self.root, "untracked_dir")
+        # Regular untracked file deleted
+        self.assertFalse((self.root / "untracked_dir/temp.txt").exists())
+        # Secret and excluded dir preserved
+        self.assertTrue((self.root / "untracked_dir/.env").exists())
+        self.assertTrue((self.root / "untracked_dir/.git/config").exists())
+
+    def test_secrets_hashed_when_included_are_never_chunked_or_cached(self):
+        clear_chunk_cache()
+        write(self.root, ".env", "SUPER_SECRET_VALUE=dont_cache_me\n")
+        write(self.root, ".env.example", "EXAMPLE_KEY=ok\n")
+        tree = MerkleTree.build(self.root, exclude_secrets=False)
+        self.assertIn(".env", tree.file_paths)
+        self.assertIn(".env.example", tree.file_paths)
+        self.assertEqual(tree.file_chunk_hashes(".env"), ())
+        self.assertTrue(len(tree.file_chunk_hashes(".env.example")) > 0)
+        self.assertFalse(any("SUPER_SECRET_VALUE" in v for v in _CHUNK_STORE.values()))
+        # Also verify update() does not chunk secrets
+        write(self.root, ".env", "SUPER_SECRET_VALUE=changed_secret\n")
+        updated, diff = tree.update(self.root, exclude_secrets=False)
+        self.assertIn(".env", diff.modified)
+        self.assertEqual(updated.file_chunk_hashes(".env"), ())
+        self.assertFalse(any("changed_secret" in v for v in _CHUNK_STORE.values()))
+
+    def test_rollback_rejects_path_traversal(self):
+        write(self.root, "sub/leaf.txt", "initial\n")
+        tree = MerkleTree.build(self.root)
+        with self.assertRaises(ValueError):
+            tree.rollback(self.root, "../outside.txt")
+        with self.assertRaises(ValueError):
+            tree.rollback(self.root, "/etc/passwd")
 
 
 class SimhashTests(unittest.TestCase):

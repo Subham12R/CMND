@@ -29,15 +29,15 @@ OrbStack proof remains pending because no approved image is materialized.
 ### Task 1: Add typed allowlist parsing and executor configuration tests
 
 **Files:**
-- Create: `server/odessus/egress_policy.py`
-- Modify: `server/odessus/docker_executor.py`
+- Create: `server/cmnd/egress_policy.py`
+- Modify: `server/cmnd/docker_executor.py`
 - Test: `tests/unit/test_egress_policy.py`
 - Test: `tests/unit/test_docker_executor.py`
 
 **Interfaces:**
 - `EgressDestination.parse(value: str) -> EgressDestination` accepts one exact `host:port` and rejects schemes, paths, wildcards, missing ports, invalid ports, and whitespace.
 - `EgressAllowlist.from_values(values: Iterable[str]) -> EgressAllowlist` normalizes, deduplicates, and sorts destinations; an empty value produces an empty allowlist.
-- `EgressAllowlist.from_csv(value: str | None) -> EgressAllowlist` parses `ODESSUS_DOCKER_ALLOW_HOSTS` without treating malformed entries as absent.
+- `EgressAllowlist.from_csv(value: str | None) -> EgressAllowlist` parses `CMND_DOCKER_ALLOW_HOSTS` without treating malformed entries as absent.
 - `DockerExecutor(..., allowlist: EgressAllowlist | None = None, egress_proxy_binary: Path | None = None, external_network: str = "bridge")` consumes the typed policy.
 
 - [x] **Step 1: Write the failing allowlist tests.**
@@ -102,7 +102,7 @@ commit creation is left to the repository owner.
 - Create: `scripts/build-docker-egress-proxy.sh`
 
 **Interfaces:**
-- The binary reads `ODESSUS_EGRESS_ALLOWLIST` as comma-separated exact
+- The binary reads `CMND_EGRESS_ALLOWLIST` as comma-separated exact
   destinations and listens on TCP `:8080`.
 - It accepts HTTP absolute-form requests and HTTPS `CONNECT` requests.
 - It returns a denial for any unlisted destination and refuses resolved
@@ -148,14 +148,14 @@ Do not follow redirects or log request bodies.
 
 - [x] **Step 4: Add the static build script and run Go verification.**
 
-The script writes to `dist/odessus-egress-proxy` by default or the absolute
-`ODESSUS_DOCKER_EGRESS_PROXY_OUTPUT` path, and never downloads a module.
+The script writes to `dist/cmnd-egress-proxy` by default or the absolute
+`CMND_DOCKER_EGRESS_PROXY_OUTPUT` path, and never downloads a module.
 Run:
 
 ```bash
 (cd egress-proxy && go test ./... && go vet ./...)
-ODESSUS_DOCKER_EGRESS_PROXY_OUTPUT=/tmp/odessus-egress-proxy scripts/build-docker-egress-proxy.sh
-file /tmp/odessus-egress-proxy
+CMND_DOCKER_EGRESS_PROXY_OUTPUT=/tmp/cmnd-egress-proxy scripts/build-docker-egress-proxy.sh
+file /tmp/cmnd-egress-proxy
 ```
 
 Expected: tests/vet pass and `file` reports a Linux aarch64 executable.
@@ -170,12 +170,12 @@ build, and shell syntax checks; commit creation is left to the repository owner.
 ### Task 3: Wire the internal network and gateway lifecycle into DockerExecutor
 
 **Files:**
-- Modify: `server/odessus/docker_executor.py`
+- Modify: `server/cmnd/docker_executor.py`
 - Test: `tests/unit/test_docker_executor.py`
 
 **Interfaces:**
 - Allowlisted sessions create an internal network named
-  `odessus-<id>-egress`, a gateway named `odessus-<id>-egress-proxy`, and a
+  `cmnd-<id>-egress`, a gateway named `cmnd-<id>-egress-proxy`, and a
   task container using the verified application image digest.
 - `close()` removes task, gateway, and network in that order, records
   `cleanup_status = "incomplete"` on any nonzero cleanup command, and remains
@@ -190,7 +190,7 @@ Extend `FakeRunner` to return successful results for `network create`,
 allowlisted command includes:
 
 ```text
---network <odessus-session-egress>
+--network <cmnd-session-egress>
 HTTP_PROXY=http://egress-proxy:8080
 HTTPS_PROXY=http://egress-proxy:8080
 ALL_PROXY=http://egress-proxy:8080
@@ -236,18 +236,18 @@ the working-tree diff; commit creation is left to the repository owner.
 ### Task 4: Expose explicit image, allowlist, and local pinning CLI
 
 **Files:**
-- Modify: `server/odessus/cli.py`
+- Modify: `server/cmnd/cli.py`
 - Modify: `tests/unit/test_cli.py`
 - Modify: `README.md`
 - Test: `tests/integration/test_docker_integration.py`
 
 **Interfaces:**
-- `odessus run` accepts `--image`, repeatable `--allow-host`, and
+- `cmnd run` accepts `--image`, repeatable `--allow-host`, and
   `--egress-proxy-binary`; corresponding environment variables supply defaults.
-- `odessus docker pin --image <local-reference>` resolves a local tag/digest to
+- `cmnd docker pin --image <local-reference>` resolves a local tag/digest to
   a repository digest using the resolved OrbStack prefix and never pulls.
 - The integration test is disabled unless the operator supplies the explicit
-  image, proxy binary, allowlist, and `ODESSUS_DOCKER_INTEGRATION=1`.
+  image, proxy binary, allowlist, and `CMND_DOCKER_INTEGRATION=1`.
 
 - [x] **Step 1: Write failing CLI and skip-contract tests.**
 
@@ -267,12 +267,12 @@ Expected: parser/handler/argument propagation failures for the new command.
 
 - [x] **Step 3: Implement the CLI and operator documentation.**
 
-Use `ODESSUS_DOCKER_IMAGE`, `ODESSUS_DOCKER_ALLOW_HOSTS`,
-`ODESSUS_DOCKER_EGRESS_PROXY_BINARY`, and
-`ODESSUS_DOCKER_EGRESS_EXTERNAL_NETWORK` only as explicit local configuration.
+Use `CMND_DOCKER_IMAGE`, `CMND_DOCKER_ALLOW_HOSTS`,
+`CMND_DOCKER_EGRESS_PROXY_BINARY`, and
+`CMND_DOCKER_EGRESS_EXTERNAL_NETWORK` only as explicit local configuration.
 Keep tag-only image execution blocked until `docker pin` yields a digest.
 Document the local image materialization and proxy build commands without
-running a pull from Odessus.
+running a pull from CMND.
 
 - [x] **Step 4: Run CLI tests and the disabled integration test.**
 

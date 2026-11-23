@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 
-from odessus.pty_process import PtyHostProcess
+from cmnd.pty_process import PtyHostProcess
 
 
 def read_until(process, needle, timeout=5.0):

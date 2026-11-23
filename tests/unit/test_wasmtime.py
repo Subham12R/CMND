@@ -20,7 +20,7 @@ class WasmtimeSmokeTests(unittest.TestCase):
             store.engine,
             """
             (module
-                (import "odessus" "capability_value"
+                (import "cmnd" "capability_value"
                     (func $capability_value (result i32))
                 )
 
@@ -33,7 +33,7 @@ class WasmtimeSmokeTests(unittest.TestCase):
 
         linker = Linker(store.engine)
         linker.define_func(
-            "odessus",
+            "cmnd",
             "capability_value",
             FuncType([], [ValType.i32()]),
             lambda: 7,

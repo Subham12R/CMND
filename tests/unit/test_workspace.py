@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.workspace import (
+from cmnd.workspace import (
     WorkspacePathError,
     create_workspace,
     resolve_workspace_path,
@@ -55,7 +55,7 @@ class WorkspaceTests(unittest.TestCase):
             root = Path(directory)
             source = root / "source"
             source.mkdir()
-            sessions = source / ".odessus" / "sessions"
+            sessions = source / ".cmnd" / "sessions"
             sessions.mkdir(parents=True)
             (sessions / "old-result.json").write_text("runtime state\n")
             managed_sessions = root / "managed-sessions"
@@ -65,7 +65,7 @@ class WorkspaceTests(unittest.TestCase):
 
             try:
                 self.assertFalse(
-                    (snapshot.workspace_root / ".odessus" / "sessions").exists()
+                    (snapshot.workspace_root / ".cmnd" / "sessions").exists()
                 )
                 self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
             finally:
@@ -98,6 +98,27 @@ class WorkspaceTests(unittest.TestCase):
                         snapshot.workspace_root,
                         "../outside.txt",
                     )
+            finally:
+                snapshot.cleanup()
+
+    def test_vendor_and_build_directories_are_not_copied_or_hashed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            source.mkdir()
+            (source / "index.ts").write_text("export const ok = true;\n")
+            node_modules = source / "node_modules" / "pkg"
+            node_modules.mkdir(parents=True)
+            (node_modules / "bundle.js").write_text("x" * 1024)
+            next_build = source / ".next" / "cache"
+            next_build.mkdir(parents=True)
+            (next_build / "chunk.bin").write_text("y" * 1024)
+
+            snapshot = create_workspace(source)
+
+            try:
+                self.assertFalse((snapshot.workspace_root / "node_modules").exists())
+                self.assertFalse((snapshot.workspace_root / ".next").exists())
+                self.assertEqual(snapshot.source_hash, snapshot.workspace_hash)
             finally:
                 snapshot.cleanup()
 

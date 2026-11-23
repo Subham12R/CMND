@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from uuid import UUID
 
-from odessus.extensions import load_extension_manifest
+from cmnd.extensions import load_extension_manifest
 
 
 class ExtensionManifestTests(unittest.TestCase):

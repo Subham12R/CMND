@@ -10,9 +10,9 @@ from unittest import mock
 from pathlib import Path
 from uuid import UUID
 
-from odessus.control_plane import LaunchSessionResult
-from odessus.host_capabilities import HostBackendReport
-from odessus.control_store import (
+from cmnd.control_plane import LaunchSessionResult
+from cmnd.host_capabilities import HostBackendReport
+from cmnd.control_store import (
     AgentCliProfileListResult,
     AgentCliProfileResult,
     ApprovalGrantResult,
@@ -23,8 +23,8 @@ from odessus.control_store import (
     ExtensionResult,
     ManagedSessionListResult,
 )
-from odessus.extensions import ExtensionManifest
-from odessus.models import (
+from cmnd.extensions import ExtensionManifest
+from cmnd.models import (
     AgentCliProfile,
     AgentProfileReadiness,
     ApprovalGrant,
@@ -38,9 +38,9 @@ from odessus.models import (
     OutputCursor,
     OutputPage,
 )
-from odessus.profiles import DiscoveredExecutable, ProfileService
-from odessus.router import RouterDecision, RouterUnavailable
-from odessus.stdio import PROTOCOL_VERSION, StdioAdapter, serve_stdio
+from cmnd.profiles import DiscoveredExecutable, ProfileService
+from cmnd.router import RouterDecision, RouterUnavailable
+from cmnd.stdio import PROTOCOL_VERSION, StdioAdapter, serve_stdio
 
 
 class _SessionControlPlane:
@@ -120,7 +120,7 @@ class _Store:
     def health(self):
         return ControlStoreHealth(
             available=True,
-            database="odessus",
+            database="cmnd",
             vector_version="0.8.6",
         )
 
@@ -241,7 +241,7 @@ class StdioAdapterTests(unittest.TestCase):
             ready=False,
             issues=("Hyper-V is disabled",),
         )
-        with mock.patch("odessus.control_plane.detect_host_backend", return_value=report):
+        with mock.patch("cmnd.control_plane.detect_host_backend", return_value=report):
             response = StdioAdapter(_Store()).handle(
                 {"version": PROTOCOL_VERSION, "id": "1", "method": "overview"}
             )
@@ -260,7 +260,7 @@ class StdioAdapterTests(unittest.TestCase):
             ready=False,
             issues=("Apple Virtualization rootfs is missing",),
         )
-        with mock.patch("odessus.control_plane.detect_host_backend", return_value=report):
+        with mock.patch("cmnd.control_plane.detect_host_backend", return_value=report):
             response = StdioAdapter(_Store()).handle(
                 {"version": PROTOCOL_VERSION, "id": "1", "method": "overview"}
             )
@@ -456,7 +456,7 @@ class StdioAdapterTests(unittest.TestCase):
 
     def test_invalid_router_configuration_fails_closed_at_route_boundary(self):
         service = ProfileService(which=lambda name: "/opt/bin/pi" if name == "pi" else None)
-        with mock.patch.dict(os.environ, {"ODESSUS_ROUTER_BASE_URL": "https://router.example"}):
+        with mock.patch.dict(os.environ, {"CMND_ROUTER_BASE_URL": "https://router.example"}):
             adapter = StdioAdapter(_Store(), profile_service=service)
             response = adapter.handle({
                 "version": PROTOCOL_VERSION,
@@ -897,7 +897,7 @@ class ProfileTruthTests(unittest.TestCase):
 
 class StreamLaunchTests(unittest.TestCase):
     def test_stream_template_only_replaces_default_templates(self):
-        from odessus.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
+        from cmnd.profiles import AGENT_LAUNCH_ARGV_TEMPLATES
 
         def profile(name, template):
             return AgentCliProfile(
@@ -1049,3 +1049,175 @@ class MultiAgentMethodTests(TerminalMethodTests):
         self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "1"}), {"status": "ready"})
         self.assertEqual(self.call(adapter, "session_close_agent", {"session_id": self.SESSION, "pane": "0"})["status"], "blocked")
         self.assertEqual(self.call(adapter, "terminal_read", {"session_id": self.SESSION, "cursor": 0, "pane": "x"})["status"], "blocked")
+
+
+class _PipelineRpcControlPlane(_PaneControlPlane):
+    def __init__(self):
+        super().__init__()
+        self.closed_stages = []
+        self.pipeline_calls = []
+        self.deleted_sessions = []
+
+    def delete_session(self, session_id):
+        self.deleted_sessions.append(session_id)
+        return ManagedSession(
+            id=session_id,
+            profile_id=UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            repository=Path("/tmp/repository"),
+            workspace=Path("/tmp/workspace"),
+            prompt_digest="0" * 64,
+            execution_mode=ExecutionMode.TRUSTED_HOST,
+            isolation_mode=IsolationMode.TRUSTED_HOST,
+            evidence_directory=Path("/tmp/evidence"),
+            state=ManagedSessionState.COMPLETED,
+        )
+
+    def close_stage(self, session_id, pane):
+        self.closed_stages.append((session_id, pane))
+
+    def get_session_memory(self, session_id):
+        return {
+            "version": 1,
+            "session_id": str(session_id),
+            "project": "CMND",
+            "objective": "Verify pipeline",
+            "merkle_root": "abc123",
+            "stage_history": [],
+            "cumulative_diff": {"added": [], "modified": [], "removed": []},
+            "error_provenance": {
+                "has_error": False,
+                "failed_stage": None,
+                "culprit_paths": [],
+                "culprit_chunk_hashes": [],
+                "error_excerpt": "",
+                "exit_code": 0,
+            },
+        }
+
+    def launch_pipeline(
+        self,
+        repository,
+        stages,
+        *,
+        objective,
+        trusted_host_confirmation,
+        interactive=False,
+        cols=120,
+        rows=32,
+        timeout_seconds=1800.0,
+        custom_needs=None,
+    ):
+        self.pipeline_calls.append((repository, list(stages), objective, trusted_host_confirmation))
+        return LaunchSessionResult(status="running")
+
+
+class PipelineAndPolicyRpcTests(TerminalMethodTests):
+    def test_pipeline_stage_close_memory_and_policy_evaluate_rpcs(self):
+        plane = _PipelineRpcControlPlane()
+        store = _Store()
+        store.save_agent_profile(
+            AgentCliProfile(
+                id=request_session_profile_id,
+                display_name="claude",
+                executable=Path("/opt/bin/claude"),
+                version_argv=("--version",),
+                launch_argv_template=("--print", "{prompt}"),
+                readiness=AgentProfileReadiness.CONNECTED,
+            )
+        )
+        adapter = StdioAdapter(store, control_plane=plane)
+
+        closed = self.call(
+            adapter,
+            "session_stage_close",
+            {"session_id": self.SESSION, "pane": "0"},
+        )
+        self.assertEqual(closed, {"status": "ready"})
+        self.assertEqual(plane.closed_stages[0][1], "0")
+
+        mem = self.call(adapter, "session_memory", {"session_id": self.SESSION})
+        self.assertEqual(mem["status"], "ready")
+        self.assertEqual(mem["memory"]["merkle_root"], "abc123")
+
+        pipe = self.call(
+            adapter,
+            "session_launch_pipeline",
+            {
+                "repository": "/tmp",
+                "stages": [
+                    {"profile_id": "15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6", "prompt": "Plan"}
+                ],
+                "objective": "Build feature",
+                "trusted_host_confirmation": True,
+            },
+        )
+        self.assertEqual(pipe["status"], "running")
+        self.assertEqual(len(plane.pipeline_calls), 1)
+
+        evaluated = self.call(
+            adapter,
+            "policy_evaluate",
+            {
+                "prompt": "pip install requests and verify tests",
+                "preset": "auto_route",
+                "allow_hosts": ["api.example.com:443"],
+            },
+        )
+        self.assertEqual(evaluated["status"], "ready")
+        self.assertEqual(evaluated["work_kind"], "network_sync")
+        self.assertIn("pypi.org:443", evaluated["suggested_hosts"])
+        self.assertIn("api.example.com:443", evaluated["suggested_hosts"])
+
+        iso = self.call(
+            adapter,
+            "isolation_options",
+            {"profile_id": "15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"},
+        )
+        self.assertEqual(iso["status"], "ready")
+        modes = [opt["mode"] for opt in iso["options"]]
+        self.assertEqual(modes, ["trusted_host", "docker", "docker_sandbox"])
+
+    def test_startup_reason_auto_recovers_and_store_start_rpc(self):
+        store = _Store()
+        adapter = StdioAdapter(
+            store,
+            control_plane=_PipelineRpcControlPlane(),
+            startup_reason="PostgreSQL control store is unavailable",
+        )
+        health = self.call(adapter, "health", {})
+        self.assertEqual(health["status"], "ready")
+        self.assertTrue(store.initialized)
+
+        started = self.call(adapter, "store_start", {})
+        self.assertEqual(started["status"], "ready")
+
+        class _DownStore(_Store):
+            def health(self):
+                return ControlStoreHealth(
+                    available=False,
+                    database="cmnd",
+                    reason="PostgreSQL control store is unavailable",
+                )
+
+        down_adapter = StdioAdapter(
+            _DownStore(),
+            control_plane=_PipelineRpcControlPlane(),
+            startup_reason="PostgreSQL control store is unavailable",
+        )
+        with (
+            mock.patch("cmnd.stdio.shutil.which", return_value=None),
+            mock.patch("cmnd.stdio.Path.is_file", return_value=False),
+        ):
+            blocked = self.call(down_adapter, "store_start", {})
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertIn("brew services start postgresql@17", blocked["reason"])
+
+    def test_session_delete_rpc(self):
+        plane = _PipelineRpcControlPlane()
+        adapter = StdioAdapter(_Store(), control_plane=plane)
+        result = self.call(adapter, "session_delete", {"session_id": self.SESSION})
+        self.assertEqual(result, {"status": "ready", "session_id": self.SESSION})
+        self.assertEqual(plane.deleted_sessions, [UUID(self.SESSION)])
+
+        invalid = self.call(adapter, "session_delete", {"session_id": "not-a-uuid"})
+        self.assertEqual(invalid["status"], "blocked")

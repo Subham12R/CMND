@@ -1,14 +1,21 @@
+venv/
 server/venv/
 .venv/
 node_modules/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.cmnd/
 .odessus/
+.cache/
+.superpowers/
+graphify-out/
 artifacts/
 build/
 dist/
 *.egg-info/
-apple-virtualization-helper/.build/
-# macOS Finder metadata
+apps/macos/.build/
+runtimes/apple-vm/.build/
 .DS_Store
+.env
+.env.local

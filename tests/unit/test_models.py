@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
-from odessus.models import (
+from cmnd.models import (
     FileSystemAccess,
     NetworkAccess,
     Sensitivity,

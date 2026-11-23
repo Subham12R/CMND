@@ -5,17 +5,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.docker_executor import DockerExecutor, docker_doctor
-from odessus.egress_policy import EgressAllowlist
-from odessus.models import (
+from cmnd.docker_executor import DockerExecutor, docker_doctor
+from cmnd.egress_policy import EgressAllowlist
+from cmnd.models import (
     ExecutionRequest,
     FileSystemAccess,
     NetworkAccess,
     OperationKind,
     TaskRequirements,
 )
-from odessus.session import SessionRunner
-from odessus.workspace import hash_tree
+from cmnd.session import SessionRunner
+from cmnd.workspace import hash_tree
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,18 +23,18 @@ DEMO_REPO = REPO_ROOT / "tests" / "fixtures" / "demo_repo"
 
 
 @unittest.skipUnless(
-    os.environ.get("ODESSUS_DOCKER_INTEGRATION") == "1",
-    "set ODESSUS_DOCKER_INTEGRATION=1 for the opt-in OrbStack proof",
+    os.environ.get("CMND_DOCKER_INTEGRATION") == "1",
+    "set CMND_DOCKER_INTEGRATION=1 for the opt-in OrbStack proof",
 )
 class DockerIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.image = os.environ.get("ODESSUS_DOCKER_IMAGE")
-        self.proxy_binary = os.environ.get("ODESSUS_DOCKER_EGRESS_PROXY_BINARY")
-        hosts = os.environ.get("ODESSUS_DOCKER_ALLOW_HOSTS")
+        self.image = os.environ.get("CMND_DOCKER_IMAGE")
+        self.proxy_binary = os.environ.get("CMND_DOCKER_EGRESS_PROXY_BINARY")
+        hosts = os.environ.get("CMND_DOCKER_ALLOW_HOSTS")
         if not self.image:
-            self.skipTest("ODESSUS_DOCKER_IMAGE is not configured")
+            self.skipTest("CMND_DOCKER_IMAGE is not configured")
         if not self.proxy_binary:
-            self.skipTest("ODESSUS_DOCKER_EGRESS_PROXY_BINARY is not configured")
+            self.skipTest("CMND_DOCKER_EGRESS_PROXY_BINARY is not configured")
         if not Path(self.proxy_binary).is_absolute() or not Path(self.proxy_binary).is_file():
             self.skipTest("configured egress proxy binary is missing")
         try:

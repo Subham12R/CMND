@@ -4,14 +4,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.docker_sandbox_executor import (
+from cmnd.agent_containers import sbx_option
+from cmnd.docker_sandbox_executor import (
     DockerSandboxExecutor,
+    DockerSandboxMode,
     evaluate_sbx_policy,
+    remove_session_sandboxes,
     sbx_doctor,
 )
-from odessus.egress_policy import EgressAllowlist
-from odessus.evidence import EvidenceWriter
-from odessus.models import (
+from cmnd.egress_policy import EgressAllowlist
+from cmnd.evidence import EvidenceWriter
+from cmnd.models import (
     ExecutionRequest,
     NetworkAccess,
     OperationKind,
@@ -82,7 +85,7 @@ def requirements(**overrides):
 def make(directory, runner=None, **kwargs):
     workspace = Path(directory) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    (workspace / "data.txt").write_text("odessus", encoding="utf-8")
+    (workspace / "data.txt").write_text("cmnd", encoding="utf-8")
     kwargs.setdefault("allowlist", ALLOW)
     return DockerSandboxExecutor(
         workspace,
@@ -191,7 +194,7 @@ class ExecutionTests(unittest.TestCase):
             name = create[3]
             self.assertEqual(create[:3], ["sbx", "create", "--name"])
             self.assertEqual(create[4:], ["shell", str(executor.workspace_root)])
-            self.assertTrue(name.startswith("odessus-"))
+            self.assertTrue(name.startswith("cmnd-"))
             run = next(c for c in runner.calls if c[1] == "exec")
             self.assertEqual(
                 run,
@@ -224,7 +227,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertNotIn("exec", runner.verbs())
 
     def test_inspect_file_verifies_checksum_inside_the_sandbox(self):
-        sha = hashlib.sha256(b"odessus").hexdigest()
+        sha = hashlib.sha256(b"cmnd").hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeSbx(exec_stdout=f"{sha}  data.txt\n")
             result = make(tmp, runner).execute(INSPECT)
@@ -313,6 +316,73 @@ class DoctorTests(unittest.TestCase):
 
     def test_failing_cli_is_unavailable(self):
         self.assertFalse(sbx_doctor(runner=FakeSbx(ls_ok=False)).available)
+
+    def test_unauthenticated_report_exposes_auth_fix_and_fallback(self):
+        report = sbx_doctor(
+            runner=FakeSbx(ls_ok=False, ls_stderr="error: not signed in to Docker")
+        )
+        self.assertTrue(report.installed)
+        self.assertFalse(report.authenticated)
+        self.assertIn("sbx login", report.fix or "")
+        self.assertEqual(report.fallback_mode, "docker")
+
+    def test_clone_mode_and_session_harness_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeSbx()
+            executor = make(
+                tmp,
+                runner,
+                mode=DockerSandboxMode.CLONE,
+                session_id="9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d",
+                harness_name="claude",
+            )
+            with tempfile.TemporaryDirectory() as evidence_dir:
+                evidence = EvidenceWriter(Path(evidence_dir))
+                result = executor.execute(COMMAND, evidence)
+                events = (Path(evidence_dir) / "events.jsonl").read_text()
+
+            self.assertEqual(result.status, "succeeded")
+            create = next(c for c in runner.calls if c[1] == "create")
+            self.assertIn("--clone", create)
+            self.assertTrue(create[3].startswith("cmnd-9b1deb4d3b7d-"))
+            self.assertIn('"sandbox_mode": "clone"', events)
+            self.assertIn('"cmnd.session": "9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d"', events)
+            self.assertIn('"cmnd.harness": "claude"', events)
+
+    def test_remove_session_sandboxes_removes_matching_only(self):
+        removed_calls: list[list[str]] = []
+
+        def runner(args, timeout):
+            verb = args[2]
+            if verb == "ls":
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    "SANDBOX\ncmnd-abc123def456-111111  running\ncmnd-other000000-222222  running\n",
+                    "",
+                )
+            if verb == "rm":
+                removed_calls.append(list(args))
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(f"unexpected verb {verb}")
+
+        removed = remove_session_sandboxes("abc123def4567890", runner=runner)
+        self.assertEqual(removed, ("cmnd-abc123def456-111111",))
+        self.assertEqual(len(removed_calls), 1)
+
+    def test_sbx_option_reports_availability_and_modes(self):
+        ready = sbx_option("claude", runner=FakeSbx())
+        self.assertTrue(ready.available)
+        self.assertEqual(ready.mode, "docker_sandbox")
+        self.assertEqual(ready.modes, ("direct_mount", "clone"))
+
+        unauth = sbx_option(
+            "claude",
+            runner=FakeSbx(ls_ok=False, ls_stderr="not signed in"),
+        )
+        self.assertFalse(unauth.available)
+        self.assertIn("sbx login", unauth.fix or "")
+        self.assertEqual(unauth.modes, ("direct_mount", "clone"))
 
 
 if __name__ == "__main__":

@@ -9,14 +9,14 @@ macOS development host with a harmless fixture agent; no real provider account
 is required for automated verification.
 
 **Completed prerequisite (2026-08-27):** native PostgreSQL 17 with pgvector
-0.8.6 is running through `~/.odessus/postgres-socket`; `listen_addresses` is
-empty, TCP readiness fails, and the owner-controlled `odessus` database has
+0.8.6 is running through `~/.cmnd/postgres-socket`; `listen_addresses` is
+empty, TCP readiness fails, and the owner-controlled `cmnd` database has
 `vector` installed. PostgreSQL 16 was installed during initial setup but is
 unused; it is intentionally left untouched pending a separate cleanup decision.
 
 ## Objective
 
-Ship the first operator-facing Odessus product: a local OpenTUI TUI backed by
+Ship the first operator-facing CMND product: a local OpenTUI TUI backed by
 native PostgreSQL+pgvector that centrally discovers/connects agent CLI
 profiles, runs real bounded Wasmtime analysis and OrbStack-first offline Docker
 commands, reports Apple Virtualization.framework readiness for ARM64 Linux VMs,
@@ -26,7 +26,7 @@ to open a child terminal.
 
 ## Deliverables
 
-- `odessus tui`: local macOS arm64 OpenTUI React operator platform; no HTTP/TCP
+- `cmnd tui`: local macOS arm64 OpenTUI React operator platform; no HTTP/TCP
   listener; bounded stdio adapter to the Python control plane.
 - Native PostgreSQL+pgvector control store through a local Unix socket only.
 - Generic agent CLI discovery and explicit profile connection.
@@ -80,7 +80,7 @@ to open a child terminal.
 | Execution | Explicit per-session `trusted_host`; visually and evidentially non-isolated. |
 | Sensitive work | High sensitivity selects an available Apple Virtualization executor, then retained Firecracker on Linux/KVM; otherwise it is blocked, never downgraded. |
 | Network | Trusted-host requires `host_default`; Docker uses `none`; `allowlisted` remains blocked until enforceable. |
-| Secrets | Odessus secret-store injection into trusted-host sessions is blocked. |
+| Secrets | CMND secret-store injection into trusted-host sessions is blocked. |
 | Approval | One central, typed, expiring queue; request identifies agent and reason. |
 | Image supply | Docker images are explicitly materialized and digest-pinned before selection; sessions never pull. |
 | Extension scope | Local manifest, explicit approval, per-session/profile application only; no global mutation. |
@@ -126,14 +126,14 @@ but never grant a capability.
 
 **Likely paths:**
 
-- Modify `server/odessus/models.py` — add `ExecutionMode`, `host_default`,
+- Modify `server/cmnd/models.py` — add `ExecutionMode`, `host_default`,
   profile/session/approval/extension models, and explicit serializable states.
-- Create `server/odessus/control_store.py` — local Unix-socket PostgreSQL
+- Create `server/cmnd/control_store.py` — local Unix-socket PostgreSQL
   connection validation, pgvector migration, atomic transitions, and restart
   reconciliation; no SQLite fallback.
 - Modify `pyproject.toml`/`uv.lock` — add a PostgreSQL driver after its exact
   supported version is selected. OpenTUI remains a Milestone 7 dependency.
-- Modify `server/odessus/agent_schema.py` and `server/odessus/tasks.py` — add
+- Modify `server/cmnd/agent_schema.py` and `server/cmnd/tasks.py` — add
   explicit trusted-host fields without changing legacy task semantics.
 - Test `tests/unit/test_control_store.py`, `tests/unit/test_models.py`, and
   `tests/unit/test_tasks.py`.
@@ -156,7 +156,7 @@ temporary-database profile/session round-trip checks pass.
 
 **Progress (policy):** isolated decisions emit explicit execution/isolation
 modes. The dedicated trusted-host decision path requires a connected profile,
-`network: host_default`, a per-launch operator acknowledgement, and no Odessus
+`network: host_default`, a per-launch operator acknowledgement, and no CMND
 secret injection; it hard-blocks high sensitivity and never represents the
 result as Docker or Firecracker. Typed approval requests are timezone-aware,
 scoped, and capped at five minutes; grants are local-operator and one-use.
@@ -171,11 +171,11 @@ invalid state paths are rejected deterministically.
 
 **Likely paths:**
 
-- Modify `server/odessus/policy.py` — select/block `trusted_host` by the MVP
+- Modify `server/cmnd/policy.py` — select/block `trusted_host` by the MVP
   rules; retain never-downgrade behavior.
-- Create `server/odessus/approvals.py` — request validation, five-minute
+- Create `server/cmnd/approvals.py` — request validation, five-minute
   expiry, one-session scope, approve/deny/cancel race handling.
-- Modify `server/odessus/evidence.py` and `session.py` — evidence events and
+- Modify `server/cmnd/evidence.py` and `session.py` — evidence events and
   structured blocked results.
 - Test `tests/unit/test_policy.py`, `tests/unit/test_approvals.py`, and
   `tests/unit/test_session.py`.
@@ -189,9 +189,9 @@ non-`host_default` networking, or an expired/cross-session request.
 
 **Likely paths:**
 
-- Create `server/odessus/profiles.py` — bounded PATH discovery, custom path
+- Create `server/cmnd/profiles.py` — bounded PATH discovery, custom path
   validation, `--version` probe, explicit connection state.
-- Create `server/odessus/extensions.py` — local manifest validation, SHA-256,
+- Create `server/cmnd/extensions.py` — local manifest validation, SHA-256,
   compatibility result, session-scoped application plan.
 - Test `tests/unit/test_profiles.py` and `tests/unit/test_extensions.py`
   using fake executables and fixture manifests only.
@@ -207,13 +207,13 @@ plane before adding trusted-host agent sessions.
 
 **Likely paths:**
 
-- Modify `server/odessus/wasmtime_executor.py`, `docker_executor.py`,
+- Modify `server/cmnd/wasmtime_executor.py`, `docker_executor.py`,
   `container_runtime.py`, `session.py`, and `control_plane.py` — prefer a
   running OrbStack context without mutating global Docker state, then fall back
   to another reachable Docker-compatible daemon.
-- Create `server/odessus/images.py` — validate explicit Docker image
+- Create `server/cmnd/images.py` — validate explicit Docker image
   materialization, resolve immutable digest, and reject tag-only session use.
-- Modify `server/odessus/policy.py` — block Docker allowlisted egress with a
+- Modify `server/cmnd/policy.py` — block Docker allowlisted egress with a
   named reason; never replace it with bridge networking.
 - Test `tests/unit/test_images.py`, `tests/unit/test_docker_executor.py`,
   `tests/unit/test_wasmtime_executor.py`, `tests/unit/test_policy.py`, and
@@ -229,7 +229,7 @@ and cleanup evidence. OrbStack wins when running, without `docker context use`.
 **Objective:** run per-session lightweight ARM64 Linux VMs on the Apple Silicon
 Mac mini without conflating framework presence with a working executor.
 
-**Likely paths:** `server/odessus/apple_virtualization.py`, a signed/built Swift
+**Likely paths:** `server/cmnd/apple_virtualization.py`, a signed/built Swift
 helper using Virtualization.framework, immutable ARM64 kernel/rootfs assets,
 and opt-in lifecycle integration tests. Firecracker files are untouched.
 
@@ -244,12 +244,12 @@ artifacts and cleanup evidence; no host subprocess/container is labeled
 
 **Likely paths:**
 
-- Create `server/odessus/host_process.py` — argv-only process launch in a new
+- Create `server/cmnd/host_process.py` — argv-only process launch in a new
   macOS process group, bounded stdout/stderr capture, timeout, pause/resume,
   cancellation, and descendant cleanup.
-- Create `server/odessus/trusted_host_executor.py` — existing `Executor`
+- Create `server/cmnd/trusted_host_executor.py` — existing `Executor`
   adapter and capability reporting.
-- Modify `server/odessus/workspace.py`, `session.py`, and `evidence.py` only
+- Modify `server/cmnd/workspace.py`, `session.py`, and `evidence.py` only
   where lifecycle ownership requires it.
 - Test `tests/unit/test_host_process.py` and
   `tests/unit/test_trusted_host_executor.py` with harmless Python fixture
@@ -265,9 +265,9 @@ hash is unchanged; output and prompt handling are bounded; evidence says
 
 **Likely paths:**
 
-- Create `server/odessus/control_plane.py` — compose store, policy, profiles,
+- Create `server/cmnd/control_plane.py` — compose store, policy, profiles,
   approval broker, workspace/session lifecycle, and supervisor.
-- Modify `server/odessus/cli.py` — add only the `tui` launcher and an internal
+- Modify `server/cmnd/cli.py` — add only the `tui` launcher and an internal
   cooperative approval helper; do not create a second human approval CLI.
 - Test `tests/unit/test_control_plane.py` and recovery scenarios.
 
@@ -317,12 +317,12 @@ requesting agent, capability, scope, reason, expiry, and allow/deny action.
   offline/digest evidence, and discovery → connection → trusted-host
   cooperative approval → output → cancellation/cleanup.
 - Create `docs/phase-1-operator-guide.md` with Pi/OpenCode/Codex/Claude setup
-  instructions that explicitly state authentication is external to Odessus.
+  instructions that explicitly state authentication is external to CMND.
 - Update `docs/superpowers/roadmap.md` status and unresolved risks.
 
 **Acceptance:** all unit tests pass; the opt-in proof passes using a harmless
 fixture; operator documentation lets a user connect an already-authenticated
-CLI without entering a credential into Odessus.
+CLI without entering a credential into CMND.
 
 ## Verification strategy
 
@@ -331,7 +331,7 @@ CLI without entering a credential into Odessus.
 
   ```bash
   PYTHONPATH=server uv run --no-project --with pytest --with wasmtime \
-    python -m pytest server/odessus -q
+    python -m pytest server/cmnd -q
   ```
 
 - The macOS integration proof is opt-in and must use only a fixture process.

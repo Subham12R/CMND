@@ -1,21 +1,21 @@
-# Odessus Trusted-Host TUI Control Plane MVP
+# CMND Trusted-Host TUI Control Plane MVP
 
 **Date:** 2026-08-27  
 **Status:** Approved MVP direction  
-**Parent:** `2026-08-14-odessus-runtime-routing-design.md`  
+**Parent:** `2026-08-14-cmnd-runtime-routing-design.md`  
 **Phase plan:** `../phases/2026-08-27-phase-1-trusted-host-tui-mvp.md`  
 **Deferred roadmap:** `../roadmap.md`
 
 ## Purpose
 
 Deliver a single-user macOS MVP that lets an operator discover, connect,
-launch, observe, pause, cancel, and approve **Odessus-managed** work from one
+launch, observe, pause, cancel, and approve **CMND-managed** work from one
 local terminal UI (TUI). The OpenTUI adapter governs four execution targets:
 Wasmtime for bounded analysis, OrbStack-first Docker for isolated offline native
 commands, Apple Virtualization.framework for lightweight ARM64 Linux VMs on
 Apple Silicon, and explicitly non-isolated trusted-host sessions for existing
 locally authenticated agent CLIs—Pi, OpenCode, Codex, Claude, or a compatible
-custom executable. Odessus stores no provider credentials.
+custom executable. CMND stores no provider credentials.
 
 Apple Virtualization.framework is the local macOS strong-isolation direction.
 Firecracker remains intact as a deferred Linux/KVM backend; this change neither
@@ -23,7 +23,7 @@ deletes nor relabels any Firecracker implementation or evidence.
 
 ## Product boundary
 
-Odessus is the session supervisor and deterministic policy decision point. An
+CMND is the session supervisor and deterministic policy decision point. An
 external agent CLI is a child process, not an authority.
 
 - A model or subagent may submit a typed capability request.
@@ -38,7 +38,7 @@ external agent CLI is a child process, not an authority.
 
 ### Included
 
-1. A local OpenTUI React application on macOS that lists Odessus-managed
+1. A local OpenTUI React application on macOS that lists CMND-managed
    sessions, their selected isolation mode, state, bounded live output,
    approvals, cancellation action, and evidence locations. It opens no
    listener or browser UI and talks to the Python control plane over bounded
@@ -96,7 +96,7 @@ external agent CLI is a child process, not an authority.
 ## Trust model and guardrails
 
 A trusted-host session is an explicit broad trust grant. Its child process can
-use the host privileges available to the launching macOS user. Odessus can
+use the host privileges available to the launching macOS user. CMND can
 supervise its lifecycle but cannot prevent a third-party CLI from making
 direct host/network calls after launch.
 
@@ -108,7 +108,7 @@ Therefore:
   `none` or `allowlisted` enforcement.
 - `sensitivity: high` is always blocked on trusted-host execution, including
   after operator approval. It requires a later strong-isolation executor.
-- Odessus's secret store is never injected into a trusted-host process.
+- CMND's secret store is never injected into a trusted-host process.
 - The process receives a copied workspace as working directory, never the
   original checkout.
 - Launch templates are tokenized `argv`; `shell=True`, string command
@@ -122,7 +122,7 @@ Therefore:
 ## Agent CLI profiles and account connection
 
 “Connect an account” means registering an already locally authenticated CLI
-profile; Odessus receives no account password, OAuth token, API key, or
+profile; CMND receives no account password, OAuth token, API key, or
 provider cookie.
 
 ```text
@@ -216,7 +216,7 @@ is a denial recorded in evidence. Cancellation wins over an approval race.
 
 This protocol is cooperative for third-party agent CLIs. The launch and
 process lifecycle are enforced; individual capability grants become technically
-enforceable only when an Odessus-mediated adapter/broker owns that capability.
+enforceable only when an CMND-mediated adapter/broker owns that capability.
 
 ## Execution targets and policy changes
 
@@ -242,7 +242,7 @@ Trusted-host policy rules:
 1. The TUI requires an explicit launch acknowledgement for every session.
 2. `network` must be `host_default`.
 3. High sensitivity is blocked, regardless of approval.
-4. Odessus secret injection is blocked.
+4. CMND secret injection is blocked.
 5. A missing supervisor, invalid/unconnected profile, expired approval, or
    unsupported extension creates a structured blocked result; it never selects
    a different backend.
@@ -294,7 +294,7 @@ restart reconciliation behind this interface.
 
 PostgreSQL with the pgvector extension is the Phase 1 authoritative control
 store. It runs natively on macOS and accepts only local Unix-socket connections
-for the owner-controlled Odessus role; `listen_addresses` must not expose TCP.
+for the owner-controlled CMND role; `listen_addresses` must not expose TCP.
 The TUI fails closed with a clear unavailable state when the store or `vector`
 extension is missing. It stores profile/extension metadata, session state, and
 approval decisions; it never stores provider credential values.
@@ -333,7 +333,7 @@ Events include `profile_discovered`, `profile_probed`, `profile_connected`,
 
 ## MVP acceptance criteria
 
-1. `odessus tui` opens a local macOS TUI and does not bind a TCP/HTTP listener.
+1. `cmnd tui` opens a local macOS TUI and does not bind a TCP/HTTP listener.
 2. The TUI discovers known agent executable names on `PATH` and accepts a
    user-selected custom executable path without scanning arbitrary directories.
 3. The control store uses native local PostgreSQL+pgvector through a Unix

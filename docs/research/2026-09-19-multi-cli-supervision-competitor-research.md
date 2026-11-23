@@ -1,19 +1,19 @@
 # Research: Multi-CLI supervision harness and router-model comparison
 
 **Date:** 2026-09-19  
-**Question:** What do first-party sources establish about Codex CLI, Claude Code, and OpenCode in relation to local execution, approvals/policy, credentials, session evidence, and routing—and where would Odessus add a distinct control-plane role?
+**Question:** What do first-party sources establish about Codex CLI, Claude Code, and OpenCode in relation to local execution, approvals/policy, credentials, session evidence, and routing—and where would CMND add a distinct control-plane role?
 
 ## Answer in brief
 
 Codex CLI, Claude Code, and OpenCode each provide meaningful controls within their own agent runtime: local or non-interactive operation, configurable models or providers, and permission mechanisms. OpenCode additionally spans many LLM providers and documents local models. Those facts do **not** establish that any one of them is a neutral supervisor that discovers, selects, and governs separately installed Codex, Claude Code, OpenCode, and custom CLIs under one cross-tool policy and evidence model.
 
-Odessus should therefore be described as a proposed **local supervisory harness**, not as a replacement for those tools. A router model may recommend an eligible CLI and runtime, but deterministic Odessus policy must validate the selection, capability grant, execution backend, and human-approval requirements. The router is advisory; it is not the authorization authority.
+CMND should therefore be described as a proposed **local supervisory harness**, not as a replacement for those tools. A router model may recommend an eligible CLI and runtime, but deterministic CMND policy must validate the selection, capability grant, execution backend, and human-approval requirements. The router is advisory; it is not the authorization authority.
 
 This note reports documented facts only. It does not claim market share, pricing, adoption, benchmark superiority, or that any competing tool lacks all logging/auditing capability.
 
 ## Comparison-ready facts
 
-| Capability | Codex CLI | Claude Code | OpenCode | Odessus report position |
+| Capability | Codex CLI | Claude Code | OpenCode | CMND report position |
 | --- | --- | --- | --- | --- |
 | Primary scope | Coding agent with OS-enforced local sandbox modes and approval policies. | Coding-agent CLI with local terminal/IDE sessions, tool permissions, and optional cloud/self-hosted environments. | Open-source coding agent with terminal, desktop, IDE, HTTP-server, and CLI surfaces. | Proposed/partially implemented tool-agnostic session supervisor for already-installed CLIs. |
 | Local execution | Local CLI uses an OS-enforced sandbox; network is off by default and writes are normally scoped to the workspace. | Terminal and IDE sessions run on the developer machine; cloud sessions are distinct. | CLI/TUI runs locally; headless HTTP server defaults to localhost. | Local-first backend selection; report actual backend/isolation level truthfully. |
@@ -39,7 +39,7 @@ Sources:
 
 Anthropic documents fine-grained permissions, permission modes, and managed policies for Claude Code. Its CLI exposes `--allowedTools`, `--permission-mode`, and, in non-interactive operation, a `--permission-prompt-tool`; it also supports structured `json` and `stream-json` output in print mode and resumable sessions. These make Claude Code integrable into a harness, but its documented permission system is a Claude Code control system rather than an external multi-CLI one.
 
-Anthropic separately documents terminal/IDE sessions as executing on the developer's own machine, while cloud sessions execute somewhere else by default and may be directed to an organization-operated self-hosted environment. This supports Odessus's local-first framing: execution backend selection should remain explicit rather than inferred from the selected agent brand.
+Anthropic separately documents terminal/IDE sessions as executing on the developer's own machine, while cloud sessions execute somewhere else by default and may be directed to an organization-operated self-hosted environment. This supports CMND's local-first framing: execution backend selection should remain explicit rather than inferred from the selected agent brand.
 
 Sources:
 
@@ -54,7 +54,7 @@ OpenCode describes itself as an open-source coding agent available through a ter
 
 OpenCode's permission configuration assigns actions `allow`, `ask`, or `deny`, including granular tool-input patterns. `--auto` automatically approves requests that are not explicitly denied. It also documents a localhost-by-default headless server with an OpenAPI endpoint, programmatic CLI use, local session management, and JSON session export with optional sanitization. These are useful integration seams and audit-adjacent artifacts, but the cited documentation does not establish a centralized, tool-agnostic evidence store or a supervisor of external coding-agent CLIs.
 
-The provider documentation indicates that connected provider credentials are stored in OpenCode's local data. This gives Odessus a clear credential-boundary distinction: Odessus can invoke a user-owned, already-authenticated profile without becoming a new provider credential store.
+The provider documentation indicates that connected provider credentials are stored in OpenCode's local data. This gives CMND a clear credential-boundary distinction: CMND can invoke a user-owned, already-authenticated profile without becoming a new provider credential store.
 
 Sources:
 
@@ -66,7 +66,7 @@ Sources:
 - OpenCode, [Configuration](https://opencode.ai/docs/config) — managed configuration precedence.
 - OpenCode, [Providers](https://opencode.ai/docs/providers) — provider connection and credential handling.
 
-## Implications for the Odessus report
+## Implications for the CMND report
 
 ### Differentiated problem statement
 
@@ -74,25 +74,25 @@ Developer teams can own multiple capable coding-agent CLIs, yet their execution 
 
 ### Proposed solution framing
 
-> Odessus is a local control plane that registers an operator's separately authenticated coding-agent CLIs and launches eligible work through a common session lifecycle. A router model can recommend an agent profile and execution backend according to task fit, while deterministic policy remains the authority for capabilities, isolation selection, approval, cancellation, and recorded evidence.
+> CMND is a local control plane that registers an operator's separately authenticated coding-agent CLIs and launches eligible work through a common session lifecycle. A router model can recommend an agent profile and execution backend according to task fit, while deterministic policy remains the authority for capabilities, isolation selection, approval, cancellation, and recorded evidence.
 
 Three boundaries must remain explicit:
 
 1. **Router versus policy:** the router chooses only from profiles/backends that deterministic policy has made eligible. It cannot approve a denied capability or downgrade an unavailable isolation requirement.
-2. **Harness versus agent CLI:** connected CLIs keep provider-specific behavior and authentication. Odessus supervises launch, workspace, limits, and compatible approval/evidence protocols; it does not magically enforce unknown internal tool calls.
+2. **Harness versus agent CLI:** connected CLIs keep provider-specific behavior and authentication. CMND supervises launch, workspace, limits, and compatible approval/evidence protocols; it does not magically enforce unknown internal tool calls.
 3. **Control plane versus credential vault:** the target design holds profile metadata and evidence, not provider secrets. The operator completes provider-specific authentication in the existing CLI.
 
 ### Evidence and evaluation claims that remain appropriate
 
 The report may evaluate whether a prototype can: discover and explicitly connect a local CLI profile; reject ineligible router recommendations; create a disposable workspace; run a compatible session through a declared backend; retain bounded/redacted evidence; and preserve the original checkout. It should label the multi-CLI router itself as **proposed** until repository implementation and tests demonstrate it.
 
-## Odessus repository alignment (not competitor evidence)
+## CMND repository alignment (not competitor evidence)
 
-Current repository specifications describe Odessus as a local execution and supervision plane that separates deterministic policy, evidence, disposable workspaces, and runtime selection from the agent CLI. The trusted-host control-plane specification names profile discovery for Pi, OpenCode, Codex, Claude, and a custom executable; it says existing CLI authentication stays with the operator/provider tooling and acknowledges that arbitrary third-party CLI internal tool calls cannot yet be fully enforced. The runtime-routing design establishes deterministic backend selection and a no-silent-downgrade rule.
+Current repository specifications describe CMND as a local execution and supervision plane that separates deterministic policy, evidence, disposable workspaces, and runtime selection from the agent CLI. The trusted-host control-plane specification names profile discovery for Pi, OpenCode, Codex, Claude, and a custom executable; it says existing CLI authentication stays with the operator/provider tooling and acknowledges that arbitrary third-party CLI internal tool calls cannot yet be fully enforced. The runtime-routing design establishes deterministic backend selection and a no-silent-downgrade rule.
 
 Accordingly, call the following **implemented or specified only as repository evidence supports it**:
 
-| Odessus capability | Careful status for the report |
+| CMND capability | Careful status for the report |
 | --- | --- |
 | Generic local profile discovery / connected CLI profile | Implemented/Phase-1 scope, subject to the project’s documented readiness and acceptance status. |
 | Unified CLI supervision lifecycle | Partially implemented for the trusted-host control plane; compatible external-CLI enforcement remains cooperative/limited. |
@@ -102,9 +102,9 @@ Accordingly, call the following **implemented or specified only as repository ev
 
 Repository sources:
 
-- [Odessus README](../../README.md)
+- [CMND README](../../README.md)
 - [Trusted-host control-plane MVP specification](../superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md)
-- [Runtime routing MVP design](../superpowers/specs/2026-08-14-odessus-runtime-routing-design.md)
+- [Runtime routing MVP design](../superpowers/specs/2026-08-14-cmnd-runtime-routing-design.md)
 
 ## Research limitations
 

@@ -1,3 +1,3 @@
 const { greet } = require("./app");
 
-console.log(greet("odessus"));
+console.log(greet("cmnd"));

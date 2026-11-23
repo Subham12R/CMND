@@ -1,1 +1,0 @@
-{"nodes": [{"id": "pkg_odessus_egress_proxy", "label": "odessus/egress-proxy", "file_type": "code", "type": "package", "ecosystem": "go", "source_file": "egress-proxy/go.mod", "source_location": "L1"}], "edges": []}

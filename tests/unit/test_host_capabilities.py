@@ -2,13 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from odessus.host_capabilities import (
+from cmnd.host_capabilities import (
     HostBackendReport,
     WindowsCapabilityChecks,
     host_backend,
 )
-from odessus.models import IsolationMode
-from odessus.microvm import FirecrackerConfig
+from cmnd.models import IsolationMode
+from cmnd.microvm import FirecrackerConfig
 
 
 class HostBackendTests(unittest.TestCase):
@@ -67,7 +67,7 @@ class HostBackendTests(unittest.TestCase):
     def test_darwin_reads_complete_apple_asset_configuration_from_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            helper = root / "odessus-apple-vm"
+            helper = root / "cmnd-apple-vm"
             kernel = root / "Image"
             rootfs = root / "rootfs.ext4"
             helper.write_text("helper", encoding="utf-8")
@@ -79,9 +79,9 @@ class HostBackendTests(unittest.TestCase):
                 system="Darwin",
                 machine="arm64",
                 env={
-                    "ODESSUS_APPLE_VIRTUALIZATION_EXECUTOR": str(helper),
-                    "ODESSUS_APPLE_VIRTUALIZATION_KERNEL": str(kernel),
-                    "ODESSUS_APPLE_VIRTUALIZATION_ROOTFS": str(rootfs),
+                    "CMND_APPLE_VIRTUALIZATION_EXECUTOR": str(helper),
+                    "CMND_APPLE_VIRTUALIZATION_KERNEL": str(kernel),
+                    "CMND_APPLE_VIRTUALIZATION_ROOTFS": str(rootfs),
                 },
                 framework_exists=lambda path: True,
                 entitlement_exists=lambda path: True,
