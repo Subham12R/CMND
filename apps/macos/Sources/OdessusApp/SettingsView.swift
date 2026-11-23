@@ -46,7 +46,6 @@ struct SettingsView: View {
             .padding(10)
             .frame(width: 190)
             .background(Theme.sidebar)
-            VLine()
             Group {
                 switch tab {
                 case .general: GeneralSettings()
@@ -104,13 +103,13 @@ private struct AgentsSettings: View {
                 EmptyState(symbol: "exclamationmark.triangle", title: "Agents unavailable", detail: document.reason)
                     .frame(height: 200)
             } else if let profiles = model.profiles?.profiles {
-                VStack(spacing: 0) {
+                VStack(spacing: 4) {
                     ForEach(sorted(profiles)) { profile in
                         AgentRow(profile: profile)
-                        if profile.id != sorted(profiles).last?.id { HLine() }
                     }
                 }
-                .card()
+                .padding(.vertical, 4)
+                .card(radius: 14)
                 .animation(Motion.snappy, value: profiles)
             } else {
                 HStack { ProgressView().controlSize(.small); Text("Discovering agents…").foregroundStyle(Theme.muted) }
@@ -309,23 +308,22 @@ private struct ControlPlaneSettings: View {
 
     var body: some View {
         SettingsPage(title: "Control plane", subtitle: "The local Odessus adapter this app talks to.") {
-            VStack(spacing: 0) {
+            VStack(spacing: 2) {
                 row("Connection") {
                     HStack(spacing: 6) {
                         StatusDot(color: connectionColor)
                         Text(connectionText).foregroundStyle(Theme.muted)
                     }
                 }
-                HLine()
                 row("Isolation backend") {
                     Text(backendText).foregroundStyle(Theme.muted).lineLimit(2)
                 }
-                HLine()
                 row("Local router") {
                     Text(routerText).foregroundStyle(Theme.muted).lineLimit(2)
                 }
             }
-            .card()
+            .padding(.vertical, 4)
+            .card(radius: 14)
             HStack {
                 Button("Reconnect") { Task { await model.connect() } }
                     .buttonStyle(.secondaryAction)

@@ -52,17 +52,18 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
 
 /// Apple-native porcelain-and-white palette (Light-first) with balanced Obsidian Dark mode.
 enum Theme {
-    static let shell = dynamic(light: 0xF4F4F6, dark: 0x101013)
-    static let background = dynamic(light: 0xFFFFFF, dark: 0x16161B)
-    static let sidebar = dynamic(light: 0xF4F4F6, dark: 0x101013)
-    static let surface = dynamic(light: 0xF7F7F9, dark: 0x1D1D24)
-    static let hover = dynamic(light: 0xECECF0, dark: 0x22222A)
+    static let shell = dynamic(light: 0xF4F4F7, dark: 0x0D0D10)
+    static let background = dynamic(light: 0xFFFFFF, dark: 0x141418)
+    static let sidebar = dynamic(light: 0xF4F4F7, dark: 0x0D0D10)
+    static let surface = dynamic(light: 0xF4F4F7, dark: 0x1C1C22)
+    static let hover = dynamic(light: 0xEAEAF0, dark: 0x24242C)
     static let selected = dynamic(light: 0xFFFFFF, dark: 0x262630)
-    static let border = dynamic(light: 0xE6E6EC, dark: 0x272730)
-    static let composer = dynamic(light: 0xFFFFFF, dark: 0x18181E)
-    static let pill = dynamic(light: 0xF3F3F6, dark: 0x22222A)
-    static let pillHover = dynamic(light: 0xE9E9EE, dark: 0x2B2B35)
-    static let pillBorder = dynamic(light: 0xE2E2E8, dark: 0x31313C)
+    static let hairline = dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.06)
+    static let border = dynamic(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
+    static let composer = dynamic(light: 0xF6F6F9, dark: 0x1D1D24)
+    static let pill = dynamic(light: 0xEFEFF4, dark: 0x24242D)
+    static let pillHover = dynamic(light: 0xE5E5EC, dark: 0x2D2D38)
+    static let pillBorder = dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.07)
     static let foreground = dynamic(light: 0x18181B, dark: 0xF4F4F6)
     static let muted = dynamic(light: 0x63636E, dark: 0x9A9AA6)
     static let subtle = dynamic(light: 0x8E8E99, dark: 0x676773)
@@ -78,11 +79,11 @@ enum Theme {
     static let monoSmall = Font.system(size: 11, design: .monospaced)
 
     static func resolvedShellNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x101013 : 0xF4F4F6)
+        rgb(scheme == .dark ? 0x0D0D10 : 0xF4F4F7)
     }
 
     static func resolvedBackgroundNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x16161B : 0xFFFFFF)
+        rgb(scheme == .dark ? 0x141418 : 0xFFFFFF)
     }
 
     static func resolvedForegroundNSColor(for scheme: ColorScheme) -> NSColor {
@@ -93,18 +94,20 @@ enum Theme {
         rgb(scheme == .dark ? 0x9A9AA6 : 0x63636E)
     }
 
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+    private static func dynamic(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? rgb(dark, alpha: darkAlpha)
+                : rgb(light, alpha: lightAlpha)
         })
     }
 
-    private static func rgb(_ hex: UInt32) -> NSColor {
+    private static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
         NSColor(
             srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
             green: CGFloat((hex >> 8) & 0xFF) / 255,
             blue: CGFloat(hex & 0xFF) / 255,
-            alpha: 1
+            alpha: alpha
         )
     }
 }
@@ -159,10 +162,9 @@ struct IsolationBadge: View {
         .fixedSize()
         .font(Theme.caption.weight(.medium))
         .foregroundStyle(tint)
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tint.opacity(0.18)))
+        .background(tint.opacity(0.11), in: Capsule())
     }
 
     private func color(_ strength: IsolationDescription.Strength) -> Color {
@@ -184,14 +186,10 @@ struct RowButtonStyle: ButtonStyle {
         configuration.label
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 9)
                     .fill(isSelected ? Theme.selected : hovering || configuration.isPressed ? Theme.hover : .clear)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(isSelected ? Theme.border : .clear, lineWidth: 1)
-            )
-            .shadow(color: isSelected ? .black.opacity(0.04) : .clear, radius: 2, y: 1)
+            .shadow(color: isSelected ? .black.opacity(0.03) : .clear, radius: 3, y: 1)
             .onHover { hovering = $0 }
     }
 }

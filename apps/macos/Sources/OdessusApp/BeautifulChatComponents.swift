@@ -41,9 +41,7 @@ struct BeautifulContextChip: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .background(hovering ? Theme.pillHover : Theme.composer, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(hovering ? Theme.foreground.opacity(0.22) : Theme.pillBorder))
-        .shadow(color: .black.opacity(hovering ? 0.08 : 0.03), radius: hovering ? 6 : 2, y: 1)
+        .background(hovering ? Theme.pillHover : Theme.pill, in: Capsule())
         .animation(Motion.fade, value: hovering)
         .onHover { over in
             hovering = over
@@ -87,8 +85,7 @@ struct BeautifulContextChip: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
             .padding(12)
@@ -112,8 +109,7 @@ struct BeautifulUserBubble: View {
                 .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
         }
     }
 }
@@ -147,10 +143,9 @@ struct BeautifulThinkingCard: View {
                         .foregroundStyle(Theme.subtle)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border.opacity(0.75)))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Theme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
 
@@ -160,10 +155,9 @@ struct BeautifulThinkingCard: View {
                     .lineSpacing(3)
                     .foregroundStyle(Theme.muted)
                     .textSelection(.enabled)
-                    .padding(10)
+                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+                    .background(Theme.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -221,7 +215,6 @@ struct BeautifulToolCallRow: View {
             .buttonStyle(.plain)
 
             if expanded, hasExpandableBody {
-                HLine()
                 ScrollView(.horizontal) {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(bodyLines.enumerated()), id: \.offset) { idx, line in
@@ -245,14 +238,11 @@ struct BeautifulToolCallRow: View {
                 }
                 .scrollIndicators(.never)
                 .frame(maxHeight: 220)
-                .background(Theme.background)
+                .background(Theme.composer.opacity(0.65))
             }
         }
-        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(isError ? Theme.removed.opacity(0.35) : Theme.border)
-        )
+        .background(isError ? Theme.removed.opacity(0.08) : Theme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private var singleLineDetail: String {
@@ -436,9 +426,8 @@ struct BeautifulCodeBlock: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(Theme.surface)
-            HLine()
             ScrollView(.horizontal) {
                 Text(code)
                     .font(Theme.monoSmall)
@@ -448,10 +437,9 @@ struct BeautifulCodeBlock: View {
                     .padding(12)
             }
             .scrollIndicators(.never)
-            .background(Theme.background)
+            .background(Theme.composer)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -488,8 +476,7 @@ struct BeautifulApprovalCard: View {
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+                    .background(Theme.pill, in: RoundedRectangle(cornerRadius: 10))
             }
             HStack(spacing: 8) {
                 Button { model.selection = .session(approval.sessionId) } label: {
@@ -509,10 +496,9 @@ struct BeautifulApprovalCard: View {
                 }
             }
         }
-        .padding(14)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-        .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.03), radius: 6, y: 2)
     }
 
     private var scopeText: String {
@@ -531,34 +517,30 @@ struct BeautifulApprovalCard: View {
     }
 }
 
-// MARK: - Suggestion Chips on Welcome Screen (StreamChatAI SuggestionsView)
+// MARK: - Suggestion Pills on Welcome Screen
 
 struct BeautifulSuggestionsStrip: View {
     struct Suggestion: Identifiable {
         let id = UUID()
         let symbol: String
         let title: String
-        let subtitle: String
         let prompt: String
     }
 
     let suggestions: [Suggestion] = [
         Suggestion(
             symbol: "doc.text.magnifyingglass",
-            title: "Audit repo & summarize",
-            subtitle: "Inspect architecture & key entrypoints",
+            title: "Audit repository",
             prompt: "Audit this repository's structure and summarize key modules and tests."
         ),
         Suggestion(
             symbol: "checklist",
-            title: "Run tests & trace errors",
-            subtitle: "Pin failures to Merkle chunks",
+            title: "Run & fix tests",
             prompt: "Run the unit test suite, diagnose any failing tests, and fix root causes."
         ),
         Suggestion(
             symbol: "arrow.triangle.branch",
-            title: "Verify & document changes",
-            subtitle: "Check git diff and propose fixes",
+            title: "Review git diff",
             prompt: "Review recent uncommitted changes for correctness, edge cases, and missing test coverage."
         ),
     ]
@@ -566,39 +548,31 @@ struct BeautifulSuggestionsStrip: View {
     let onSelect: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ForEach(suggestions) { item in
-                SuggestionButton(item: item) { onSelect(item.prompt) }
+                SuggestionPill(item: item) { onSelect(item.prompt) }
             }
         }
     }
 
-    private struct SuggestionButton: View {
+    private struct SuggestionPill: View {
         let item: Suggestion
         let action: () -> Void
         @State private var hovering = false
 
         var body: some View {
             Button(action: action) {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        JiggyIcon(symbol: item.symbol, size: 11.5, effect: .wiggle, tint: Theme.accent)
-                        Text(item.title)
-                            .font(Theme.small.weight(.semibold))
-                            .foregroundStyle(Theme.foreground)
-                            .lineLimit(1)
-                    }
-                    Text(item.subtitle)
-                        .font(Theme.caption)
-                        .foregroundStyle(Theme.muted)
+                HStack(spacing: 7) {
+                    JiggyIcon(symbol: item.symbol, size: 11.5, effect: .wiggle, tint: Theme.accent)
+                    Text(item.title)
+                        .font(Theme.small.weight(.medium))
+                        .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(hovering ? Theme.surface : Theme.background, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hovering ? Theme.foreground.opacity(0.2) : Theme.border))
-                .shadow(color: .black.opacity(hovering ? 0.05 : 0.02), radius: hovering ? 6 : 2, y: 1)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(hovering ? Theme.hover : Theme.surface, in: Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .onHover { over in withAnimation(Motion.fade) { hovering = over } }

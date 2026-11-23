@@ -43,17 +43,13 @@ struct ContentView: View {
                 .background(Theme.background)
 
                 if case .session(let id) = model.selection, model.showsInspector {
-                    HStack(spacing: 0) {
-                        VLine()
-                        Inspector(sessionId: id)
-                            .frame(width: 340)
-                    }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    Inspector(sessionId: id)
+                        .frame(width: 340)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-            .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.06), radius: 12, y: 3)
             .padding(.top, 8)
             .padding(.trailing, 8)
             .padding(.bottom, 8)
@@ -110,7 +106,6 @@ struct ControlStoreBanner: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Theme.amber.opacity(0.08))
-        .overlay(alignment: .bottom) { HLine() }
     }
 }
 
@@ -154,7 +149,6 @@ struct AgentScreenHubView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .background(Theme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Theme.border))
                         }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                         Spacer()
@@ -166,7 +160,6 @@ struct AgentScreenHubView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(Theme.surface.opacity(0.45))
-                    HLine()
                 }
                 AgentScreenView(session: session)
             }
@@ -181,11 +174,11 @@ struct AgentScreenHubView: View {
 }
 
 struct VLine: View {
-    var body: some View { Rectangle().fill(Theme.border).frame(width: 1) }
+    var body: some View { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
 }
 
 struct HLine: View {
-    var body: some View { Rectangle().fill(Theme.border).frame(height: 1) }
+    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 0.5) }
 }
 
 struct ConnectionBanner: View {
@@ -201,12 +194,10 @@ struct ConnectionBanner: View {
                 .buttonStyle(.plain)
                 .font(Theme.small.weight(.medium))
                 .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(Color.orange.opacity(0.06))
-        .overlay(alignment: .bottom) { HLine() }
     }
 }
 
@@ -231,9 +222,8 @@ struct EmptyState: View {
 }
 
 extension View {
-    func card(radius: CGFloat = 10) -> some View {
-        background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.border))
+    func card(radius: CGFloat = 14) -> some View {
+        background(Theme.surface, in: RoundedRectangle(cornerRadius: radius))
     }
 }
 
@@ -314,7 +304,6 @@ struct TabStrip: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 44)
-        .overlay(alignment: .bottom) { HLine() }
     }
 }
 
@@ -420,8 +409,7 @@ struct Sidebar: View {
                 }
                 .padding(.horizontal, 9)
                 .frame(height: 28)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.border))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -436,7 +424,6 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 10)
-            HLine()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
@@ -589,8 +576,7 @@ struct NewSessionRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 8).fill(isSelected || hovering ? Theme.selected : Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+            .background(RoundedRectangle(cornerRadius: 9).fill(isSelected ? Theme.selected : hovering ? Theme.hover : Theme.surface))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -733,7 +719,6 @@ struct BackendFooter: View {
         }
         .padding(.leading, 14).padding(.trailing, 8)
         .frame(height: 52)
-        .overlay(alignment: .top) { HLine() }
     }
 
     private var name: String {
@@ -792,17 +777,17 @@ struct OverviewView: View {
         if let overview = model.overview {
             if overview.isReady {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
                         StartCard()
-                        HStack(spacing: 0) {
+                        HStack(spacing: 12) {
                             Metric(title: "Active sessions", value: "\(overview.activeSessions ?? 0)", suffix: "of \(overview.maxSessions ?? 0)")
-                            VLine()
+                                .card(radius: 16)
                             Metric(title: "Pending approvals", value: "\(overview.pendingApprovals ?? 0)",
                                    tint: (overview.pendingApprovals ?? 0) > 0 ? .orange : nil)
-                            VLine()
+                                .card(radius: 16)
                             Metric(title: "Extensions", value: "\(overview.extensions ?? 0)")
+                                .card(radius: 16)
                         }
-                        .card()
                         if let backend = overview.hostBackend { BackendPanel(backend: backend) }
                         if let updated = model.lastUpdated {
                             Text("Updated \(updated.formatted(date: .omitted, time: .standard))")
@@ -849,15 +834,13 @@ struct BackendPanel: View {
     let backend: HostBackend
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text("Local isolation backend").font(Theme.body.weight(.medium))
+                Text("Local isolation backend").font(Theme.body.weight(.semibold))
                 Spacer()
                 StatusDot(color: backend.ready == true ? .green : .orange)
                 Text(backend.ready == true ? "Ready" : "Not ready").font(Theme.small).foregroundStyle(Theme.muted)
             }
-            .padding(14)
-            HLine()
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     if let mode = backend.mode {
@@ -879,9 +862,9 @@ struct BackendPanel: View {
                     }
                 }
             }
-            .padding(14)
         }
-        .card()
+        .padding(18)
+        .card(radius: 16)
     }
 }
 
@@ -1001,35 +984,61 @@ struct Transcript: View {
     let output: SessionOutput?
     let evidence: SessionEvidence?
     @State private var showsRaw = false
+    @State private var showsSteps = false
 
     var body: some View {
+        let steps = SessionSteps.derive(
+            state: session.state,
+            outputComplete: output?.complete ?? false,
+            hasOutput: !(output?.isEmpty ?? true),
+            changedFiles: evidence?.changes?.count,
+            gitBranch: evidence?.gitContext?.headBranch,
+            originalChanges: evidence?.sourceChanges?.count
+        )
+        let progress = SessionSteps.progress(steps)
+
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    TaskList(label: "Session \(session.shortId)", steps: SessionSteps.derive(
-                        state: session.state,
-                        outputComplete: output?.complete ?? false,
-                        hasOutput: !(output?.isEmpty ?? true),
-                        changedFiles: evidence?.changes?.count,
-                        gitBranch: evidence?.gitContext?.headBranch,
-                        originalChanges: evidence?.sourceChanges?.count
-                    ))
-                    if let changed = evidence?.sourceChanges, !changed.isEmpty {
-                        OriginalChangedNotice(paths: changed)
-                    }
                     if let prompt = model.launchedPrompts[session.id] {
                         BeautifulUserBubble(text: prompt)
                     }
-                    HStack {
-                        MetaLine(symbol: "play.circle",
-                                 text: "\(model.profile(session.profileId).map { model.label(for: $0) } ?? "Agent") · \(IsolationLabel.describe(session.isolationMode).title)")
+                    if let changed = evidence?.sourceChanges, !changed.isEmpty {
+                        OriginalChangedNotice(paths: changed)
+                    }
+                    HStack(spacing: 10) {
+                        JiggyStatusRing(kind: .init(sessionState: session.state), size: 12)
+                        Text("\(model.profile(session.profileId).map { model.label(for: $0) } ?? "Agent") · \(IsolationLabel.describe(session.isolationMode).title)")
+                            .font(Theme.caption.weight(.medium))
+                            .foregroundStyle(Theme.muted)
+                        Button {
+                            withAnimation(Motion.snappy) { showsSteps.toggle() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Steps \(progress.done)/\(progress.total)")
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .rotationEffect(.degrees(showsSteps ? 90 : 0))
+                            }
+                            .font(Theme.caption.weight(.medium))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Theme.pill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                         Spacer()
                         if let output, !output.isEmpty {
-                            Button(showsRaw ? "Readable" : "Raw output") {
+                            Button(showsRaw ? "Readable" : "Raw") {
                                 withAnimation(Motion.fade) { showsRaw.toggle() }
                             }
                             .buttonStyle(.plain).font(Theme.caption).foregroundStyle(Theme.muted)
                         }
+                    }
+                    if showsSteps {
+                        TaskList(label: "Session \(session.shortId)", steps: steps)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                     if output?.droppedLocally == true || output?.truncated == true {
                         MetaLine(symbol: "scissors", text: output?.truncated == true
@@ -1053,7 +1062,23 @@ struct Transcript: View {
                             }
                         }
                     } else if output?.reason == nil {
-                        if session.isActive {
+                        if model.isTerminal(session.id) {
+                            HStack(spacing: 12) {
+                                JiggyStatusRing(kind: .init(sessionState: session.state), size: 14)
+                                Text(session.isActive ? "Running in interactive Terminal mode." : "Ran in interactive Terminal mode.")
+                                    .font(Theme.small)
+                                    .foregroundStyle(Theme.muted)
+                                Spacer()
+                                Button("Open Terminal") {
+                                    withAnimation(Motion.snappy) {
+                                        model.sessionViewMode[session.id] = .terminals
+                                    }
+                                }
+                                .buttonStyle(.secondaryAction)
+                            }
+                            .padding(14)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                        } else if session.isActive {
                             WorkingIndicator()
                         } else {
                             MetaLine(symbol: "ellipsis", text: "No output captured.")
@@ -1299,7 +1324,7 @@ struct Composer: View {
             repository: $repository,
             profileId: $profileId,
             prompt: $prompt,
-            placeholder: "Run another task in \(Project(repository: session.repository, sessions: []).name)…",
+            placeholder: "Reply or run a follow-up in \(Project(repository: session.repository, sessions: []).name)…",
             showsProject: false,
             evidenceDirectory: session.evidenceDirectory,
             isolation: $isolation,
@@ -1355,12 +1380,8 @@ struct PillBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .frame(height: 32)
-            .background(Capsule().fill(hovering ? Theme.pillHover : Theme.pill))
-            .overlay(Capsule().strokeBorder(Theme.pillBorder.opacity(hovering ? 1.6 : 1)))
-            .overlay(alignment: .top) {
-                Capsule().fill(Color.white.opacity(0.05)).frame(height: 1).padding(.horizontal, 12)
-            }
+            .frame(height: 30)
+            .background(Capsule().fill(hovering ? Theme.hover : Theme.pill))
     }
 }
 
@@ -1436,7 +1457,6 @@ struct SendButton: View {
             .foregroundStyle(ready ? Theme.background : Theme.subtle)
             .frame(width: 32, height: 32)
             .background(Circle().fill(ready ? Theme.foreground.opacity(hovering ? 0.85 : 1) : Theme.pill))
-            .overlay(Circle().strokeBorder(ready ? .clear : Theme.pillBorder))
             .scaleEffect(ready ? 1 : 0.94)
         }
         .buttonStyle(PressScale())
@@ -1500,7 +1520,6 @@ struct Inspector: View {
             .frame(maxHeight: .infinity)
 
             if let session, hasEmbeddedTerminal {
-                HLine()
                 EmbeddedTerminalDrawer(session: session, panes: panes, selectedPane: $drawerPane)
             }
         }
@@ -1540,7 +1559,6 @@ struct EmbeddedTerminalDrawer: View {
                                 .padding(.horizontal, 8)
                                 .frame(height: 24)
                                 .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Theme.border : .clear))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1573,7 +1591,6 @@ struct EmbeddedTerminalDrawer: View {
             .background(Theme.surface)
 
             if model.showsTerminalDrawer {
-                HLine()
                 TerminalPane(
                     sessionId: session.id,
                     pane: activePane.pane,
@@ -1616,7 +1633,6 @@ struct GitHeader: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 44)
-        .overlay(alignment: .bottom) { HLine() }
     }
 }
 
@@ -1871,7 +1887,6 @@ struct DetailsList: View {
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) { HLine() }
     }
 
     private func value(_ text: String) -> some View {
@@ -1936,8 +1951,8 @@ struct StartCard: View {
             }
             .buttonStyle(.primaryAction)
         }
-        .padding(16)
-        .card()
+        .padding(18)
+        .card(radius: 16)
     }
 
     private var subtitle: String {

@@ -25,7 +25,6 @@ struct AgentScreenView: View {
 
         VStack(spacing: 0) {
             agentHeader(memory: memory, panes: panes)
-            HLine()
 
             ZStack(alignment: .topTrailing) {
                 switch subView {
@@ -232,9 +231,7 @@ private struct AgentTimelineView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-        .shadow(color: .black.opacity(0.03), radius: 4, y: 1)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var statusHeadline: String {
@@ -398,8 +395,7 @@ private struct AgentTimelineView: View {
                             .foregroundStyle(Theme.muted)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.border))
+                            .background(Theme.pill, in: RoundedRectangle(cornerRadius: 6))
                     }
                     Spacer()
                 }
@@ -460,8 +456,7 @@ private struct AgentTimelineView: View {
                                 .foregroundStyle(Theme.foreground)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(Theme.background, in: RoundedRectangle(cornerRadius: 5))
-                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.border))
+                                .background(Theme.pill, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                 }
@@ -469,8 +464,7 @@ private struct AgentTimelineView: View {
             }
         }
         .padding(12)
-        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func errorProvenanceCard(_ err: ErrorProvenanceSummary) -> some View {
@@ -502,8 +496,7 @@ private struct AgentTimelineView: View {
             }
         }
         .padding(12)
-        .background(Theme.removed.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.removed.opacity(0.25)))
+        .background(Theme.removed.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -644,9 +637,8 @@ private struct AgentFlowCanvasView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Theme.background, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.border))
-        .shadow(color: .black.opacity(0.04), radius: 4, y: 1)
+        .background(Theme.surface, in: Capsule())
+        .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
         .padding(.top, 18)
     }
 
@@ -706,7 +698,6 @@ private struct AgentFlowCanvasView: View {
                         Spacer(minLength: 6)
                         JiggyStatusRing(kind: ring, size: 14)
                     }
-                    HLine()
                     HStack {
                         Text(metric1)
                             .font(Theme.monoSmall)
@@ -720,12 +711,12 @@ private struct AgentFlowCanvasView: View {
                 .padding(12)
             }
             .frame(width: 224)
-            .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
+            .background(Theme.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(isSelected ? Theme.accent : (alertText != nil ? Theme.amber.opacity(0.6) : Theme.border), lineWidth: isSelected ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(isSelected ? Theme.accent : (alertText != nil ? Theme.amber.opacity(0.6) : Theme.hairline), lineWidth: isSelected ? 1.5 : 0.5)
             )
-            .shadow(color: .black.opacity(isSelected ? 0.1 : 0.05), radius: isSelected ? 10 : 6, y: 2)
+            .shadow(color: .black.opacity(isSelected ? 0.12 : 0.06), radius: isSelected ? 12 : 8, y: 3)
         }
         .buttonStyle(.plain)
     }
@@ -778,7 +769,6 @@ private struct RunDetailsCard: View {
                 .buttonStyle(.plain)
             }
             .padding(12)
-            HLine()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if tab == .general {
@@ -820,9 +810,9 @@ private struct RunDetailsCard: View {
             .frame(maxHeight: 260)
         }
         .frame(width: 310)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-        .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+        .background(Theme.background, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.14), radius: 18, y: 6)
     }
 
     private func detailRow(_ label: String, value: String) -> some View {

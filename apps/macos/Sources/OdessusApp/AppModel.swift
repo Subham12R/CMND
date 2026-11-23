@@ -304,8 +304,8 @@ struct SessionDraft: Equatable {
     var repository: String?
     var profileId: String?
     var prompt = ""
-    /// Agent's own terminal UI (default) or a headless streamed run.
-    var terminal = true
+    /// Headless streaming Chat UI (default) or the agent's own interactive terminal.
+    var terminal = false
     /// "trusted_host", "docker", or "docker_sandbox".
     var isolation = "trusted_host"
     var preset = "auto_route"

@@ -5,7 +5,7 @@ import SwiftUI
 // The harness controls: pick the project, the agent CLI and the execution mode,
 // then run. Every option listed comes from the control plane.
 
-/// Pill that opens a menu; same chrome as the composer pills.
+/// Ghost pill that opens a menu inside the borderless composer toolbar.
 struct PillMenu<Label: View, Content: View>: View {
     @ViewBuilder var content: Content
     @ViewBuilder var label: Label
@@ -13,12 +13,13 @@ struct PillMenu<Label: View, Content: View>: View {
 
     var body: some View {
         Menu { content } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 label
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.subtle)
             }
-            .padding(.horizontal, 12)
-            .modifier(PillBackground(hovering: hovering))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Capsule().fill(hovering ? Theme.hover : .clear))
             .contentShape(Capsule())
         }
         .menuStyle(.button)
@@ -78,6 +79,7 @@ struct AgentMenu: View {
 struct ProjectMenu: View {
     @Environment(AppModel.self) private var model
     @Binding var repository: String?
+    @State private var hovering = false
 
     var body: some View {
         Menu {
@@ -100,17 +102,26 @@ struct ProjectMenu: View {
             Button("Choose folder…") { if let path = chooseDirectory(startingAt: repository) { repository = path } }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "folder").font(.system(size: 12))
-                Text(repository.map(name) ?? "Choose project").font(.system(size: 13, weight: .medium))
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.subtle)
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                Text(repository.map(name) ?? "Choose project")
+                    .font(.system(size: 12.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(Theme.subtle)
             }
             .foregroundStyle(repository == nil ? Theme.muted : Theme.foreground)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Capsule().fill(hovering ? Theme.hover : Theme.pill))
+            .contentShape(Capsule())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
         .help(repository ?? "Choose the repository the agent works on (it gets a working copy)")
     }
 
@@ -242,44 +253,39 @@ struct NewSessionView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             Spacer()
-            VStack(spacing: 16) {
-                JiggyIcon(symbol: "shield.lefthalf.filled", size: 42, weight: .light, effect: .wiggle, tint: Theme.accent)
-                    .padding(14)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.border))
-                Text(greeting)
-                    .font(.system(size: 24, weight: .semibold, design: .default))
-                    .multilineTextAlignment(.center)
-                Text("Supervise coding agents with unified Merkle memory, live Agent Screen tracing, and deterministic policy.")
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.muted)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 520)
+            VStack(spacing: 24) {
+                VStack(spacing: 8) {
+                    Text(greeting)
+                        .font(.system(size: 26, weight: .semibold, design: .default))
+                        .multilineTextAlignment(.center)
+                    Text("Pick a project and agent, then ask anything.")
+                        .font(Theme.body)
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                }
+
+                HarnessComposer(
+                    repository: $model.draft.repository,
+                    profileId: $model.draft.profileId,
+                    prompt: $model.draft.prompt,
+                    placeholder: composerPlaceholder,
+                    showsProject: true,
+                    showsCustomNeeds: true,
+                    terminal: $model.draft.terminal,
+                    isolation: $model.draft.isolation,
+                    sbxMode: $model.draft.sbxMode,
+                    onSubmit: submit
+                )
+                .focused($focused)
+                .frame(maxWidth: 740)
 
                 BeautifulSuggestionsStrip { prompt in
                     withAnimation(Motion.snappy) { model.draft.prompt = prompt }
                 }
-                .frame(maxWidth: 740)
-                .padding(.top, 8)
+                .padding(.top, 2)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 28)
             Spacer()
-            HarnessComposer(
-                repository: $model.draft.repository,
-                profileId: $model.draft.profileId,
-                prompt: $model.draft.prompt,
-                placeholder: composerPlaceholder,
-                showsProject: true,
-                showsCustomNeeds: true,
-                terminal: $model.draft.terminal,
-                isolation: $model.draft.isolation,
-                sbxMode: $model.draft.sbxMode,
-                onSubmit: submit
-            )
-            .focused($focused)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 26)
-            .frame(maxWidth: 840)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -296,14 +302,14 @@ struct NewSessionView: View {
 
     private var composerPlaceholder: String {
         if model.draft.pipelineProfileIds.count >= 2 {
-            return "Describe the shared objective — harnesses run consecutively via .odessus/session_memory.json…"
+            return "Describe the shared goal for your multi-agent pipeline…"
         }
         if model.draft.isolation != "trusted_host" {
-            return "Describe a task — runs isolated with prompt-aware policy…"
+            return "Ask anything — runs isolated with prompt-aware policy…"
         }
         return model.draft.terminal
-            ? "Optional first message — the agent's own terminal opens either way…"
-            : "Describe a task for a headless run…"
+            ? "Message agent, or press Return to open terminal…"
+            : "Ask anything…"
     }
 
     private var greeting: String {
@@ -395,17 +401,6 @@ struct HarnessComposer: View {
                     HStack(spacing: 8) {
                         if showsProject {
                             ProjectMenu(repository: $repository)
-                            if let repo = repository {
-                                let repoName = URL(fileURLWithPath: repo).lastPathComponent
-                                BeautifulContextChip(
-                                    symbol: "folder.fill",
-                                    symbolColor: Theme.amber,
-                                    title: repoName.isEmpty ? repo : repoName,
-                                    badges: ["WORKSPACE", repositoryIssue == nil ? "READY" : "MISSING"],
-                                    summaryTitle: "Target Repository Copy",
-                                    summaryBody: repo
-                                )
-                            }
                         }
                         if showsCustomNeeds, model.draft.pipelineProfileIds.count >= 2 {
                             pipelineBanner
@@ -434,33 +429,38 @@ struct HarnessComposer: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.top, 12)
+                    .padding(.bottom, 2)
                 }
                 .scrollIndicators(.never)
-                HLine()
             }
             ZStack(alignment: .topLeading) {
                 if prompt.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: 14))
+                        .font(.system(size: 14.5))
                         .foregroundStyle(Theme.subtle)
-                        .padding(.top, 1).padding(.leading, 5)
+                        .padding(.top, 2).padding(.leading, 5)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $prompt)
-                    .font(.system(size: 14))
+                    .font(.system(size: 14.5))
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
-                    .frame(minHeight: 42, maxHeight: 160)
+                    .frame(minHeight: 44, maxHeight: 180)
                     .fixedSize(horizontal: false, vertical: true)
                     .focused($editorFocused)
                     .onKeyPress(.return, phases: .down) { press in
-                        guard press.modifiers.contains(.command) else { return .ignored }
-                        submit()
-                        return .handled
+                        if press.modifiers.contains(.shift) {
+                            return .ignored
+                        }
+                        if press.modifiers.contains(.command) || canSubmit {
+                            submit()
+                            return .handled
+                        }
+                        return .ignored
                     }
             }
-            .padding(.horizontal, 14).padding(.top, 12)
+            .padding(.horizontal, 14).padding(.top, 10)
 
             if showsCustomNeeds, let preview = model.policyPreview,
                let rationale = preview.rationale, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -472,21 +472,25 @@ struct HarnessComposer: View {
                 .padding(.horizontal, 16).padding(.top, 4)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if showsCustomNeeds {
                     Button {
                         showsNeedsPopover.toggle()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                             if hasActiveCustomNeeds {
+                                Circle().fill(Theme.accent).frame(width: 5, height: 5)
                                 Text(customNeedsBadge)
                                     .font(.system(size: 11, weight: .medium))
                             }
                         }
+                        .foregroundStyle(Theme.muted)
                         .padding(.horizontal, hasActiveCustomNeeds ? 10 : 8)
-                        .modifier(PillBackground(hovering: showsNeedsPopover))
+                        .frame(height: 28)
+                        .background(Capsule().fill(showsNeedsPopover ? Theme.hover : .clear))
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .help("Custom needs: policy preset, sbx mode, allowlisted hosts, and consecutive pipeline")
@@ -516,9 +520,12 @@ struct HarnessComposer: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
         }
-        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(editorFocused ? Theme.foreground.opacity(0.18) : Theme.border))
-        .shadow(color: .black.opacity(editorFocused ? 0.18 : 0.10), radius: editorFocused ? 20 : 14, y: 8)
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22)
+                .strokeBorder(editorFocused ? Theme.accent.opacity(0.38) : Theme.hairline, lineWidth: editorFocused ? 1.2 : 0.5)
+        )
+        .shadow(color: .black.opacity(editorFocused ? 0.14 : 0.08), radius: editorFocused ? 22 : 14, y: 6)
         .animation(Motion.fade, value: editorFocused)
         .animation(Motion.snappy, value: repositoryIssue)
         .onAppear { editorFocused = true }
@@ -740,42 +747,39 @@ struct CustomNeedsPopover: View {
     }
 }
 
-/// Terminal (the agent's own UI, interactive) or Headless (streamed, one-shot).
+/// Chat (streaming response, default) or Terminal (agent's interactive PTY).
 struct RunStyleSwitch: View {
     @Binding var terminal: Bool
     var forcedHeadless = false
+    @State private var hovering = false
 
     var body: some View {
         let showsTerminal = terminal && !forcedHeadless
-        HStack(spacing: 2) {
-            option("Terminal", symbol: "terminal", on: showsTerminal) { terminal = true }
-                .disabled(forcedHeadless)
-                .opacity(forcedHeadless ? 0.4 : 1)
-            option("Headless", symbol: "text.alignleft", on: !showsTerminal) { terminal = false }
-        }
-        .padding(2)
-        .background(Capsule().fill(Theme.pill))
-        .overlay(Capsule().strokeBorder(Theme.pillBorder))
-        .help(forcedHeadless
-              ? "Isolated runs are headless for now; terminals run on this Mac"
-              : terminal
-                ? "Opens the agent's own interactive terminal: sign in, approve tools, chat"
-                : "Runs once without a terminal and streams the output")
-    }
-
-    private func option(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button {
-            withAnimation(Motion.snappy) { action() }
+            guard !forcedHeadless else { return }
+            withAnimation(Motion.snappy) { terminal.toggle() }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .medium))
+                Image(systemName: showsTerminal ? "terminal" : "text.bubble")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                Text(showsTerminal ? "Terminal" : "Chat")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.foreground)
             }
-            .foregroundStyle(on ? Theme.foreground : Theme.muted)
-            .padding(.horizontal, 10).frame(height: 26)
-            .background(Capsule().fill(on ? Theme.selected : .clear))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Capsule().fill(hovering && !forcedHeadless ? Theme.hover : .clear))
             .contentShape(Capsule())
+            .opacity(forcedHeadless ? 0.55 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(forcedHeadless)
+        .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .help(forcedHeadless
+              ? "Isolated runs stream in Chat view for now; terminals run on this Mac"
+              : showsTerminal
+                ? "Interactive terminal mode (click to switch to streaming Chat)"
+                : "Streaming Chat mode (click to switch to interactive Terminal)")
     }
 }

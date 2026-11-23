@@ -243,7 +243,6 @@ struct TerminalSessionView: View {
         let focused = model.focusedPane[session.id] ?? visible.first?.pane ?? "0"
         VStack(spacing: 0) {
             AgentStrip(session: session, panes: panes, visiblePanes: visible, focused: focused)
-            HLine()
             if visible.isEmpty {
                 SessionClosedHistoryView(
                     session: session,
@@ -374,7 +373,6 @@ struct PaneView: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(focused ? Theme.selected.opacity(0.85) : Theme.surface.opacity(0.55))
-            .overlay(alignment: .bottom) { HLine() }
             .contentShape(Rectangle())
             .onTapGesture { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } }
 
@@ -393,7 +391,7 @@ struct PaneView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(focused && !solo ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: focused && !solo ? 1.5 : 1)
+                .strokeBorder(focused && !solo ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: focused && !solo ? 1.5 : 0.5)
         }
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         .onHover { over in withAnimation(Motion.fade) { hovering = over } }
@@ -471,11 +469,11 @@ struct AgentStrip: View {
                                 Capsule().fill(
                                     isSelected || isReplaying
                                         ? Theme.selected
-                                        : isVisible ? Theme.surface.opacity(0.7) : .clear
+                                        : isVisible ? Theme.surface.opacity(0.85) : .clear
                                 )
                             )
                             .overlay(
-                                Capsule().strokeBorder(isReplaying ? Theme.accent.opacity(0.5) : Theme.pillBorder.opacity(isVisible ? 0.8 : 0.4))
+                                Capsule().strokeBorder(isReplaying ? Theme.accent.opacity(0.5) : .clear)
                             )
                         }
                         .buttonStyle(.plain)
@@ -499,7 +497,7 @@ struct AgentStrip: View {
                         .font(Theme.small.weight(.medium))
                         .padding(.horizontal, 10)
                         .frame(height: 26)
-                        .background(Capsule().strokeBorder(Theme.pillBorder))
+                        .background(Capsule().fill(Theme.pill))
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Add another agent working in the same copy (⌘T)")

@@ -21,8 +21,7 @@ struct ActionButtonStyle: ButtonStyle {
             .foregroundStyle(foreground)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 8).fill(background(pressed: configuration.isPressed)))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border))
+            .background(RoundedRectangle(cornerRadius: 9).fill(background(pressed: configuration.isPressed)))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.45)
             .animation(Motion.fade, value: configuration.isPressed)
@@ -48,13 +47,6 @@ struct ActionButtonStyle: ButtonStyle {
         case .quiet: return lift ? Theme.hover : .clear
         }
     }
-
-    private var border: Color {
-        switch kind {
-        case .secondary: Theme.pillBorder
-        default: .clear
-        }
-    }
 }
 
 extension ButtonStyle where Self == ActionButtonStyle {
@@ -74,8 +66,8 @@ struct FieldStyle: ViewModifier {
             .font(Theme.body)
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.pill))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.foreground.opacity(0.35) : Theme.pillBorder))
+            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.pill))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(focused ? Theme.accent.opacity(0.55) : Theme.hairline, lineWidth: focused ? 1 : 0.5))
             .focused($focused)
             .animation(Motion.fade, value: focused)
     }
@@ -129,7 +121,7 @@ struct SheetChrome<Content: View, Footer: View>: View {
             VStack(alignment: .leading, spacing: 14) { content }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 18)
-            HLine()
+            Rectangle().fill(Theme.hairline).frame(height: 0.5)
             HStack(spacing: 8) { footer }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
@@ -205,9 +197,8 @@ struct ToastView: View {
         }
         .padding(12)
         .frame(width: 320, alignment: .leading)
-        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
     }
 
     private var symbol: String {

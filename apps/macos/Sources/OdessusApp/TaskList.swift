@@ -23,9 +23,8 @@ struct TaskList: View {
                 ForEach(step.children) { TaskRow(step: $0, depth: 1) }
             }
         }
-        .padding(12)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+        .padding(14)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

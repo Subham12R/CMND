@@ -182,10 +182,9 @@ struct DiffBadge: View {
             }
             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
             .monospacedDigit()
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border.opacity(0.8)))
+            .background(Theme.pill, in: Capsule())
             .fixedSize()
         }
     }
