@@ -451,6 +451,7 @@ class MerkleTree:
         Supports:
           - `prior_tree.rollback(workspace_root, relative_path=None)`
           - `MerkleTree.rollback(target_tree, workspace_root, relative_path=None)`
+          - `current_tree.rollback(target_tree, workspace_root, relative_path=None)`
         """
         if isinstance(target_or_root, MerkleTree):
             target_tree = target_or_root
@@ -465,26 +466,55 @@ class MerkleTree:
         if not workspace_root.is_dir():
             raise NotADirectoryError(workspace_root)
 
+        # Normalize relative path: if "." or "" or None, treat as full workspace rollback
+        rel_normalized: str | None = None
+        if rel_path is not None:
+            stripped = rel_path.strip("/. ")
+            if stripped and stripped != ".":
+                rel_normalized = stripped
+
+        def is_excluded_dir_path(p: Path) -> bool:
+            return any(part in DEFAULT_EXCLUDED_DIRECTORIES for part in p.parts)
+
         def restore_file(rel: str) -> None:
             dest = workspace_root / rel
+            # Ensure parent directories exist, unlinking any non-directory file/symlink blocking parents
+            parent = dest.parent
+            parts_to_check = []
+            cur = parent
+            while cur != workspace_root and cur.is_relative_to(workspace_root):
+                parts_to_check.append(cur)
+                cur = cur.parent
+            for d in reversed(parts_to_check):
+                if d.is_file() or d.is_symlink():
+                    d.unlink()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+
+            # If dest is currently a directory, remove it since we are restoring a file/symlink
+            if dest.is_dir() and not dest.is_symlink():
+                import shutil
+                shutil.rmtree(dest)
+            elif dest.is_file() or dest.is_symlink():
+                dest.unlink()
+
             if rel in target_tree._symlinks:
-                if dest.is_symlink() or dest.exists():
-                    dest.unlink()
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(target_tree._symlinks[rel], dest)
             else:
                 chunk_digests = target_tree._file_chunks.get(rel, ())
                 content = "".join(_CHUNK_STORE.get(d, "") for d in chunk_digests)
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(content.encode("utf-8", "surrogateescape"))
 
         def remove_file(dest: Path) -> None:
+            if dest.name in DEFAULT_EXCLUDED_DIRECTORIES or _is_secret_name(dest.name):
+                return
             if dest.is_symlink() or dest.is_file():
                 dest.unlink()
 
         def clean_empty_parents(path: Path) -> None:
             cur = path.parent
             while cur != workspace_root and cur.is_relative_to(workspace_root):
+                if cur.name in DEFAULT_EXCLUDED_DIRECTORIES:
+                    break
                 try:
                     if not any(cur.iterdir()):
                         cur.rmdir()
@@ -494,42 +524,59 @@ class MerkleTree:
                 except OSError:
                     break
 
-        if rel_path is not None:
-            rel_normalized = rel_path.strip("/")
+        if rel_normalized is not None:
             prefix = f"{rel_normalized}/"
             matching = [p for p in target_tree._files if p == rel_normalized or p.startswith(prefix)]
             if matching:
                 for p in matching:
                     restore_file(p)
+                # If rel_normalized was a directory on disk, prune excluded directories and secrets
                 target_disk_path = workspace_root / rel_normalized
-                if target_disk_path.is_dir():
-                    for item in list(target_disk_path.rglob("*")):
-                        if item.is_file() or item.is_symlink():
-                            item_rel = item.relative_to(workspace_root).as_posix()
+                if target_disk_path.is_dir() and not target_disk_path.is_symlink():
+                    for root_dir, dirs, files in os.walk(target_disk_path, topdown=True):
+                        dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRECTORIES]
+                        cur_dir = Path(root_dir)
+                        for f in files:
+                            if _is_secret_name(f):
+                                continue
+                            file_path = cur_dir / f
+                            item_rel = file_path.relative_to(workspace_root).as_posix()
                             if item_rel not in target_tree._files:
-                                remove_file(item)
-                                clean_empty_parents(item)
+                                remove_file(file_path)
+                    for root_dir, dirs, files in os.walk(target_disk_path, topdown=False):
+                        cur_dir = Path(root_dir)
+                        if cur_dir == workspace_root or is_excluded_dir_path(cur_dir):
+                            continue
+                        try:
+                            if not any(cur_dir.iterdir()):
+                                cur_dir.rmdir()
+                        except OSError:
+                            pass
             else:
                 dest = workspace_root / rel_normalized
-                if dest.is_symlink() or dest.is_file():
-                    dest.unlink()
-                    clean_empty_parents(dest)
-                elif dest.is_dir():
-                    import shutil
-                    shutil.rmtree(dest)
-                    clean_empty_parents(dest)
+                if dest.name not in DEFAULT_EXCLUDED_DIRECTORIES and not _is_secret_name(dest.name):
+                    if dest.is_symlink() or dest.is_file():
+                        dest.unlink()
+                        clean_empty_parents(dest)
+                    elif dest.is_dir():
+                        import shutil
+                        shutil.rmtree(dest)
+                        clean_empty_parents(dest)
         else:
+            # Full workspace rollback: remove untracked files, skipping excluded dirs & secrets
             for root_dir, dirs, files in os.walk(workspace_root, topdown=True):
                 dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRECTORIES]
                 cur_dir = Path(root_dir)
                 for f in files:
+                    if _is_secret_name(f):
+                        continue
                     file_path = cur_dir / f
                     rel = file_path.relative_to(workspace_root).as_posix()
                     if rel not in target_tree._files:
                         remove_file(file_path)
             for root_dir, dirs, files in os.walk(workspace_root, topdown=False):
                 cur_dir = Path(root_dir)
-                if cur_dir == workspace_root or any(part in DEFAULT_EXCLUDED_DIRECTORIES for part in cur_dir.parts):
+                if cur_dir == workspace_root or is_excluded_dir_path(cur_dir):
                     continue
                 try:
                     if not any(cur_dir.iterdir()):
