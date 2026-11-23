@@ -619,7 +619,7 @@ class ControlStoreSessionTests(unittest.TestCase):
 class ControlStoreMigrationTests(unittest.TestCase):
     def test_initialize_applies_initial_schema_once_and_reports_version(self):
         connection = _SequenceConnection(
-            [("0.8.6",), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (9,)]
+            [("0.8.6",), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (10,), (10,)]
         )
         store = ControlStore(
             socket_directory=Path("/private/tmp/odessus-postgres"),
@@ -630,8 +630,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
         schema = store.initialize()
 
         self.assertTrue(schema.available)
-        self.assertEqual(schema.version, 9)
-        self.assertEqual(schema.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9))
+        self.assertEqual(schema.version, 10)
+        self.assertEqual(schema.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
         self.assertTrue(schema.initial_migration_applied)
         queries = "\n".join(connection.cursor_instance.executed)
         self.assertIn("odessus_schema_migrations", queries)
@@ -642,6 +642,7 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertIn("odessus_extensions", queries)
         self.assertIn("decision_reason", queries)
         self.assertIn("apple_virtualization", queries)
+        self.assertIn("docker_sandbox", queries)
         self.assertIn("hyperv", queries)
         self.assertIn("wsl2", queries)
         self.assertIn("ON CONFLICT", queries)
@@ -659,7 +660,8 @@ class ControlStoreMigrationTests(unittest.TestCase):
                 None,
                 None,
                 None,
-                (9,),
+                None,
+                (10,),
             ]
         )
         store = ControlStore(
@@ -671,7 +673,7 @@ class ControlStoreMigrationTests(unittest.TestCase):
         schema = store.initialize()
 
         self.assertTrue(schema.available)
-        self.assertEqual(schema.version, 9)
+        self.assertEqual(schema.version, 10)
         self.assertEqual(schema.applied_versions, ())
         self.assertFalse(schema.initial_migration_applied)
 

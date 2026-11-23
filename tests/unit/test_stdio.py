@@ -1161,3 +1161,38 @@ class PipelineAndPolicyRpcTests(TerminalMethodTests):
         self.assertEqual(iso["status"], "ready")
         modes = [opt["mode"] for opt in iso["options"]]
         self.assertEqual(modes, ["trusted_host", "docker", "docker_sandbox"])
+
+    def test_startup_reason_auto_recovers_and_store_start_rpc(self):
+        store = _Store()
+        adapter = StdioAdapter(
+            store,
+            control_plane=_PipelineRpcControlPlane(),
+            startup_reason="PostgreSQL control store is unavailable",
+        )
+        health = self.call(adapter, "health", {})
+        self.assertEqual(health["status"], "ready")
+        self.assertTrue(store.initialized)
+
+        started = self.call(adapter, "store_start", {})
+        self.assertEqual(started["status"], "ready")
+
+        class _DownStore(_Store):
+            def health(self):
+                return ControlStoreHealth(
+                    available=False,
+                    database="odessus",
+                    reason="PostgreSQL control store is unavailable",
+                )
+
+        down_adapter = StdioAdapter(
+            _DownStore(),
+            control_plane=_PipelineRpcControlPlane(),
+            startup_reason="PostgreSQL control store is unavailable",
+        )
+        with (
+            mock.patch("odessus.stdio.shutil.which", return_value=None),
+            mock.patch("odessus.stdio.Path.is_file", return_value=False),
+        ):
+            blocked = self.call(down_adapter, "store_start", {})
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertIn("brew services start postgresql@17", blocked["reason"])

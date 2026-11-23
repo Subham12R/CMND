@@ -165,6 +165,14 @@ _MIGRATIONS: tuple[tuple[int, str | None], ...] = (
         "updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"
         ")",
     ),
+    (
+        10,
+        "ALTER TABLE odessus_managed_sessions "
+        "DROP CONSTRAINT IF EXISTS odessus_managed_sessions_isolation_mode_check, "
+        "ADD CONSTRAINT odessus_managed_sessions_isolation_mode_check "
+        "CHECK (isolation_mode IN ('wasmtime', 'docker', 'docker_sandbox', 'firecracker', "
+        "'apple_virtualization', 'hyperv', 'wsl2', 'trusted_host'))",
+    ),
 )
 
 
@@ -892,6 +900,11 @@ class ControlStore:
                         ),
                     )
                     created = cursor.fetchone() is not None
+        except psycopg.IntegrityError as error:
+            return ManagedSessionResult(
+                available=True,
+                reason=f"database constraint violation: {type(error).__name__}",
+            )
         except Exception:
             return ManagedSessionResult(
                 available=False,
@@ -953,6 +966,11 @@ class ControlStore:
                         ),
                     )
                     created = cursor.fetchone() is not None
+        except psycopg.IntegrityError as error:
+            return ManagedSessionResult(
+                available=True,
+                reason=f"database constraint violation: {type(error).__name__}",
+            )
         except Exception:
             return ManagedSessionResult(
                 available=False,

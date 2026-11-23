@@ -4,7 +4,10 @@ import base64
 import binascii
 import json
 import os
+import shutil
+import subprocess
 import sys
+import time
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -240,7 +243,7 @@ class StdioAdapter:
         if not isinstance(params, Mapping):
             return self._error(request_id, "invalid_request", "params must be an object")
         if method in {"ping", "health", "overview", "profiles", "stats", "router_models",
-                      "container_runtime", "runtime_start"} and params:
+                      "container_runtime", "runtime_start", "store_start"} and params:
             return self._error(request_id, "invalid_request", "params are not supported for this method")
 
         try:
@@ -252,6 +255,8 @@ class StdioAdapter:
                 result = self._overview()
             elif method == "stats":
                 result = self._stats()
+            elif method == "store_start":
+                result = self._store_start()
             elif method == "router_models":
                 result = self._router_models()
             elif method == "profiles":
@@ -324,13 +329,74 @@ class StdioAdapter:
             return self._error(request_id, "response_too_large", "response exceeds 64 KiB")
         return response
 
+    def _ensure_store_initialized(self) -> None:
+        if self._startup_reason is None:
+            return
+        try:
+            schema = self._store.initialize()
+        except Exception:
+            return
+        if getattr(schema, "available", False):
+            self._startup_reason = None
+
     def _health(self) -> dict[str, object]:
+        self._ensure_store_initialized()
         health = self._store.health()
         return {
             "status": "ready" if health.available and not self._startup_reason else "unavailable",
             "database": health.database,
             "vector_version": health.vector_version,
             "reason": self._startup_reason or health.reason,
+        }
+
+    def _store_start(self) -> dict[str, object]:
+        health = self._store.health()
+        if health.available:
+            schema = self._store.initialize()
+            if getattr(schema, "available", False):
+                self._startup_reason = None
+                return {"status": "ready"}
+            return {
+                "status": "blocked",
+                "reason": getattr(schema, "reason", None) or "PostgreSQL schema initialization failed",
+            }
+        brew = shutil.which("brew")
+        if brew is None:
+            for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
+                if Path(candidate).is_file():
+                    brew = candidate
+                    break
+        if brew is None:
+            return {
+                "status": "blocked",
+                "reason": "Homebrew not found; start PostgreSQL 17 manually with brew services start postgresql@17",
+            }
+        try:
+            completed = subprocess.run(
+                [brew, "services", "start", "postgresql@17"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return {"status": "blocked", "reason": f"Failed to start PostgreSQL 17: {error}"}
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+            suffix = f": {detail[0][:200]}" if detail else ""
+            return {"status": "blocked", "reason": f"brew services start postgresql@17 failed{suffix}"}
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if self._store.health().available:
+                break
+            time.sleep(0.25)
+        schema = self._store.initialize()
+        if getattr(schema, "available", False):
+            self._startup_reason = None
+            return {"status": "ready"}
+        return {
+            "status": "blocked",
+            "reason": getattr(schema, "reason", None) or "PostgreSQL control store did not become ready in time",
         }
 
     def _profiles_document(self) -> dict[str, object]:
@@ -875,6 +941,7 @@ class StdioAdapter:
         return needs
 
     def _session_launch(self, params: Mapping[str, object]) -> dict[str, object]:
+        self._ensure_store_initialized()
         required = {"profile_id", "repository", "prompt", "trusted_host_confirmation"}
         optional = {
             "router_decision",
@@ -1189,6 +1256,7 @@ class StdioAdapter:
         return {"status": "ready"}
 
     def _session_launch_pipeline(self, params: Mapping[str, object]) -> dict[str, object]:
+        self._ensure_store_initialized()
         required = {"repository", "stages", "objective", "trusted_host_confirmation"}
         optional = {"interactive", "cols", "rows", "custom_needs"}
         if not required.issubset(params) or set(params) - required - optional:
@@ -1528,6 +1596,7 @@ class StdioAdapter:
         return {"status": "ready", "session": self._session_document(cancelled)}
 
     def _overview(self) -> dict[str, object]:
+        self._ensure_store_initialized()
         health = self._store.health()
         if self._startup_reason or not health.available:
             return {
@@ -1581,6 +1650,7 @@ class StdioAdapter:
         }
 
     def _stats(self) -> dict[str, object]:
+        self._ensure_store_initialized()
         health = self._store.health()
         if self._startup_reason or not health.available:
             return {
