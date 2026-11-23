@@ -294,6 +294,17 @@ extension AppModel {
         await refresh()
     }
 
+    func deleteSession(sessionId: String) async {
+        guard let result = await perform("delete-\(sessionId)", { try await $0.deleteSession(id: sessionId) }) else { return }
+        if result.status == "ready" {
+            removeCachedSession(sessionId)
+            await refresh()
+            notify(.success, "Conversation removed")
+        } else {
+            notify(.failure, "Couldn't remove conversation", detail: result.reason)
+        }
+    }
+
     func decide(_ approval: Approval, _ verdict: ApprovalVerdict, reason: String) async {
         guard let result = await perform("approval-\(approval.id)", {
             try await $0.decideApproval(id: approval.id, verdict: verdict, reason: reason)

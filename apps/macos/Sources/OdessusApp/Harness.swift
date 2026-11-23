@@ -251,41 +251,48 @@ struct NewSessionView: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(spacing: 0) {
-            Spacer()
-            VStack(spacing: 24) {
-                VStack(spacing: 8) {
-                    Text(greeting)
-                        .font(.system(size: 26, weight: .semibold, design: .default))
-                        .multilineTextAlignment(.center)
-                    Text("Pick a project and agent, then ask anything.")
-                        .font(Theme.body)
-                        .foregroundStyle(Theme.muted)
-                        .multilineTextAlignment(.center)
-                }
+        ZStack(alignment: .bottom) {
+            IridescentAuroraWave()
+                .frame(height: 290)
 
-                HarnessComposer(
-                    repository: $model.draft.repository,
-                    profileId: $model.draft.profileId,
-                    prompt: $model.draft.prompt,
-                    placeholder: composerPlaceholder,
-                    showsProject: true,
-                    showsCustomNeeds: true,
-                    terminal: $model.draft.terminal,
-                    isolation: $model.draft.isolation,
-                    sbxMode: $model.draft.sbxMode,
-                    onSubmit: submit
-                )
-                .focused($focused)
-                .frame(maxWidth: 740)
+            VStack(spacing: 0) {
+                Spacer()
+                VStack(spacing: 24) {
+                    VStack(spacing: 8) {
+                        Text(greeting)
+                            .font(.system(size: 28, weight: .semibold, design: .default))
+                            .tracking(-0.4)
+                            .multilineTextAlignment(.center)
+                        Text("Lives on your Mac · unified memory & supervised agents")
+                            .font(Theme.body)
+                            .foregroundStyle(Theme.muted)
+                            .multilineTextAlignment(.center)
+                    }
 
-                BeautifulSuggestionsStrip { prompt in
-                    withAnimation(Motion.snappy) { model.draft.prompt = prompt }
+                    HarnessComposer(
+                        repository: $model.draft.repository,
+                        profileId: $model.draft.profileId,
+                        prompt: $model.draft.prompt,
+                        placeholder: composerPlaceholder,
+                        showsProject: true,
+                        showsCustomNeeds: true,
+                        terminal: $model.draft.terminal,
+                        isolation: $model.draft.isolation,
+                        sbxMode: $model.draft.sbxMode,
+                        onSubmit: submit
+                    )
+                    .focused($focused)
+                    .frame(maxWidth: 740)
+
+                    BeautifulSuggestionsStrip { prompt in
+                        withAnimation(Motion.snappy) { model.draft.prompt = prompt }
+                    }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
+                .padding(.horizontal, 28)
+                Spacer()
             }
-            .padding(.horizontal, 28)
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -373,6 +380,7 @@ struct NewSessionView: View {
 /// Floating Apple-style composer used for new sessions and follow-ups.
 struct HarnessComposer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var repository: String?
     @Binding var profileId: String?
     @Binding var prompt: String
@@ -520,12 +528,28 @@ struct HarnessComposer: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
         }
-        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 22))
+        .background {
+            RoundedRectangle(cornerRadius: 22)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22)
+                        .fill(Theme.composer.opacity(colorScheme == .dark ? 0.72 : 0.88))
+                )
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 22)
-                .strokeBorder(editorFocused ? Theme.accent.opacity(0.38) : Theme.hairline, lineWidth: editorFocused ? 1.2 : 0.5)
+                .strokeBorder(
+                    editorFocused
+                        ? Theme.sky.opacity(0.55)
+                        : (colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07)),
+                    lineWidth: editorFocused ? 1.2 : 0.75
+                )
         )
-        .shadow(color: .black.opacity(editorFocused ? 0.14 : 0.08), radius: editorFocused ? 22 : 14, y: 6)
+        .shadow(
+            color: .black.opacity(editorFocused ? (colorScheme == .dark ? 0.45 : 0.14) : (colorScheme == .dark ? 0.30 : 0.08)),
+            radius: editorFocused ? 24 : 16,
+            y: 8
+        )
         .animation(Motion.fade, value: editorFocused)
         .animation(Motion.snappy, value: repositoryIssue)
         .onAppear { editorFocused = true }

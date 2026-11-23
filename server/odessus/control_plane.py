@@ -200,6 +200,8 @@ class _Store(Protocol):
 
     def cancel_managed_session(self, session_id: UUID) -> ManagedSessionResult: ...
 
+    def delete_managed_session(self, session_id: UUID) -> ManagedSessionResult: ...
+
     def list_managed_sessions(self) -> ManagedSessionListResult: ...
 
 
@@ -970,6 +972,36 @@ class ControlPlane:
             state=ManagedSessionState.CANCELLED,
             process_id=None,
         )
+
+    def delete_session(self, session_id: UUID) -> ManagedSession:
+        with self._runtime_lock:
+            runtime = self._runtime_sessions.get(session_id)
+        if runtime is not None:
+            with self._runtime_lock:
+                runtime.closing = True
+                panes = list(runtime.panes.values())
+            for pane in panes:
+                pane.process.cancel()
+            runtime.process.cancel()
+            if runtime.isolated:
+                if runtime.isolation_kind == "docker_sandbox":
+                    remove_session_sandboxes(runtime.session.id.hex)
+                else:
+                    self._remove_labelled_docker_objects(runtime.session.id.hex)
+            runtime.completed.wait(timeout=min(runtime.timeout_seconds, 2.0))
+            with self._runtime_lock:
+                self._runtime_sessions.pop(session_id, None)
+
+        deleted = self._store.delete_managed_session(session_id)
+        if not deleted.available:
+            raise ControlPlaneUnavailable(deleted.reason or "control store unavailable")
+        if deleted.reason or deleted.session is None:
+            raise ValueError(deleted.reason or "managed session not found")
+
+        session_dir = deleted.session.evidence_directory.parent.resolve()
+        if session_dir.parent == self._sessions_root:
+            shutil.rmtree(session_dir, ignore_errors=True)
+        return deleted.session
 
     # MARK: unified session memory & consecutive pipelines
 

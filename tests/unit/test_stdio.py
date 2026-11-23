@@ -1056,6 +1056,21 @@ class _PipelineRpcControlPlane(_PaneControlPlane):
         super().__init__()
         self.closed_stages = []
         self.pipeline_calls = []
+        self.deleted_sessions = []
+
+    def delete_session(self, session_id):
+        self.deleted_sessions.append(session_id)
+        return ManagedSession(
+            id=session_id,
+            profile_id=UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            repository=Path("/tmp/repository"),
+            workspace=Path("/tmp/workspace"),
+            prompt_digest="0" * 64,
+            execution_mode=ExecutionMode.TRUSTED_HOST,
+            isolation_mode=IsolationMode.TRUSTED_HOST,
+            evidence_directory=Path("/tmp/evidence"),
+            state=ManagedSessionState.COMPLETED,
+        )
 
     def close_stage(self, session_id, pane):
         self.closed_stages.append((session_id, pane))
@@ -1196,3 +1211,13 @@ class PipelineAndPolicyRpcTests(TerminalMethodTests):
             blocked = self.call(down_adapter, "store_start", {})
         self.assertEqual(blocked["status"], "blocked")
         self.assertIn("brew services start postgresql@17", blocked["reason"])
+
+    def test_session_delete_rpc(self):
+        plane = _PipelineRpcControlPlane()
+        adapter = StdioAdapter(_Store(), control_plane=plane)
+        result = self.call(adapter, "session_delete", {"session_id": self.SESSION})
+        self.assertEqual(result, {"status": "ready", "session_id": self.SESSION})
+        self.assertEqual(plane.deleted_sessions, [UUID(self.SESSION)])
+
+        invalid = self.call(adapter, "session_delete", {"session_id": "not-a-uuid"})
+        self.assertEqual(invalid["status"], "blocked")

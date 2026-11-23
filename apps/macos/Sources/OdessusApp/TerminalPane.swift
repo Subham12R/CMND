@@ -13,9 +13,10 @@ struct TerminalPane: NSViewRepresentable {
     var pane: String = "0"
     let live: Bool
     var focused: Bool = true
+    var readOnly: Bool = false
 
     func makeCoordinator() -> TerminalBridge {
-        TerminalBridge(sessionId: sessionId, pane: pane, model: model)
+        TerminalBridge(sessionId: sessionId, pane: pane, readOnly: readOnly, model: model)
     }
 
     func makeNSView(context: Context) -> TerminalView {
@@ -25,15 +26,16 @@ struct TerminalPane: NSViewRepresentable {
         applyColors(to: view)
         view.optionAsMetaKey = true
         context.coordinator.attach(view, live: live)
-        if focused { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
+        if focused && !readOnly { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
         return view
     }
 
     func updateNSView(_ view: TerminalView, context: Context) {
         applyColors(to: view)
+        context.coordinator.readOnly = readOnly
         context.coordinator.setLive(live)
         // Keyboard focus follows the focused pane (click, ⌘⌥←/→).
-        if focused, view.window?.firstResponder !== view {
+        if focused && !readOnly, view.window?.firstResponder !== view {
             DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
         }
     }
@@ -60,6 +62,7 @@ struct TerminalPane: NSViewRepresentable {
 final class TerminalBridge: NSObject, TerminalViewDelegate {
     let sessionId: String
     let pane: String
+    var readOnly: Bool
     private weak var model: AppModel?
     private weak var view: TerminalView?
     private var cursor = 0
@@ -70,9 +73,10 @@ final class TerminalBridge: NSObject, TerminalViewDelegate {
     private var lastSize: (Int, Int)?
     private(set) var ended = false
 
-    init(sessionId: String, pane: String, model: AppModel) {
+    init(sessionId: String, pane: String, readOnly: Bool = false, model: AppModel) {
         self.sessionId = sessionId
         self.pane = pane
+        self.readOnly = readOnly
         self.model = model
     }
 
@@ -149,6 +153,7 @@ final class TerminalBridge: NSObject, TerminalViewDelegate {
     nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
         let bytes = Data(data)
         MainActor.assumeIsolated {
+            guard !readOnly else { return }
             pendingInput.append(bytes)
             flushInput()
         }
@@ -156,7 +161,7 @@ final class TerminalBridge: NSObject, TerminalViewDelegate {
 
     nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         MainActor.assumeIsolated {
-            guard newCols >= 20, newRows >= 5, lastSize.map({ $0 != (newCols, newRows) }) ?? true,
+            guard !readOnly, newCols >= 20, newRows >= 5, lastSize.map({ $0 != (newCols, newRows) }) ?? true,
                   let client = model?.client, !ended else { return }
             lastSize = (newCols, newRows)
             let id = sessionId, pane = pane
@@ -238,30 +243,61 @@ struct TerminalSessionView: View {
     }
 
     var body: some View {
-        let panes = allPanes
-        let visible = visiblePanes
-        let focused = model.focusedPane[session.id] ?? visible.first?.pane ?? "0"
-        VStack(spacing: 0) {
-            AgentStrip(session: session, panes: panes, visiblePanes: visible, focused: focused)
-            if visible.isEmpty {
-                SessionClosedHistoryView(
-                    session: session,
-                    panes: panes,
-                    memory: model.sessionMemories[session.id]
-                )
-            } else {
-                PaneGrid(count: visible.count) { index in
-                    let pane = visible[index]
-                    PaneView(
-                        session: session,
-                        pane: pane,
-                        focused: pane.pane == focused,
-                        solo: visible.count == 1
-                    )
+        if !model.isTerminal(session.id) && (model.panes[session.id]?.isEmpty ?? true) {
+            VStack(spacing: 16) {
+                Spacer()
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(Theme.subtle)
+                VStack(spacing: 6) {
+                    Text("Chat Session")
+                        .font(Theme.body.weight(.semibold))
+                    Text("This conversation ran in streaming Chat mode.")
+                        .font(Theme.small)
+                        .foregroundStyle(Theme.muted)
                 }
-                .padding(visible.count == 1 ? 4 : 8)
-                .background(Theme.sidebar)
-                .animation(Motion.snappy, value: visible.map(\.pane))
+                HStack(spacing: 10) {
+                    Button("Switch to Chat") {
+                        withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = .chat }
+                    }
+                    .buttonStyle(.primaryAction)
+                    Button("New Terminal in \(Project(repository: session.repository, sessions: []).name)") {
+                        model.draft.terminal = true
+                        model.startNewSession(repository: session.repository, profileId: session.profileId)
+                    }
+                    .buttonStyle(.secondaryAction)
+                }
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+            .background(Theme.background)
+        } else {
+            let panes = allPanes
+            let visible = visiblePanes
+            let focused = model.focusedPane[session.id] ?? visible.first?.pane ?? "0"
+            VStack(spacing: 0) {
+                AgentStrip(session: session, panes: panes, visiblePanes: visible, focused: focused)
+                if visible.isEmpty {
+                    SessionClosedHistoryView(
+                        session: session,
+                        panes: panes,
+                        memory: model.sessionMemories[session.id]
+                    )
+                } else {
+                    PaneGrid(count: visible.count) { index in
+                        let pane = visible[index]
+                        PaneView(
+                            session: session,
+                            pane: pane,
+                            focused: pane.pane == focused,
+                            solo: visible.count == 1
+                        )
+                    }
+                    .padding(visible.count == 1 ? 4 : 8)
+                    .background(Theme.sidebar)
+                    .animation(Motion.snappy, value: visible.map(\.pane))
+                }
             }
         }
     }

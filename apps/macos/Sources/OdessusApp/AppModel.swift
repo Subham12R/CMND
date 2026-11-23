@@ -55,18 +55,19 @@ final class AppModel {
     var pendingAgent: (sessionId: String, profileId: String)?
     var pendingPipeline: (repository: String, stages: [PipelineStageSpec], objective: String, customNeeds: CustomPolicyNeedsRequest?)?
     private var pollCount = 0
+    private var pullingOutput: Set<String> = []
 
-    /// User-selected appearance (Light default, plus Dark / Auto), synced to window & SwiftTerm.
+    /// User-selected appearance (Night Dark default, plus Ghost Light / Auto), synced to window & SwiftTerm.
     var appearanceMode: AppearanceMode = AppearanceMode(
-        rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "light"
-    ) ?? .light {
+        rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "dark"
+    ) ?? .dark {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: "appearanceMode")
         }
     }
 
     var sessionViewMode: [String: SessionViewMode] = [:]
-    var showsTerminalDrawer = true
+    var showsTerminalDrawer = false
 
     func effectiveViewMode(for session: ManagedSession) -> SessionViewMode {
         if let explicit = sessionViewMode[session.id] { return explicit }
@@ -123,6 +124,28 @@ final class AppModel {
         openTabs.remove(at: index)
         if selection == .session(id) {
             selection = openTabs.isEmpty ? .newSession : .session(openTabs[min(index, openTabs.count - 1)])
+        }
+    }
+
+    func removeCachedSession(_ id: String) {
+        closeTab(id)
+        if selection == .session(id) {
+            selection = .newSession
+        }
+        outputs.removeValue(forKey: id)
+        evidence.removeValue(forKey: id)
+        panes.removeValue(forKey: id)
+        focusedPane.removeValue(forKey: id)
+        sessionMemories.removeValue(forKey: id)
+        launchedPrompts.removeValue(forKey: id)
+        terminalSessions.remove(id)
+        sessionViewMode.removeValue(forKey: id)
+        closedTerminalPanes.removeValue(forKey: id)
+        replayingPane.removeValue(forKey: id)
+        pinnedSessionIds.remove(id)
+        var titles = (UserDefaults.standard.dictionary(forKey: "sessionTitles") as? [String: String]) ?? [:]
+        if titles.removeValue(forKey: id) != nil {
+            UserDefaults.standard.set(titles, forKey: "sessionTitles")
         }
     }
 
@@ -246,10 +269,13 @@ final class AppModel {
     // MARK: - Output
 
     /// Polls the selected session's output until the adapter says it is complete.
-    private func followSelectedOutput() {
+    func followSelectedOutput() {
         outputPoller?.cancel()
         outputPoller = nil
         guard case .session(let id) = selection, client != nil else { return }
+        if isTerminal(id) && sessionViewMode[id] != .chat {
+            return
+        }
         outputPoller = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -263,11 +289,19 @@ final class AppModel {
     /// Returns true when there is nothing more to follow.
     private func pullOutput(for id: String) async -> Bool {
         guard let client else { return true }
-        var output = outputs[id] ?? SessionOutput()
-        if output.complete { return true }
+        if pullingOutput.contains(id) { return false }
+        let existing = outputs[id] ?? SessionOutput()
+        if existing.complete { return true }
+        let startCursor = existing.cursor
+        pullingOutput.insert(id)
+        defer { pullingOutput.remove(id) }
         do {
-            let page = try await client.readSessionOutput(sessionId: id, cursor: output.cursor)
+            let page = try await client.readSessionOutput(sessionId: id, cursor: startCursor)
             guard !Task.isCancelled else { return true }
+            var output = outputs[id] ?? SessionOutput()
+            if output.cursor != startCursor {
+                return output.complete
+            }
             guard page.isReady, let cursor = page.cursor else {
                 output.reason = page.reason ?? "Output is unavailable."
                 outputs[id] = output
@@ -283,6 +317,7 @@ final class AppModel {
             outputs[id] = output
             return output.complete
         } catch {
+            var output = outputs[id] ?? SessionOutput()
             output.reason = error.localizedDescription
             outputs[id] = output
             return false

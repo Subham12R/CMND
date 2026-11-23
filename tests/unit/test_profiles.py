@@ -127,6 +127,34 @@ class ProfileServiceTests(unittest.TestCase):
         connected = service.connect(profile, operator_confirmation=True)
         self.assertEqual(connected.readiness, AgentProfileReadiness.CONNECTED)
 
+    def test_stream_and_interactive_argv_place_agy_flags_before_prompt(self):
+        agy = AgentCliProfile(
+            id=UUID("25c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6"),
+            display_name="agy",
+            executable=Path("/opt/bin/agy"),
+            version_argv=("--version",),
+            launch_argv_template=("--print", "{prompt}"),
+            readiness=AgentProfileReadiness.CONNECTED,
+        )
+        stream_argv = ProfileService.render_launch_argv(
+            agy,
+            prompt="audit repo",
+            workspace=Path("/tmp/workspace"),
+            stream=True,
+        )
+        self.assertEqual(
+            stream_argv,
+            ("/opt/bin/agy", "--output-format", "stream-json", "--print", "audit repo"),
+        )
+        interactive_argv = ProfileService.render_interactive_argv(
+            agy,
+            prompt="audit repo",
+        )
+        self.assertEqual(
+            interactive_argv,
+            ("/opt/bin/agy", "--prompt-interactive", "audit repo"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

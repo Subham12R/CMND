@@ -128,6 +128,8 @@ class _Store(Protocol):
 
     def list_managed_sessions(self) -> ManagedSessionListResult: ...
 
+    def delete_managed_session(self, session_id: UUID) -> ManagedSessionResult: ...
+
     def list_pending_approvals(self, *, now: datetime) -> ApprovalRequestListResult: ...
 
     def get_approval_request(self, request_id: UUID) -> ApprovalRequestResult: ...
@@ -285,6 +287,8 @@ class StdioAdapter:
                 result = self._session_launch_pipeline(params)
             elif method == "session_cancel":
                 result = self._session_cancel(params)
+            elif method == "session_delete":
+                result = self._session_delete(params)
             elif method == "isolation_options":
                 result = self._isolation_options(params)
             elif method == "container_runtime":
@@ -1594,6 +1598,22 @@ class StdioAdapter:
         except (ValueError, TypeError) as error:
             return {"status": "blocked", "reason": str(error)}
         return {"status": "ready", "session": self._session_document(cancelled)}
+
+    def _session_delete(self, params: Mapping[str, object]) -> dict[str, object]:
+        self._ensure_store_initialized()
+        if set(params) != {"session_id"}:
+            return {"status": "blocked", "reason": "session_id is required"}
+        raw_session_id = params["session_id"]
+        if not isinstance(raw_session_id, str):
+            return {"status": "blocked", "reason": "session_id must be a UUID"}
+        try:
+            session_id = UUID(raw_session_id)
+            deleted = self._control_plane.delete_session(session_id)
+        except ControlPlaneUnavailable as error:
+            return {"status": "unavailable", "reason": str(error)}
+        except (ValueError, TypeError) as error:
+            return {"status": "blocked", "reason": str(error)}
+        return {"status": "ready", "session_id": str(deleted.id)}
 
     def _overview(self) -> dict[str, object]:
         self._ensure_store_initialized()

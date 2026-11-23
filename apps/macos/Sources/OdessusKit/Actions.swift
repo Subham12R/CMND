@@ -264,6 +264,12 @@ extension AdapterClient {
         ])).decode()
     }
 
+    public func deleteSession(id: String) async throws -> SessionMutation {
+        try await request("session_delete", params: .object([
+            "session_id": .string(id),
+        ])).decode()
+    }
+
     public func decideApproval(id: String, verdict: ApprovalVerdict, reason: String) async throws -> ApprovalDecisionResult {
         try await request("approval_decide", params: .object([
             "request_id": .string(id),

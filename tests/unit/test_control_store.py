@@ -651,18 +651,9 @@ class ControlStoreMigrationTests(unittest.TestCase):
         connection = _SequenceConnection(
             [
                 ("0.8.6",),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
                 (10,),
-            ]
+            ],
+            all_rows=[(version,) for version in range(1, 11)],
         )
         store = ControlStore(
             socket_directory=Path("/private/tmp/odessus-postgres"),
@@ -676,6 +667,59 @@ class ControlStoreMigrationTests(unittest.TestCase):
         self.assertEqual(schema.version, 10)
         self.assertEqual(schema.applied_versions, ())
         self.assertFalse(schema.initial_migration_applied)
+
+    def test_initialize_skips_already_applied_migrations_without_reexecuting_old_constraints(self):
+        connection = _SequenceConnection(
+            [
+                ("0.8.6",),
+                (10,),
+            ],
+            all_rows=[(version,) for version in range(1, 11)],
+        )
+        store = ControlStore(
+            socket_directory=Path("/private/tmp/odessus-postgres"),
+            database="odessus",
+            connect=lambda conninfo, *, connect_timeout: connection,
+        )
+
+        schema = store.initialize()
+
+        self.assertTrue(schema.available)
+        queries = "\n".join(connection.cursor_instance.executed)
+        self.assertNotIn("ALTER TABLE", queries)
+        self.assertNotIn("INSERT INTO odessus_schema_migrations", queries)
+
+    def test_delete_managed_session_removes_grants_requests_and_session(self):
+        session_id = UUID("d1c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
+        profile_id = UUID("15c2c7ef-17b3-4e3c-86fd-50dfef0ae2a6")
+        row = (
+            session_id,
+            profile_id,
+            "/tmp/repository",
+            "/tmp/workspace",
+            "a" * 64,
+            "trusted_host",
+            "trusted_host",
+            "completed",
+            None,
+            "/tmp/evidence",
+            None,
+        )
+        connection = _SequenceConnection([row])
+        store = ControlStore(
+            socket_directory=Path("/private/tmp/odessus-postgres"),
+            database="odessus",
+            connect=lambda conninfo, *, connect_timeout: connection,
+        )
+
+        result = store.delete_managed_session(session_id)
+
+        self.assertTrue(result.available)
+        self.assertEqual(result.session.id, session_id)
+        queries = "\n".join(connection.cursor_instance.executed)
+        self.assertIn("DELETE FROM odessus_approval_grants WHERE session_id = %s", queries)
+        self.assertIn("DELETE FROM odessus_capability_requests WHERE session_id = %s", queries)
+        self.assertIn("DELETE FROM odessus_managed_sessions WHERE id = %s", queries)
 
 
 if __name__ == "__main__":

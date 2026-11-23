@@ -35,7 +35,7 @@ AGENT_STREAM_ARGV_TEMPLATES = {
         "--include-partial-messages",
         "{prompt}",
     ),
-    "agy": ("--print", "--output-format", "stream-json", "{prompt}"),
+    "agy": ("--output-format", "stream-json", "--print", "{prompt}"),
     "gemini": ("--output-format", "stream-json", "--prompt", "{prompt}"),
 }
 # Interactive (terminal UI) launches. An initial prompt is passed only where the
@@ -44,6 +44,7 @@ AGENT_INTERACTIVE_PROMPT_ARGV = {
     "claude": ("{prompt}",),
     "codex": ("{prompt}",),
     "pi": ("{prompt}",),
+    "agy": ("--prompt-interactive", "{prompt}"),
     "gemini": ("--prompt-interactive", "{prompt}"),
 }
 DEFAULT_VERSION_ARGV = ("--version",)

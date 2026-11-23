@@ -304,4 +304,22 @@ final class PipelineAndMemoryClientTests: XCTestCase {
         XCTAssertEqual(box.method, "store_start")
         await client.close()
     }
+
+    func testDeleteSession() async throws {
+        let box = ParamsBox()
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            box.set(method, params)
+            if method == "session_delete" { return [ok(id, #"{"status":"ready"}"#)] }
+            return [ok(id, #"{"status":"blocked"}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+
+        let result = try await client.deleteSession(id: "sess-123")
+        XCTAssertEqual(result.status, "ready")
+        XCTAssertEqual(box.method, "session_delete")
+        XCTAssertEqual(box.params?["session_id"], .string("sess-123"))
+        await client.close()
+    }
 }

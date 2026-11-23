@@ -50,27 +50,43 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Apple-native porcelain-and-white palette (Light-first) with balanced Obsidian Dark mode.
+/// Ghost (#FFFFFF) & Night (#0F0F0F) palette paired with Pastel Iridescent accents.
 enum Theme {
-    static let shell = dynamic(light: 0xF4F4F7, dark: 0x0D0D10)
-    static let background = dynamic(light: 0xFFFFFF, dark: 0x141418)
-    static let sidebar = dynamic(light: 0xF4F4F7, dark: 0x0D0D10)
-    static let surface = dynamic(light: 0xF4F4F7, dark: 0x1C1C22)
-    static let hover = dynamic(light: 0xEAEAF0, dark: 0x24242C)
-    static let selected = dynamic(light: 0xFFFFFF, dark: 0x262630)
-    static let hairline = dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.06)
-    static let border = dynamic(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
-    static let composer = dynamic(light: 0xF6F6F9, dark: 0x1D1D24)
-    static let pill = dynamic(light: 0xEFEFF4, dark: 0x24242D)
-    static let pillHover = dynamic(light: 0xE5E5EC, dark: 0x2D2D38)
-    static let pillBorder = dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.07)
-    static let foreground = dynamic(light: 0x18181B, dark: 0xF4F4F6)
-    static let muted = dynamic(light: 0x63636E, dark: 0x9A9AA6)
-    static let subtle = dynamic(light: 0x8E8E99, dark: 0x676773)
-    static let accent = dynamic(light: 0x2563EB, dark: 0x3B82F6)
-    static let added = dynamic(light: 0x16A34A, dark: 0x22C55E)
-    static let removed = dynamic(light: 0xDC2626, dark: 0xEF4444)
-    static let amber = dynamic(light: 0xD97706, dark: 0xF59E0B)
+    static let ghost = Color(red: 1.0, green: 1.0, blue: 1.0)
+    static let night = Color(red: 15 / 255, green: 15 / 255, blue: 15 / 255)
+    static let dusk = Color(red: 78 / 255, green: 82 / 255, blue: 124 / 255)
+    static let blush = Color(red: 1.0, green: 159 / 255, blue: 134 / 255)
+    static let peach = Color(red: 1.0, green: 196 / 255, blue: 138 / 255)
+    static let paleLime = Color(red: 244 / 255, green: 233 / 255, blue: 122 / 255)
+    static let mint = Color(red: 143 / 255, green: 219 / 255, blue: 238 / 255)
+    static let sky = Color(red: 143 / 255, green: 198 / 255, blue: 1.0)
+
+    static let auroraGradient = LinearGradient(
+        colors: [dusk, blush, peach, paleLime, mint, sky],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+
+    static let shell = dynamic(light: 0xF5F5F8, dark: 0x0A0A0B)
+    static let background = dynamic(light: 0xFFFFFF, dark: 0x0F0F0F)
+    static let sidebar = dynamic(light: 0xF5F5F8, dark: 0x0A0A0B)
+    static let surface = dynamic(light: 0xF3F3F7, dark: 0x17171A)
+    static let hover = dynamic(light: 0xEAEAF2, dark: 0x202026)
+    static let selected = dynamic(light: 0xFFFFFF, dark: 0x23232B)
+    static let hairline = dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.07)
+    static let border = dynamic(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.09)
+    static let composer = dynamic(light: 0xFFFFFF, dark: 0x18181D)
+    static let pill = dynamic(light: 0xEFEFF5, dark: 0x1E1E24)
+    static let pillHover = dynamic(light: 0xE5E5EF, dark: 0x292932)
+    static let pillBorder = dynamic(light: 0x000000, lightAlpha: 0.06, dark: 0xFFFFFF, darkAlpha: 0.08)
+    static let foreground = dynamic(light: 0x0F0F0F, dark: 0xFFFFFF)
+    static let muted = dynamic(light: 0x5B5E73, dark: 0x9C9EA8)
+    static let subtle = dynamic(light: 0x8C8FA3, dark: 0x62646E)
+    static let accent = dynamic(light: 0x4E527C, dark: 0x8FC6FF)
+    static let added = dynamic(light: 0x1FA285, dark: 0x8FDBEE)
+    static let removed = dynamic(light: 0xE05A47, dark: 0xFF9F86)
+    static let amber = dynamic(light: 0xD9822B, dark: 0xFFC48A)
+    static let lime = dynamic(light: 0xA89C1E, dark: 0xF4E97A)
 
     static let body = Font.system(size: 13)
     static let small = Font.system(size: 12)
@@ -79,19 +95,19 @@ enum Theme {
     static let monoSmall = Font.system(size: 11, design: .monospaced)
 
     static func resolvedShellNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x0D0D10 : 0xF4F4F7)
+        rgb(scheme == .dark ? 0x0A0A0B : 0xF5F5F8)
     }
 
     static func resolvedBackgroundNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x141418 : 0xFFFFFF)
+        rgb(scheme == .dark ? 0x0F0F0F : 0xFFFFFF)
     }
 
     static func resolvedForegroundNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0xF4F4F6 : 0x18181B)
+        rgb(scheme == .dark ? 0xFFFFFF : 0x0F0F0F)
     }
 
     static func resolvedCaretNSColor(for scheme: ColorScheme) -> NSColor {
-        rgb(scheme == .dark ? 0x9A9AA6 : 0x63636E)
+        rgb(scheme == .dark ? 0x8FC6FF : 0x4E527C)
     }
 
     static func displayMode(_ mode: String) -> String {

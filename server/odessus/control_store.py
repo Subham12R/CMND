@@ -325,9 +325,13 @@ class ControlStore:
                         ")"
                     )
                     cursor.execute("SELECT pg_advisory_xact_lock(839104116)")
+                    cursor.execute("SELECT version FROM odessus_schema_migrations")
+                    existing_versions = {int(r[0]) for r in cursor.fetchall()}
 
                     applied_versions: list[int] = []
                     for version, statement in _MIGRATIONS:
+                        if version in existing_versions:
+                            continue
                         if statement:
                             cursor.execute(statement)
                         cursor.execute(
@@ -1085,6 +1089,45 @@ class ControlStore:
                 reason="managed session is not cancellable",
             )
         return ManagedSessionResult(available=True)
+
+    def delete_managed_session(self, session_id: UUID) -> ManagedSessionResult:
+        """Delete a managed session and its dependent approval records."""
+        try:
+            with self._connect(self._conninfo(), connect_timeout=2) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT id, profile_id, repository, workspace, prompt_digest, "
+                        "execution_mode, isolation_mode, state, process_id, "
+                        "evidence_directory, created_at FROM odessus_managed_sessions "
+                        "WHERE id = %s",
+                        (session_id,),
+                    )
+                    row = cursor.fetchone()
+                    if row is None:
+                        return ManagedSessionResult(
+                            available=True,
+                            reason="managed session not found",
+                        )
+                    session = self._deserialize_session(row)
+                    cursor.execute(
+                        "DELETE FROM odessus_approval_grants WHERE session_id = %s",
+                        (session_id,),
+                    )
+                    cursor.execute(
+                        "DELETE FROM odessus_capability_requests WHERE session_id = %s",
+                        (session_id,),
+                    )
+                    cursor.execute(
+                        "DELETE FROM odessus_managed_sessions WHERE id = %s",
+                        (session_id,),
+                    )
+        except Exception:
+            return ManagedSessionResult(
+                available=False,
+                reason="PostgreSQL control store is unavailable",
+            )
+
+        return ManagedSessionResult(available=True, session=session)
 
     @staticmethod
     def _deserialize_extension(row: tuple[object, ...]) -> ExtensionManifest:

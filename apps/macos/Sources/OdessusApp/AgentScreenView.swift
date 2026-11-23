@@ -765,7 +765,11 @@ private struct AgentFlowCanvasView: View {
                 if edge.status == .running {
                     ctx.stroke(
                         path,
-                        with: .color(Theme.accent.opacity(0.85)),
+                        with: .linearGradient(
+                            Gradient(colors: [Theme.sky, Theme.mint, Theme.peach, Theme.blush]),
+                            startPoint: edge.from,
+                            endPoint: edge.to
+                        ),
                         style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 7], dashPhase: -dashPhase)
                     )
                 }

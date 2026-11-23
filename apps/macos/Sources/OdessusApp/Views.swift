@@ -256,17 +256,25 @@ struct TabStrip: View {
             .animation(Motion.snappy, value: model.openTabs)
             Spacer(minLength: 8)
             if case .session(let id) = model.selection, let session = model.session(id) {
+                let supportsTerminals = model.isTerminal(session.id) || !(model.panes[session.id]?.isEmpty ?? true)
+                let modes: [SessionViewMode] = supportsTerminals ? SessionViewMode.allCases : [.chat, .agentScreen]
                 Picker("View Mode", selection: Binding(
-                    get: { model.effectiveViewMode(for: session) },
-                    set: { mode in withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = mode } }
+                    get: {
+                        let current = model.effectiveViewMode(for: session)
+                        return (!supportsTerminals && current == .terminals) ? .chat : current
+                    },
+                    set: { mode in
+                        withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = mode }
+                        if mode == .chat { model.followSelectedOutput() }
+                    }
                 )) {
-                    ForEach(SessionViewMode.allCases) { mode in
+                    ForEach(modes) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 230)
+                .frame(width: supportsTerminals ? 230 : 170)
 
                 if session.isActive {
                     Button {
@@ -279,6 +287,11 @@ struct TabStrip: View {
                     .help("Cancel this session")
                     .transition(.opacity)
                 }
+
+                IconButton(symbol: "trash", help: "Remove conversation") {
+                    Task { await model.deleteSession(sessionId: id) }
+                }
+                .disabled(model.inFlight.contains("delete-\(id)"))
             }
             IconButton(symbol: model.appearanceMode.symbol,
                        help: "Appearance: \(model.appearanceMode.label) (click to switch)") {
@@ -616,6 +629,17 @@ struct SessionRow: View {
         }
         .buttonStyle(RowButtonStyle(isSelected: isSelected))
         .onHover { over in withAnimation(Motion.fade) { hovering = over } }
+        .contextMenu {
+            Button("Open") { model.selection = .session(session.id) }
+            Button(model.isPinned(session.id) ? "Unpin Conversation" : "Pin Conversation") {
+                model.togglePin(session.id)
+            }
+            if session.isActive { Button("Stop…") { model.sheet = .cancelSession(session.id) } }
+            Divider()
+            Button("Remove Conversation", role: .destructive) {
+                Task { await model.deleteSession(sessionId: session.id) }
+            }
+        }
         .help(help)
     }
 
@@ -637,6 +661,10 @@ struct SessionRow: View {
                 }
                 if model.openTabs.contains(session.id) {
                     Button("Close Tab") { model.closeTab(session.id) }
+                }
+                Divider()
+                Button("Remove Conversation", role: .destructive) {
+                    Task { await model.deleteSession(sessionId: session.id) }
                 }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
@@ -1360,6 +1388,7 @@ struct Composer: View {
     @State private var profileId: String?
     @State private var prompt = ""
     @State private var repository: String?
+    @State private var terminal = false
     @State private var isolation = "trusted_host"
     @State private var sbxMode = "direct_mount"
 
@@ -1371,6 +1400,7 @@ struct Composer: View {
             placeholder: "Reply or run a follow-up in \(Project(repository: session.repository, sessions: []).name)…",
             showsProject: false,
             evidenceDirectory: session.evidenceDirectory,
+            terminal: $terminal,
             isolation: $isolation,
             sbxMode: $sbxMode,
             onSubmit: send
@@ -1380,6 +1410,7 @@ struct Composer: View {
         .frame(maxWidth: .infinity)
         .onAppear {
             repository = session.repository
+            terminal = model.isTerminal(session.id)
             if session.isolationMode == "docker" || session.isolationMode == "docker_sandbox" {
                 isolation = session.isolationMode
             } else {
@@ -1397,6 +1428,7 @@ struct Composer: View {
             profileId: profileId,
             repository: repository,
             prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            interactive: terminal,
             isolation: isolation,
             sbxMode: sbxMode
         )
@@ -1639,7 +1671,8 @@ struct EmbeddedTerminalDrawer: View {
                     sessionId: session.id,
                     pane: activePane.pane,
                     live: session.isActive && activePane.status != "done" && activePane.closed != true,
-                    focused: false
+                    focused: false,
+                    readOnly: true
                 )
                 .id("drawer-\(session.id)-\(activePane.pane)")
                 .padding(.leading, 8)
