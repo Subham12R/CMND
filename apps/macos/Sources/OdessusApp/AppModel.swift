@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OdessusKit
+import SwiftUI
 
 /// UI state over the control-plane adapter. It holds no policy: every decision,
 /// label and number comes from the Python control plane.
@@ -132,6 +133,27 @@ final class AppModel {
     private func refreshEvidence() async {
         guard let client, case .session(let id) = selection else { return }
         if let loaded = try? await client.sessionEvidence(sessionId: id) { evidence[id] = loaded }
+    }
+
+    /// Loads evidence, unified Merkle memory, panes, and output for any session ID
+    /// (used when viewing Agent Screen from the sidebar hub outside `.session(id)`).
+    func loadSessionSnapshot(for id: String) async {
+        guard let client else { return }
+        if let loaded = try? await client.sessionEvidence(sessionId: id) {
+            evidence[id] = loaded
+        }
+        if let response = try? await client.sessionMemory(sessionId: id),
+           response.isReady,
+           let memory = response.memory,
+           sessionMemories[id] != memory {
+            withAnimation(Motion.fade) { sessionMemories[id] = memory }
+        }
+        if let document = try? await client.sessionPanes(sessionId: id),
+           let list = document.panes,
+           panes[id] != list {
+            withAnimation(Motion.snappy) { panes[id] = list }
+        }
+        _ = await pullOutput(for: id)
     }
 
     private(set) var client: AdapterClient?

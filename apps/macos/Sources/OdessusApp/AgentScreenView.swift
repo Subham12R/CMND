@@ -62,6 +62,14 @@ struct AgentScreenView: View {
             .animation(Motion.snappy, value: subView)
         }
         .background(Theme.background)
+        .task(id: session.id) {
+            await model.loadSessionSnapshot(for: session.id)
+            while !Task.isCancelled && model.selection == .agentScreen && (model.session(session.id)?.isActive ?? false) {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                await model.loadSessionSnapshot(for: session.id)
+            }
+        }
     }
 
     private func agentHeader(memory: SessionMemoryDocument?, panes: [AgentPane]) -> some View {
@@ -92,7 +100,10 @@ struct AgentScreenView: View {
 
             if model.isTerminal(session.id) || !panes.isEmpty {
                 Button {
-                    withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = .terminals }
+                    withAnimation(Motion.snappy) {
+                        model.sessionViewMode[session.id] = .terminals
+                        model.selection = .session(session.id)
+                    }
                 } label: {
                     Label("Terminals", systemImage: "terminal")
                         .font(Theme.small.weight(.medium))
@@ -427,7 +438,10 @@ private struct AgentTimelineView: View {
                 if model.isTerminal(session.id) || !panes.isEmpty {
                     Button {
                         model.openReplayPane(sessionId: session.id, pane: stage.paneId)
-                        withAnimation(Motion.snappy) { model.sessionViewMode[session.id] = .terminals }
+                        withAnimation(Motion.snappy) {
+                            model.sessionViewMode[session.id] = .terminals
+                            model.selection = .session(session.id)
+                        }
                     } label: {
                         Label("Terminal", systemImage: "terminal")
                             .font(Theme.caption.weight(.medium))
@@ -528,7 +542,9 @@ private struct AgentFlowCanvasView: View {
                         connectorArrow
 
                         let stages = memory?.stageHistory ?? []
-                        if stages.isEmpty {
+                        let active = memory?.activeStage
+                        let hasUnmatchedActive = active.map { act in !stages.contains(where: { $0.index == act.index }) } ?? false
+                        if stages.isEmpty && !hasUnmatchedActive {
                             let harness = model.profile(session.profileId)?.name ?? "agent"
                             flowNode(
                                 key: "stage-0",
@@ -555,6 +571,21 @@ private struct AgentFlowCanvasView: View {
                                 if idx < stages.count - 1 {
                                     connectorArrow
                                 }
+                            }
+                            if let active, hasUnmatchedActive {
+                                if !stages.isEmpty {
+                                    connectorArrow
+                                }
+                                flowNode(
+                                    key: "stage-\(active.index)",
+                                    symbol: "cpu",
+                                    title: active.profileName,
+                                    subtitle: active.harnessSessionId.map { "Stage \(active.index + 1) · #\(String($0.prefix(8)))" } ?? "Stage \(active.index + 1)",
+                                    metric1: active.status,
+                                    metric2: "live",
+                                    alertText: nil,
+                                    ring: .running
+                                )
                             }
                         }
 
