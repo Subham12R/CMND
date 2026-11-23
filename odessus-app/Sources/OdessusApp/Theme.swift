@@ -2,28 +2,88 @@ import AppKit
 import OdessusKit
 import SwiftUI
 
-/// Flat, neutral palette in the spirit of T3 Code: near-black surfaces, hairline
-/// borders, one quiet text hierarchy. Every token adapts to light and dark.
+enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Auto"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max.fill"
+        case .dark: "moon.fill"
+        }
+    }
+
+    var next: AppearanceMode {
+        switch self {
+        case .system: .light
+        case .light: .dark
+        case .dark: .system
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+/// Apple-native refined neutral palette: crisp depth in Dark Mode, quiet porcelain in Light Mode.
 enum Theme {
-    static let background = dynamic(light: 0xFFFFFF, dark: 0x111111)
-    static let sidebar = dynamic(light: 0xF7F7F7, dark: 0x0B0B0B)
-    static let surface = dynamic(light: 0xF2F2F2, dark: 0x1A1A1A)
-    static let hover = dynamic(light: 0xEDEDED, dark: 0x171717)
-    static let selected = dynamic(light: 0xE6E6E6, dark: 0x1F1F1F)
-    static let border = dynamic(light: 0xE5E5E5, dark: 0x232323)
-    static let composer = dynamic(light: 0xFFFFFF, dark: 0x18181C)
-    static let pill = dynamic(light: 0xF3F3F6, dark: 0x26262C)
-    static let pillHover = dynamic(light: 0xEAEAF0, dark: 0x2D2D34)
-    static let pillBorder = dynamic(light: 0xE2E2E7, dark: 0x303036)
-    static let foreground = dynamic(light: 0x171717, dark: 0xEDEDED)
-    static let muted = dynamic(light: 0x737373, dark: 0x8F8F8F)
-    static let subtle = dynamic(light: 0xA3A3A3, dark: 0x5C5C5C)
+    static let background = dynamic(light: 0xFFFFFF, dark: 0x0D0D0F)
+    static let sidebar = dynamic(light: 0xF5F5F7, dark: 0x121215)
+    static let surface = dynamic(light: 0xEFEFF4, dark: 0x1A1A1F)
+    static let hover = dynamic(light: 0xE8E8ED, dark: 0x1E1E24)
+    static let selected = dynamic(light: 0xE2E2E8, dark: 0x24242A)
+    static let border = dynamic(light: 0xE5E5EA, dark: 0x24242A)
+    static let composer = dynamic(light: 0xFFFFFF, dark: 0x16161B)
+    static let pill = dynamic(light: 0xF2F2F7, dark: 0x222229)
+    static let pillHover = dynamic(light: 0xE5E5EA, dark: 0x2C2C34)
+    static let pillBorder = dynamic(light: 0xD8D8DF, dark: 0x32323A)
+    static let foreground = dynamic(light: 0x1D1D1F, dark: 0xF5F5F7)
+    static let muted = dynamic(light: 0x6E6E73, dark: 0x98989D)
+    static let subtle = dynamic(light: 0x8E8E93, dark: 0x636366)
+    static let accent = dynamic(light: 0x007AFF, dark: 0x0A84FF)
 
     static let body = Font.system(size: 13)
     static let small = Font.system(size: 12)
     static let caption = Font.system(size: 11)
     static let mono = Font.system(size: 12, design: .monospaced)
     static let monoSmall = Font.system(size: 11, design: .monospaced)
+
+    static func resolvedBackgroundNSColor(for scheme: ColorScheme) -> NSColor {
+        rgb(scheme == .dark ? 0x0D0D0F : 0xFFFFFF)
+    }
+
+    static func resolvedForegroundNSColor(for scheme: ColorScheme) -> NSColor {
+        rgb(scheme == .dark ? 0xF5F5F7 : 0x1D1D1F)
+    }
+
+    static func resolvedCaretNSColor(for scheme: ColorScheme) -> NSColor {
+        rgb(scheme == .dark ? 0x98989D : 0x6E6E73)
+    }
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -145,18 +205,34 @@ struct IconButton: View {
     }
 }
 
-/// Lets the hidden-title-bar window be dragged from empty chrome.
+/// Lets the hidden-title-bar window be dragged from empty chrome and syncs appearance.
 struct WindowChrome: NSViewRepresentable {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let mode = model.appearanceMode
+        let scheme = colorScheme
         DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            window.isMovableByWindowBackground = true
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = NSColor(Theme.background)
+            apply(to: view.window, mode: mode, scheme: scheme)
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let mode = model.appearanceMode
+        let scheme = colorScheme
+        DispatchQueue.main.async {
+            apply(to: nsView.window, mode: mode, scheme: scheme)
+        }
+    }
+
+    private func apply(to window: NSWindow?, mode: AppearanceMode, scheme: ColorScheme) {
+        guard let window else { return }
+        window.isMovableByWindowBackground = true
+        window.titlebarAppearsTransparent = true
+        window.appearance = mode.nsAppearance
+        window.backgroundColor = Theme.resolvedBackgroundNSColor(for: scheme)
+    }
 }

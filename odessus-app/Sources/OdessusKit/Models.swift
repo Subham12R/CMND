@@ -149,6 +149,8 @@ public struct SessionEvidence: Decodable, Sendable, Equatable {
     public let integrity: EvidenceIntegrity?
     /// The session ran the agent's own terminal UI (replayable transcript).
     public let terminal: Bool?
+    public let merkleRoot: String?
+    public let hasError: Bool?
 
     public var isReady: Bool { status == "ready" }
 }
@@ -158,6 +160,62 @@ extension AdapterClient {
     public func sessionEvidence(sessionId: String) async throws -> SessionEvidence {
         try await request("session_evidence", params: .object(["session_id": .string(sessionId)])).decode()
     }
+
+    public func sessionMemory(sessionId: String) async throws -> SessionMemoryResponse {
+        try await request("session_memory", params: .object(["session_id": .string(sessionId)])).decode()
+    }
+}
+
+public struct StageHistoryEntry: Decodable, Sendable, Equatable, Identifiable {
+    public let index: Int
+    public let profileName: String
+    public let status: String
+    public let exitCode: Int
+    public let rootBefore: String
+    public let rootAfter: String
+    public let modifiedPaths: [String]
+    public let harnessSessionId: String?
+    public let paneId: String?
+
+    public var id: String { "\(index)-\(paneId ?? String(index))" }
+    public var shortHarnessSessionId: String? { harnessSessionId.map { String($0.prefix(8)) } }
+}
+
+public struct ErrorProvenanceSummary: Decodable, Sendable, Equatable {
+    public let hasError: Bool
+    public let failedStage: Int?
+    public let culpritPaths: [String]
+    public let culpritChunkHashes: [String]
+    public let errorExcerpt: String
+    public let exitCode: Int
+}
+
+public struct ActiveStageSummary: Decodable, Sendable, Equatable {
+    public let index: Int
+    public let pane: String?
+    public let profileName: String
+    public let harnessSessionId: String?
+    public let status: String
+}
+
+public struct SessionMemoryDocument: Decodable, Sendable, Equatable {
+    public let version: Int
+    public let sessionId: String
+    public let project: String
+    public let objective: String
+    public let merkleRoot: String
+    public let activeStage: ActiveStageSummary?
+    public let stageHistory: [StageHistoryEntry]
+    public let cumulativeDiff: ChangeSet?
+    public let errorProvenance: ErrorProvenanceSummary
+}
+
+public struct SessionMemoryResponse: Decodable, Sendable, Equatable {
+    public let status: String
+    public let reason: String?
+    public let memory: SessionMemoryDocument?
+
+    public var isReady: Bool { status == "ready" }
 }
 
 public struct EvidenceIntegrity: Decodable, Sendable, Equatable {

@@ -3,14 +3,114 @@ import Foundation
 import OdessusKit
 import SwiftUI
 
-// Multiple agents per session, isolation choices, titles and navigation.
+// Multiple agents per session, isolation choices, titles, navigation, and session memory.
 extension AppModel {
-    // MARK: Panes
+    // MARK: Navigation & Pinning
+
+    var canGoBack: Bool { !navBackStack.isEmpty }
+    var canGoForward: Bool { !navForwardStack.isEmpty }
+
+    func navigateBack() {
+        guard let previous = navBackStack.popLast() else { return }
+        navForwardStack.append(selection)
+        withAnimation(Motion.snappy) { performHistoryJump(to: previous) }
+    }
+
+    func navigateForward() {
+        guard let next = navForwardStack.popLast() else { return }
+        navBackStack.append(selection)
+        withAnimation(Motion.snappy) { performHistoryJump(to: next) }
+    }
+
+    func isPinned(_ sessionId: String) -> Bool {
+        pinnedSessionIds.contains(sessionId)
+    }
+
+    func togglePin(_ sessionId: String) {
+        withAnimation(Motion.snappy) {
+            if pinnedSessionIds.contains(sessionId) {
+                pinnedSessionIds.remove(sessionId)
+            } else {
+                pinnedSessionIds.insert(sessionId)
+            }
+        }
+    }
+
+    var pinnedSessions: [ManagedSession] {
+        let query = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = (sessions?.sessions ?? []).filter { pinnedSessionIds.contains($0.id) }
+        guard !query.isEmpty else { return all }
+        return all.filter { matchesSearch($0, query: query) }
+    }
+
+    var filteredProjects: [Project] {
+        let query = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return projects }
+        return projects.compactMap { project in
+            if project.name.lowercased().contains(query) || project.repository.lowercased().contains(query) {
+                return project
+            }
+            let matching = project.sessions.filter { matchesSearch($0, query: query) }
+            return matching.isEmpty ? nil : Project(repository: project.repository, sessions: matching)
+        }
+    }
+
+    private func matchesSearch(_ session: ManagedSession, query: String) -> Bool {
+        title(for: session).lowercased().contains(query)
+            || session.shortId.lowercased().contains(query)
+            || (profile(session.profileId)?.name.lowercased().contains(query) ?? false)
+            || (sessionMemories[session.id]?.objective.lowercased().contains(query) ?? false)
+    }
+
+    // MARK: Unified Memory & Panes
+
+    func refreshSessionMemory() async {
+        guard let client, case .session(let id) = selection else { return }
+        if let response = try? await client.sessionMemory(sessionId: id),
+           response.isReady,
+           let memory = response.memory {
+            if sessionMemories[id] != memory {
+                withAnimation(Motion.fade) { sessionMemories[id] = memory }
+            }
+        }
+    }
 
     func refreshPanes() async {
-        guard let client, case .session(let id) = selection, isTerminal(id) else { return }
+        guard let client, case .session(let id) = selection else { return }
+        guard isTerminal(id) || !(panes[id]?.isEmpty ?? true) || sessionMemories[id] != nil else { return }
         if let document = try? await client.sessionPanes(sessionId: id), let list = document.panes {
             if panes[id] != list { withAnimation(Motion.snappy) { panes[id] = list } }
+        }
+    }
+
+    /// Closes a terminal pane in UI and notifies control plane (keeping stage history + harnessSessionId).
+    func closeTerminalPane(sessionId: String, pane: String) async {
+        withAnimation(Motion.snappy) {
+            closedTerminalPanes[sessionId, default: []].insert(pane)
+            if replayingPane[sessionId] == pane {
+                replayingPane[sessionId] = nil
+            }
+            let closed = closedTerminalPanes[sessionId] ?? []
+            let remaining = (panes[sessionId] ?? []).filter { !closed.contains($0.pane) && $0.closed != true && $0.status != "queued" }
+            if focusedPane[sessionId] == pane {
+                focusedPane[sessionId] = remaining.first?.pane
+            }
+        }
+        guard let client, session(sessionId)?.isActive == true else { return }
+        _ = try? await client.closeStage(sessionId: sessionId, pane: pane)
+        await refreshPanes()
+        await refreshSessionMemory()
+    }
+
+    func openReplayPane(sessionId: String, pane: String) {
+        withAnimation(Motion.snappy) {
+            if replayingPane[sessionId] == pane {
+                replayingPane[sessionId] = nil
+            } else {
+                closedTerminalPanes[sessionId]?.remove(pane)
+                replayingPane[sessionId] = pane
+                focusedPane[sessionId] = pane
+            }
         }
     }
 
@@ -58,8 +158,8 @@ extension AppModel {
         guard let client, let profileId else { return }
         if let document = try? await client.isolationOptions(profileId: profileId), let options = document.options {
             isolationOptions[profileId] = options
-            if draft.profileId == profileId, draft.isolation == "docker",
-               options.first(where: { $0.mode == "docker" })?.available != true {
+            if draft.profileId == profileId, draft.isolation != "trusted_host",
+               options.first(where: { $0.mode == draft.isolation })?.available != true {
                 draft.isolation = "trusted_host"
             }
         }

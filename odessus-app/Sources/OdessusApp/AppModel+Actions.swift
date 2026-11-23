@@ -158,6 +158,7 @@ extension AppModel {
 
         if result.needsTrustedHostAcknowledgement {
             pendingLaunch = request
+            pendingPipeline = nil
             sheet = .trust
             return false
         }
@@ -179,6 +180,71 @@ extension AppModel {
         return true
     }
 
+    func launchPipeline(
+        repository: String,
+        stages: [PipelineStageSpec],
+        objective: String,
+        interactive: Bool,
+        customNeeds: CustomPolicyNeedsRequest? = nil
+    ) async -> Bool {
+        isLaunching = true
+        defer { isLaunching = false }
+        guard let result = await perform("launch-pipeline", {
+            try await $0.launchPipeline(
+                repository: repository,
+                stages: stages,
+                objective: objective,
+                trustedHostConfirmed: trustedHostAcknowledged,
+                interactive: interactive,
+                customNeeds: customNeeds
+            )
+        }) else { return false }
+
+        if result.needsTrustedHostAcknowledgement {
+            pendingPipeline = (repository, stages, objective, customNeeds)
+            pendingLaunch = nil
+            sheet = .trust
+            return false
+        }
+        guard let session = result.session, result.status != "blocked", result.status != "unavailable" else {
+            let denied = result.decision?.deniedCapabilities?.joined(separator: ", ")
+            notify(.failure, "Pipeline blocked", detail: [result.reason, denied.map { "Denied: \($0)" }].compactMap { $0 }.joined(separator: " · "))
+            return false
+        }
+        pendingPipeline = nil
+        if !objective.isEmpty {
+            launchedPrompts[session.id] = objective
+            rememberTitle(objective, for: session.id)
+        }
+        if interactive || stages.contains(where: \.interactive) {
+            terminalSessions.insert(session.id)
+        }
+        remember(repository: repository)
+        await refresh()
+        withAnimation(.snappy) { selection = .session(session.id) }
+        notify(.success, "Pipeline \(session.shortId) started", detail: "\(stages.count) consecutive harnesses")
+        return true
+    }
+
+    func evaluateDraftPolicy() async {
+        guard let client else { return }
+        let trimmed = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            policyPreview = nil
+            return
+        }
+        let harnessName = draft.profileId.flatMap { profile($0)?.name }
+        if let preview = try? await client.evaluatePolicy(
+            prompt: trimmed,
+            preset: draft.preset,
+            focusProfileId: draft.profileId,
+            focusHarnessName: harnessName,
+            allowHosts: draft.customAllowHosts.isEmpty ? nil : draft.customAllowHosts
+        ), preview.isReady {
+            withAnimation(Motion.fade) { policyPreview = preview }
+        }
+    }
+
     /// Records the operator's acknowledgement and resumes a parked launch.
     func closeSheets() {
         sheet = nil
@@ -190,6 +256,16 @@ extension AppModel {
         closeSheets()
         if resume, let agent = pendingAgent {
             await addAgent(sessionId: agent.sessionId, profileId: agent.profileId)
+            return
+        }
+        if resume, let pipeline = pendingPipeline {
+            _ = await launchPipeline(
+                repository: pipeline.repository,
+                stages: pipeline.stages,
+                objective: pipeline.objective,
+                interactive: pipeline.stages.contains(where: \.interactive),
+                customNeeds: pipeline.customNeeds
+            )
             return
         }
         guard resume, let request = pendingLaunch else {

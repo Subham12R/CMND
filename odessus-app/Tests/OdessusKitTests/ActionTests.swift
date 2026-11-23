@@ -187,3 +187,104 @@ final class IsolationClientTests: XCTestCase {
         await client.close()
     }
 }
+
+final class PipelineAndMemoryClientTests: XCTestCase {
+    func testSessionMemoryAndEnrichedPaneDecode() async throws {
+        let memJson = #"""
+        {"status":"ready","memory":{"version":1,"session_id":"s1","project":"Odessus",
+         "objective":"Build feature","merkle_root":"deadbeef1234",
+         "active_stage":{"index":1,"pane":"1","profile_name":"codex","harness_session_id":"11111111-2222-3333-4444-555555555555","status":"running"},
+         "stage_history":[{"index":0,"profile_name":"claude","status":"completed","exit_code":0,
+           "root_before":"aaaa","root_after":"bbbb","modified_paths":["app.py"],
+           "harness_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","pane_id":"0"}],
+         "cumulative_diff":{"added":["app.py"],"removed":[],"modified":[]},
+         "error_provenance":{"has_error":true,"failed_stage":1,"culprit_paths":["app.py"],
+           "culprit_chunk_hashes":["chunk123"],"error_excerpt":"AssertionError","exit_code":1}}}
+        """#
+        let paneJson = #"""
+        {"status":"ready","panes":[{"pane":"0","profile_id":"p1","name":"claude","status":"done","exit_code":0,
+         "harness_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","stage_index":0,"closed":true,"merkle_root":"bbbb"}]}
+        """#
+        let box = ParamsBox()
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            box.set(method, params)
+            if method == "session_memory" { return [ok(id, memJson)] }
+            if method == "session_panes" { return [ok(id, paneJson)] }
+            return [ok(id, #"{"status":"ready"}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+
+        let mem = try await client.sessionMemory(sessionId: "s1")
+        XCTAssertTrue(mem.isReady)
+        XCTAssertEqual(mem.memory?.merkleRoot, "deadbeef1234")
+        XCTAssertEqual(mem.memory?.stageHistory.first?.shortHarnessSessionId, "aaaaaaaa")
+        XCTAssertEqual(mem.memory?.errorProvenance.hasError, true)
+        XCTAssertEqual(mem.memory?.errorProvenance.culpritPaths, ["app.py"])
+
+        let panes = try await client.sessionPanes(sessionId: "s1")
+        XCTAssertEqual(panes.panes?.first?.closed, true)
+        XCTAssertEqual(panes.panes?.first?.stageIndex, 0)
+        XCTAssertEqual(panes.panes?.first?.shortHarnessSessionId, "aaaaaaaa")
+
+        let closed = try await client.closeStage(sessionId: "s1", pane: "0")
+        XCTAssertEqual(closed.status, "ready")
+        XCTAssertEqual(box.method, "session_stage_close")
+        XCTAssertEqual(box.params?["pane"], .string("0"))
+        await client.close()
+    }
+
+    func testPolicyEvaluateLaunchPipelineAndSbxOptions() async throws {
+        let box = ParamsBox()
+        let policyJson = #"""
+        {"status":"ready","work_kind":"network_sync","suggested_preset":"network_sync",
+         "suggested_hosts":["pypi.org:443"],"recommended_profile_id":"p1",
+         "recommended_harness":"codex","recommended_isolation":"docker_sandbox",
+         "rationale":"Package sync detected"}
+        """#
+        let isoJson = #"""
+        {"status":"ready","options":[
+          {"mode":"trusted_host","available":true,"reason":null,"fix":null,"can_start_runtime":false,"fallback_mode":null,"modes":[]},
+          {"mode":"docker_sandbox","available":false,"reason":"sbx login required","fix":"Run 'sbx login'","can_start_runtime":false,"fallback_mode":"docker","modes":["direct_mount","clone"]}
+        ]}
+        """#
+        let pipelineJson = #"""
+        {"status":"running","session":{"id":"s-pipe","profile_id":"p1","repository":"/r","workspace":"/w",
+         "execution_mode":"trusted_host","isolation_mode":"trusted_host","state":"running","evidence_directory":"/e"}}
+        """#
+        let transport = ScriptedTransport { method, id, params in
+            if method == "ping" { return [ok(id, #"{"protocol_version":1}"#)] }
+            box.set(method, params)
+            if method == "policy_evaluate" { return [ok(id, policyJson)] }
+            if method == "isolation_options" { return [ok(id, isoJson)] }
+            if method == "session_launch_pipeline" { return [ok(id, pipelineJson)] }
+            return [ok(id, #"{"status":"blocked"}"#)]
+        }
+        let client = AdapterClient(transport: transport)
+        try await client.start()
+
+        let eval = try await client.evaluatePolicy(prompt: "pip install pytest", preset: "auto_route", allowHosts: ["api.github.com:443"])
+        XCTAssertTrue(eval.isReady)
+        XCTAssertEqual(eval.workKind, "network_sync")
+        XCTAssertEqual(eval.recommendedHarness, "codex")
+        XCTAssertEqual(eval.recommendedIsolation, "docker_sandbox")
+
+        let iso = try await client.isolationOptions(profileId: "p1")
+        XCTAssertEqual(iso.options?.last?.fallbackMode, "docker")
+        XCTAssertEqual(iso.options?.last?.modes, ["direct_mount", "clone"])
+
+        let needs = CustomPolicyNeedsRequest(preset: "workspace_edit", focusProfileId: "p1", allowHosts: ["pypi.org:443"], sbxMode: "clone")
+        let pipe = try await client.launchPipeline(
+            repository: "/r",
+            stages: [PipelineStageSpec(profileId: "p1", prompt: "Plan", interactive: true, name: "claude")],
+            objective: "Ship UI",
+            trustedHostConfirmed: true,
+            customNeeds: needs
+        )
+        XCTAssertEqual(pipe.status, "running")
+        XCTAssertEqual(box.method, "session_launch_pipeline")
+        XCTAssertEqual(box.params?["objective"], .string("Ship UI"))
+        await client.close()
+    }
+}

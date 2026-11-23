@@ -15,6 +15,7 @@ struct OdessusDesktopApp: App {
         WindowGroup("Odessus") {
             ContentView()
                 .environment(model)
+                .preferredColorScheme(model.appearanceMode.colorScheme)
                 .frame(minWidth: 860, minHeight: 540)
                 .task { await model.connect() }
         }
@@ -25,6 +26,7 @@ struct OdessusDesktopApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .preferredColorScheme(model.appearanceMode.colorScheme)
         }
     }
 }

@@ -161,6 +161,10 @@ struct TabStrip: View {
                 .help("Cancel this session")
                 .transition(.opacity)
             }
+            IconButton(symbol: model.appearanceMode.symbol,
+                       help: "Appearance: \(model.appearanceMode.label) (click to switch)") {
+                withAnimation(Motion.fade) { model.appearanceMode = model.appearanceMode.next }
+            }
             IconButton(symbol: "arrow.clockwise", help: "Refresh (⌘R)") {
                 Task { await model.refresh() }
             }
@@ -239,22 +243,54 @@ struct SessionTab: View {
 struct Sidebar: View {
     @Environment(AppModel.self) private var model
     @State private var collapsed: Set<String> = []
+    @State private var showsSearch = false
 
     var body: some View {
+        @Bindable var model = model
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 2) {
-                Spacer()
+            HStack(spacing: 4) {
+                Color.clear.frame(width: 68) // macOS traffic lights clearance
                 IconButton(symbol: "sidebar.left", help: "Hide sidebar (⌃⌘S)") { model.showsSidebar = false }
+                Spacer(minLength: 4)
+                IconButton(symbol: "chevron.left", help: "Back") { model.navigateBack() }
+                    .disabled(!model.canGoBack)
+                    .opacity(model.canGoBack ? 1 : 0.4)
+                IconButton(symbol: "chevron.right", help: "Forward") { model.navigateForward() }
+                    .disabled(!model.canGoForward)
+                    .opacity(model.canGoForward ? 1 : 0.4)
+                IconButton(symbol: "magnifyingglass", help: "Filter conversations") {
+                    withAnimation(Motion.snappy) {
+                        showsSearch.toggle()
+                        if !showsSearch { model.sidebarSearch = "" }
+                    }
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 44)
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 8) {
-                    Image(systemName: "shield.lefthalf.filled").font(.system(size: 12))
-                    Text("Odessus").font(Theme.body.weight(.semibold))
+            if showsSearch {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.subtle)
+                    TextField("Search conversations…", text: $model.sidebarSearch)
+                        .textFieldStyle(.plain)
+                        .font(Theme.small)
+                    if !model.sidebarSearch.isEmpty {
+                        Button { model.sidebarSearch = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.subtle)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .padding(.horizontal, 10).frame(height: 30)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.border))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
                 NewSessionRow()
                 NavRow(symbol: "gauge.with.dots.needle.33percent", title: "Overview", selection: .overview)
                 NavRow(symbol: "checkmark.shield", title: "Approvals", selection: .approvals,
@@ -266,13 +302,21 @@ struct Sidebar: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    SectionLabel("Workspaces").padding(.top, 12)
-                    if model.projects.isEmpty {
+                    if !model.pinnedSessions.isEmpty {
+                        SectionLabel("Pinned Conversations").padding(.top, 12)
+                        ForEach(model.pinnedSessions) { session in
+                            SessionRow(session: session, showProjectSubtitle: true)
+                                .transition(.opacity)
+                        }
+                    }
+
+                    SectionLabel("Projects").padding(.top, 12)
+                    if model.filteredProjects.isEmpty {
                         Text(sessionsPlaceholder)
                             .font(Theme.small).foregroundStyle(Theme.subtle)
                             .padding(.horizontal, 10).padding(.vertical, 6)
                     }
-                    ForEach(model.projects) { project in
+                    ForEach(model.filteredProjects) { project in
                         ProjectRow(project: project, isCollapsed: collapsed.contains(project.id)) {
                             withAnimation(Motion.snappy) {
                                 if collapsed.contains(project.id) { collapsed.remove(project.id) } else { collapsed.insert(project.id) }
@@ -290,6 +334,7 @@ struct Sidebar: View {
                 }
                 .animation(Motion.snappy, value: model.sessions?.sessions?.map(\.id))
                 .animation(Motion.snappy, value: model.sessions?.sessions?.map(\.state))
+                .animation(Motion.snappy, value: model.pinnedSessionIds)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 12)
             }
@@ -301,8 +346,11 @@ struct Sidebar: View {
     }
 
     private var sessionsPlaceholder: String {
+        if !model.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "No matching conversations"
+        }
         if let document = model.sessions, document.status != "ready" { return "Unavailable" }
-        return model.sessions == nil ? "Loading…" : "No sessions yet"
+        return model.sessions == nil ? "Loading…" : "No conversations yet"
     }
 }
 
@@ -397,7 +445,7 @@ struct NewSessionRow: View {
         Button { model.startNewSession() } label: {
             HStack(spacing: 8) {
                 Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).frame(width: 16)
-                Text("New session").font(Theme.body.weight(.medium))
+                Text("New Conversation").font(Theme.body.weight(.medium))
                 Spacer()
                 Text("⌘N").font(Theme.caption).foregroundStyle(Theme.subtle)
             }
@@ -416,6 +464,7 @@ struct NewSessionRow: View {
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
     let session: ManagedSession
+    var showProjectSubtitle: Bool = false
     @State private var hovering = false
 
     var body: some View {
@@ -426,14 +475,22 @@ struct SessionRow: View {
                     .font(.system(size: 12))
                     .foregroundStyle(isSelected ? Theme.foreground : Theme.muted)
                     .frame(width: 16)
-                Text(model.title(for: session))
-                    .lineLimit(1)
-                    .foregroundStyle(isSelected || session.isActive ? Theme.foreground : Theme.foreground.opacity(0.82))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.title(for: session))
+                        .lineLimit(1)
+                        .foregroundStyle(isSelected || session.isActive ? Theme.foreground : Theme.foreground.opacity(0.85))
+                    if showProjectSubtitle {
+                        Text(Project(repository: session.repository, sessions: []).name)
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.subtle)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 6)
                 trailing
             }
             .padding(.leading, 12).padding(.trailing, 8)
-            .frame(height: 32)
+            .frame(height: showProjectSubtitle ? 42 : 32)
         }
         .buttonStyle(RowButtonStyle(isSelected: isSelected))
         .onHover { over in withAnimation(Motion.fade) { hovering = over } }
@@ -444,6 +501,9 @@ struct SessionRow: View {
         if hovering {
             Menu {
                 Button("Open") { model.selection = .session(session.id) }
+                Button(model.isPinned(session.id) ? "Unpin Conversation" : "Pin Conversation") {
+                    model.togglePin(session.id)
+                }
                 if session.isActive { Button("Stop…") { model.sheet = .cancelSession(session.id) } }
                 Divider()
                 Button("Reveal Evidence in Finder") {
@@ -524,6 +584,10 @@ struct BackendFooter: View {
             if model.trustedHostAcknowledged {
                 Image(systemName: "lock.open.fill").font(.system(size: 10)).foregroundStyle(.orange)
                     .help("Trusted-host launches allowed until Odessus quits (revoke in Settings)")
+            }
+            IconButton(symbol: model.appearanceMode.symbol,
+                       help: "Appearance: \(model.appearanceMode.label)") {
+                withAnimation(Motion.fade) { model.appearanceMode = model.appearanceMode.next }
             }
             IconButton(symbol: "gearshape", help: "Settings (⌘,)") { SettingsOpener.open() }
         }
@@ -1088,6 +1152,7 @@ struct Composer: View {
     @State private var prompt = ""
     @State private var repository: String?
     @State private var isolation = "trusted_host"
+    @State private var sbxMode = "direct_mount"
 
     var body: some View {
         HarnessComposer(
@@ -1098,6 +1163,7 @@ struct Composer: View {
             showsProject: false,
             evidenceDirectory: session.evidenceDirectory,
             isolation: $isolation,
+            sbxMode: $sbxMode,
             onSubmit: send
         )
         .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 4)
@@ -1105,7 +1171,11 @@ struct Composer: View {
         .frame(maxWidth: .infinity)
         .onAppear {
             repository = session.repository
-            isolation = session.isolationMode == "docker" ? "docker" : "trusted_host"
+            if session.isolationMode == "docker" || session.isolationMode == "docker_sandbox" {
+                isolation = session.isolationMode
+            } else {
+                isolation = "trusted_host"
+            }
             // Same harness by default; switch it from the agent pill.
             profileId = model.profile(session.profileId)?.isConnected == true
                 ? session.profileId : model.connectedProfiles.first?.id
@@ -1114,9 +1184,13 @@ struct Composer: View {
 
     private func send() async {
         guard let profileId, let repository else { return }
-        let request = LaunchRequest(profileId: profileId, repository: repository,
-                                    prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    isolation: isolation)
+        let request = LaunchRequest(
+            profileId: profileId,
+            repository: repository,
+            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            isolation: isolation,
+            sbxMode: sbxMode
+        )
         if await model.launch(request) { prompt = "" }
     }
 }
@@ -1249,15 +1323,22 @@ struct Inspector: View {
     let sessionId: String
     @State private var tab: Tab = .changes
 
-    enum Tab { case changes, details }
+    enum Tab { case changes, merkle, details }
 
     var body: some View {
         let evidence = model.evidence[sessionId]
+        let memory = model.sessionMemories[sessionId]
         let session = model.session(sessionId)
         VStack(spacing: 0) {
             GitHeader(context: evidence?.gitContext, state: session?.state)
             HStack(spacing: 4) {
                 InspectorTab(title: "Changes", count: evidence?.changes?.count, isOn: tab == .changes) { tab = .changes }
+                InspectorTab(
+                    title: "Merkle",
+                    count: memory?.stageHistory.count,
+                    isOn: tab == .merkle,
+                    hasAlert: memory?.errorProvenance.hasError == true
+                ) { tab = .merkle }
                 InspectorTab(title: "Details", isOn: tab == .details) { tab = .details }
                 Spacer()
                 if let integrity = evidence?.integrity { IntegritySeal(integrity: integrity) }
@@ -1265,6 +1346,7 @@ struct Inspector: View {
             .padding(.horizontal, 10).padding(.vertical, 8)
             switch tab {
             case .changes: ChangesList(evidence: evidence)
+            case .merkle: MerkleEvidenceView(evidence: evidence, memory: memory)
             case .details:
                 if let session { DetailsList(session: session, context: evidence?.gitContext) }
             }
@@ -1307,11 +1389,15 @@ struct InspectorTab: View {
     let title: String
     var count: Int?
     let isOn: Bool
+    var hasAlert: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
+                if hasAlert {
+                    Circle().fill(Color.red).frame(width: 5, height: 5)
+                }
                 Text(title)
                 if let count { Text("\(count)").foregroundStyle(Theme.subtle).monospacedDigit() }
             }
@@ -1321,6 +1407,134 @@ struct InspectorTab: View {
             .background(isOn ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct MerkleEvidenceView: View {
+    @Environment(AppModel.self) private var model
+    let evidence: SessionEvidence?
+    let memory: SessionMemoryDocument?
+
+    var body: some View {
+        if memory == nil && evidence?.merkleRoot == nil {
+            EmptyState(
+                symbol: "point.3.connected.trianglepath.dotted",
+                title: "No Merkle tree recorded",
+                detail: "Single or legacy sessions without .odessus/session_memory.json do not have stage checkpoints."
+            )
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let root = memory?.merkleRoot ?? evidence?.merkleRoot {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("Current Merkle Root", systemImage: "point.3.connected.trianglepath.dotted")
+                                    .font(Theme.small.weight(.semibold))
+                                Spacer()
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(root, forType: .string)
+                                    model.notify(.info, "Copied Merkle Root", detail: String(root.prefix(16)))
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Copy full Merkle root hash")
+                            }
+                            Text(root)
+                                .font(Theme.monoSmall)
+                                .foregroundStyle(Theme.muted)
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+                            if let diff = memory?.cumulativeDiff {
+                                Text("+\(diff.added.count) added · ~\(diff.modified.count) modified · -\(diff.removed.count) removed")
+                                    .font(Theme.caption)
+                                    .foregroundStyle(Theme.subtle)
+                            }
+                        }
+                        .padding(10)
+                        .card(radius: 8)
+                    }
+
+                    if let err = memory?.errorProvenance, err.hasError {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                Text("Error Provenance (Stage \((err.failedStage ?? 0) + 1) · exit \(err.exitCode))")
+                                    .font(Theme.small.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                            if !err.culpritPaths.isEmpty {
+                                Text("Culprit files: \(err.culpritPaths.joined(separator: ", "))")
+                                    .font(Theme.monoSmall)
+                                    .textSelection(.enabled)
+                            }
+                            if !err.culpritChunkHashes.isEmpty {
+                                Text("Chunk hashes: \(err.culpritChunkHashes.map { String($0.prefix(10)) }.joined(separator: ", "))")
+                                    .font(Theme.monoSmall)
+                                    .foregroundStyle(Theme.muted)
+                                    .textSelection(.enabled)
+                            }
+                            if !err.errorExcerpt.isEmpty {
+                                Text(err.errorExcerpt)
+                                    .font(Theme.monoSmall)
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(4)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.25)))
+                    }
+
+                    if let memory, !memory.stageHistory.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Consecutive Stage Hash Chain")
+                                .font(Theme.caption.weight(.semibold))
+                                .foregroundStyle(Theme.subtle)
+                            ForEach(memory.stageHistory) { stage in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        PaneStatusDot(status: stage.status == "completed" ? "done" : stage.status)
+                                        Text("Stage \(stage.index + 1) · \(stage.profileName)")
+                                            .font(Theme.small.weight(.semibold))
+                                        Spacer()
+                                        Text("exit \(stage.exitCode)")
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(stage.exitCode == 0 ? .green : .red)
+                                    }
+                                    Text("\(String(stage.rootBefore.prefix(8))) → \(String(stage.rootAfter.prefix(8)))")
+                                        .font(Theme.monoSmall)
+                                        .foregroundStyle(Theme.muted)
+                                    if let sid = stage.harnessSessionId {
+                                        Text("Harness Session ID: \(sid)")
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(Theme.subtle)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .textSelection(.enabled)
+                                    }
+                                    if !stage.modifiedPaths.isEmpty {
+                                        Text(stage.modifiedPaths.joined(separator: ", "))
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(Theme.muted)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .padding(9)
+                                .card(radius: 8)
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            .scrollIndicators(.never)
+        }
     }
 }
 

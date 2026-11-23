@@ -62,6 +62,75 @@ public struct RouterModels: Decodable, Sendable, Equatable {
     public let activeModel: String?
 }
 
+public struct PipelineStageSpec: Sendable, Equatable {
+    public var profileId: String
+    public var prompt: String
+    public var interactive: Bool
+    public var name: String?
+
+    public init(profileId: String, prompt: String = "", interactive: Bool = false, name: String? = nil) {
+        self.profileId = profileId
+        self.prompt = prompt
+        self.interactive = interactive
+        self.name = name
+    }
+
+    func toJSONValue() -> JSONValue {
+        var obj: [String: JSONValue] = [
+            "profile_id": .string(profileId),
+            "prompt": .string(prompt),
+            "interactive": .bool(interactive),
+        ]
+        if let name, !name.isEmpty {
+            obj["name"] = .string(name)
+        }
+        return .object(obj)
+    }
+}
+
+public struct CustomPolicyNeedsRequest: Sendable, Equatable {
+    public var preset: String
+    public var focusProfileId: String?
+    public var focusHarnessName: String?
+    public var allowHosts: [String]
+    public var sbxMode: String
+
+    public init(preset: String = "auto_route", focusProfileId: String? = nil,
+                focusHarnessName: String? = nil, allowHosts: [String] = [],
+                sbxMode: String = "direct_mount") {
+        self.preset = preset
+        self.focusProfileId = focusProfileId
+        self.focusHarnessName = focusHarnessName
+        self.allowHosts = allowHosts
+        self.sbxMode = sbxMode
+    }
+
+    func toJSONValue() -> JSONValue {
+        var obj: [String: JSONValue] = [
+            "preset": .string(preset),
+            "allow_hosts": .array(allowHosts.map(JSONValue.string)),
+        ]
+        if let focusProfileId { obj["focus_profile_id"] = .string(focusProfileId) }
+        if let focusHarnessName { obj["focus_harness_name"] = .string(focusHarnessName) }
+        return .object(obj)
+    }
+}
+
+public struct PolicyPreviewDocument: Decodable, Sendable, Equatable {
+    public let status: String
+    public let reason: String?
+    public let workKind: String?
+    public let suggestedPreset: String?
+    public let suggestedHosts: [String]?
+    public let recommendedProfileId: String?
+    public let recommendedHarness: String?
+    public let recommendedIsolation: String?
+    public let rationale: String?
+    public let decision: PolicyDecisionSummary?
+
+    public var isReady: Bool { status == "ready" }
+}
+
 public struct LaunchRequest: Sendable, Equatable {
     public var profileId: String
     public var repository: String
@@ -70,14 +139,19 @@ public struct LaunchRequest: Sendable, Equatable {
     public var stream: Bool
     /// Run the agent's own terminal UI under a PTY instead of headless.
     public var interactive: Bool
-    /// "trusted_host" or "docker" (headless only).
+    /// "trusted_host", "docker", or "docker_sandbox" (isolated headless).
     public var isolation: String
     public var cols: Int
     public var rows: Int
+    public var preset: String
+    public var sbxMode: String
+    public var customNeeds: CustomPolicyNeedsRequest?
 
     public init(profileId: String, repository: String, prompt: String,
                 interactive: Bool = false, isolation: String = "trusted_host",
-                cols: Int = 120, rows: Int = 32) {
+                cols: Int = 120, rows: Int = 32,
+                preset: String = "auto_route", sbxMode: String = "direct_mount",
+                customNeeds: CustomPolicyNeedsRequest? = nil) {
         self.profileId = profileId
         self.repository = repository
         self.prompt = prompt
@@ -86,6 +160,9 @@ public struct LaunchRequest: Sendable, Equatable {
         self.stream = !self.interactive
         self.cols = cols
         self.rows = rows
+        self.preset = preset
+        self.sbxMode = sbxMode
+        self.customNeeds = customNeeds
     }
 }
 
@@ -117,7 +194,7 @@ extension AdapterClient {
 
     /// `trustedHostConfirmed` must come from the operator's acknowledgement.
     public func launchSession(_ launch: LaunchRequest, trustedHostConfirmed: Bool) async throws -> SessionMutation {
-        try await request("session_launch", params: .object([
+        var params: [String: JSONValue] = [
             "profile_id": .string(launch.profileId),
             "repository": .string(launch.repository),
             "prompt": .string(launch.prompt),
@@ -127,7 +204,57 @@ extension AdapterClient {
             "isolation": .string(launch.isolation),
             "cols": .number(Double(launch.cols)),
             "rows": .number(Double(launch.rows)),
-        ]), timeout: .seconds(30)).decode()
+        ]
+        if launch.preset != "auto_route" {
+            params["preset"] = .string(launch.preset)
+        }
+        if launch.isolation == "docker_sandbox" || launch.sbxMode != "direct_mount" {
+            params["sbx_mode"] = .string(launch.sbxMode)
+        }
+        if let customNeeds = launch.customNeeds {
+            params["custom_needs"] = customNeeds.toJSONValue()
+        }
+        return try await request("session_launch", params: .object(params), timeout: .seconds(30)).decode()
+    }
+
+    public func launchPipeline(
+        repository: String,
+        stages: [PipelineStageSpec],
+        objective: String,
+        trustedHostConfirmed: Bool,
+        interactive: Bool = true,
+        cols: Int = 120,
+        rows: Int = 32,
+        customNeeds: CustomPolicyNeedsRequest? = nil
+    ) async throws -> SessionMutation {
+        var params: [String: JSONValue] = [
+            "repository": .string(repository),
+            "stages": .array(stages.map { $0.toJSONValue() }),
+            "objective": .string(objective),
+            "trusted_host_confirmation": .bool(trustedHostConfirmed),
+            "interactive": .bool(interactive),
+            "cols": .number(Double(cols)),
+            "rows": .number(Double(rows)),
+        ]
+        if let customNeeds {
+            params["custom_needs"] = customNeeds.toJSONValue()
+        }
+        return try await request("session_launch_pipeline", params: .object(params), timeout: .seconds(30)).decode()
+    }
+
+    public func evaluatePolicy(
+        prompt: String,
+        preset: String? = nil,
+        focusProfileId: String? = nil,
+        focusHarnessName: String? = nil,
+        allowHosts: [String]? = nil
+    ) async throws -> PolicyPreviewDocument {
+        var params: [String: JSONValue] = ["prompt": .string(prompt)]
+        if let preset { params["preset"] = .string(preset) }
+        if let focusProfileId { params["focus_profile_id"] = .string(focusProfileId) }
+        if let focusHarnessName { params["focus_harness_name"] = .string(focusHarnessName) }
+        if let allowHosts { params["allow_hosts"] = .array(allowHosts.map(JSONValue.string)) }
+        return try await request("policy_evaluate", params: .object(params)).decode()
     }
 
     public func cancelSession(id: String, reason: String) async throws -> SessionMutation {
@@ -157,6 +284,8 @@ public struct IsolationOption: Decodable, Sendable, Equatable, Identifiable {
     public let reason: String?
     public let fix: String?
     public let canStartRuntime: Bool?
+    public let fallbackMode: String?
+    public let modes: [String]?
 
     public var id: String { mode }
 }

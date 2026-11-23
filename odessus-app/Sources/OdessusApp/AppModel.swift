@@ -52,15 +52,61 @@ final class AppModel {
     var isolationOptions: [String: [IsolationOption]] = [:]
     var runtime: ContainerRuntimeInfo?
     var pendingAgent: (sessionId: String, profileId: String)?
+    var pendingPipeline: (repository: String, stages: [PipelineStageSpec], objective: String, customNeeds: CustomPolicyNeedsRequest?)?
     private var pollCount = 0
+
+    /// User-selected appearance (System / Light / Dark), synced to window & SwiftTerm.
+    var appearanceMode: AppearanceMode = AppearanceMode(
+        rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "system"
+    ) ?? .system {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: "appearanceMode")
+        }
+    }
+
+    var sidebarSearch = ""
+    var pinnedSessionIds: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "pinnedSessionIds") ?? []
+    ) {
+        didSet {
+            UserDefaults.standard.set(Array(pinnedSessionIds), forKey: "pinnedSessionIds")
+        }
+    }
+
+    /// Unified session memory per session id (Merkle root, stages, error provenance).
+    var sessionMemories: [String: SessionMemoryDocument] = [:]
+    /// Operator-closed terminal panes (keeps history + harnessSessionId accessible).
+    var closedTerminalPanes: [String: Set<String>] = [:]
+    /// Explicitly opened transcript replay for a closed pane.
+    var replayingPane: [String: String] = [:]
+    /// Advisory prompt policy preview from `policy_evaluate`.
+    var policyPreview: PolicyPreviewDocument?
+
+    var navBackStack: [Selection] = []
+    var navForwardStack: [Selection] = []
+    private var isNavigatingHistory = false
 
     var selection: Selection = .newSession {
         didSet {
             guard selection != oldValue else { return }
+            if !isNavigatingHistory {
+                navBackStack.append(oldValue)
+                if navBackStack.count > 40 { navBackStack.removeFirst() }
+                navForwardStack.removeAll()
+            }
             if case .session(let id) = selection, !openTabs.contains(id) { openTabs.append(id) }
             followSelectedOutput()
-            Task { await refreshEvidence() }
+            Task {
+                await refreshEvidence()
+                await refreshSessionMemory()
+            }
         }
+    }
+
+    func performHistoryJump(to target: Selection) {
+        isNavigatingHistory = true
+        defer { isNavigatingHistory = false }
+        selection = target
     }
 
     func closeTab(_ id: String) {
@@ -135,6 +181,7 @@ final class AppModel {
             self.approvals = a
             lastUpdated = Date()
             await refreshEvidence()
+            await refreshSessionMemory()
             await refreshPanes()
             pollCount += 1
             if runtime == nil || pollCount % 5 == 0 {
@@ -229,8 +276,13 @@ struct SessionDraft: Equatable {
     var prompt = ""
     /// Agent's own terminal UI (default) or a headless streamed run.
     var terminal = true
-    /// "trusted_host" (this Mac) or "docker" (isolated, headless).
+    /// "trusted_host", "docker", or "docker_sandbox".
     var isolation = "trusted_host"
+    var preset = "auto_route"
+    var sbxMode = "direct_mount"
+    var customAllowHosts: [String] = []
+    /// Ordered harness profile ids for consecutive multi-harness pipelines.
+    var pipelineProfileIds: [String] = []
 }
 
 enum Selection: Hashable {

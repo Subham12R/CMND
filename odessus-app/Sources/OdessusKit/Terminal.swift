@@ -82,6 +82,13 @@ extension AdapterClient {
             "pane": .string(pane),
         ])).decode()
     }
+
+    public func closeStage(sessionId: String, pane: String) async throws -> TerminalWriteResult {
+        try await request("session_stage_close", params: .object([
+            "session_id": .string(sessionId),
+            "pane": .string(pane),
+        ])).decode()
+    }
 }
 
 /// One agent in a terminal session. `status` is herdr-style:
@@ -92,16 +99,27 @@ public struct AgentPane: Decodable, Sendable, Equatable, Identifiable {
     public let name: String
     public let status: String
     public let exitCode: Int?
+    public let harnessSessionId: String?
+    public let stageIndex: Int?
+    public let closed: Bool?
+    public let merkleRoot: String?
 
     public var id: String { pane }
     public var isMain: Bool { pane == "0" }
+    public var shortHarnessSessionId: String? { harnessSessionId.map { String($0.prefix(8)) } }
 
-    public init(pane: String, profileId: String?, name: String, status: String, exitCode: Int?) {
+    public init(pane: String, profileId: String?, name: String, status: String, exitCode: Int?,
+                harnessSessionId: String? = nil, stageIndex: Int? = nil, closed: Bool? = nil,
+                merkleRoot: String? = nil) {
         self.pane = pane
         self.profileId = profileId
         self.name = name
         self.status = status
         self.exitCode = exitCode
+        self.harnessSessionId = harnessSessionId
+        self.stageIndex = stageIndex
+        self.closed = closed
+        self.merkleRoot = merkleRoot
     }
 }
 

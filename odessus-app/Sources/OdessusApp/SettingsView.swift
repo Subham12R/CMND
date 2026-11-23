@@ -14,10 +14,11 @@ struct SettingsView: View {
     @State private var tab: Tab = .agents
 
     enum Tab: String, CaseIterable, Identifiable {
-        case agents = "Agents", safety = "Trust & safety", controlPlane = "Control plane"
+        case general = "General", agents = "Agents", safety = "Trust & safety", controlPlane = "Control plane"
         var id: String { rawValue }
         var symbol: String {
             switch self {
+            case .general: "paintbrush"
             case .agents: "person.2"
             case .safety: "shield.lefthalf.filled"
             case .controlPlane: "server.rack"
@@ -48,6 +49,7 @@ struct SettingsView: View {
             VLine()
             Group {
                 switch tab {
+                case .general: GeneralSettings()
                 case .agents: AgentsSettings()
                 case .safety: SafetySettings()
                 case .controlPlane: ControlPlaneSettings()
@@ -260,9 +262,41 @@ private struct SafetySettings: View {
                 .card()
                 .animation(Motion.snappy, value: model.trustedHostAcknowledged)
 
-                Text("The acknowledgement is never saved to disk. Isolated launches (containers, microVMs) are not available from the app yet: the control plane only launches agent CLIs on the trusted host today.")
+                Text("Trusted-host acknowledgements last only for this app session and are never saved to disk. You can also run agents in Docker containers or Docker Sandboxes (sbx) microVMs with prompt-derived network and workspace policy enforcement.")
                     .font(Theme.caption).foregroundStyle(Theme.subtle)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// MARK: - General
+
+private struct GeneralSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        SettingsPage(title: "Appearance", subtitle: "Match macOS or lock Odessus and its embedded terminals to Light or Dark mode.") {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Theme").font(Theme.body.weight(.medium))
+                        Text("Applies across the workspace sidebar, floating composer, inspector, and SwiftTerm panes.")
+                            .font(Theme.small).foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                    Picker("Theme", selection: $model.appearanceMode) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Label(mode.label, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+                .padding(14)
+                .card()
             }
         }
     }

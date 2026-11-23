@@ -55,19 +55,29 @@ struct TrustSheet: View {
                     Text(URL(fileURLWithPath: pending.repository).lastPathComponent).fontWeight(.medium)
                 }
                 .font(Theme.small)
+            } else if let pipeline = model.pendingPipeline {
+                HStack(spacing: 6) {
+                    Text("Pending pipeline:").foregroundStyle(Theme.subtle)
+                    Text("\(pipeline.stages.count) stages").fontWeight(.medium)
+                    Text("in").foregroundStyle(Theme.subtle)
+                    Text(URL(fileURLWithPath: pipeline.repository).lastPathComponent).fontWeight(.medium)
+                }
+                .font(Theme.small)
             }
         } footer: {
             Spacer()
             Button("Not now") {
                 model.pendingLaunch = nil
                 model.pendingAgent = nil
+                model.pendingPipeline = nil
                 model.closeSheets()
             }
             .buttonStyle(.secondaryAction)
             .keyboardShortcut(.cancelAction)
-            Button(model.pendingLaunch == nil && model.pendingAgent == nil ? "Allow trusted host" : "Allow and launch") {
+            let hasPending = model.pendingLaunch != nil || model.pendingAgent != nil || model.pendingPipeline != nil
+            Button(hasPending ? "Allow and launch" : "Allow trusted host") {
                 guard armed, understood else { return }
-                Task { await model.acknowledgeTrustedHost(resume: model.pendingLaunch != nil || model.pendingAgent != nil) }
+                Task { await model.acknowledgeTrustedHost(resume: hasPending) }
             }
             .buttonStyle(ActionButtonStyle(kind: .danger))
             .disabled(!(armed && understood))

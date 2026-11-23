@@ -8,6 +8,7 @@ import SwiftUI
 /// policy and evidence still apply. Finished sessions replay their transcript.
 struct TerminalPane: NSViewRepresentable {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     let sessionId: String
     var pane: String = "0"
     let live: Bool
@@ -21,9 +22,7 @@ struct TerminalPane: NSViewRepresentable {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
         view.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        view.nativeBackgroundColor = NSColor(Theme.background)
-        view.nativeForegroundColor = NSColor(Theme.foreground)
-        view.caretColor = NSColor(Theme.muted)
+        applyColors(to: view)
         view.optionAsMetaKey = true
         context.coordinator.attach(view, live: live)
         if focused { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
@@ -31,10 +30,23 @@ struct TerminalPane: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TerminalView, context: Context) {
+        applyColors(to: view)
         context.coordinator.setLive(live)
         // Keyboard focus follows the focused pane (click, ⌘⌥←/→).
         if focused, view.window?.firstResponder !== view {
             DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        }
+    }
+
+    private func applyColors(to view: TerminalView) {
+        let bg = Theme.resolvedBackgroundNSColor(for: colorScheme)
+        let fg = Theme.resolvedForegroundNSColor(for: colorScheme)
+        let caret = Theme.resolvedCaretNSColor(for: colorScheme)
+        if view.nativeBackgroundColor != bg || view.nativeForegroundColor != fg {
+            view.nativeBackgroundColor = bg
+            view.nativeForegroundColor = fg
+            view.caretColor = caret
+            view.needsDisplay = true
         }
     }
 
@@ -175,50 +187,115 @@ final class TerminalBridge: NSObject, TerminalViewDelegate {
 }
 
 /// A terminal session: one or more agents sharing the working copy, tiled
-/// like herdr panes, each with a live status.
+/// dynamically like herdr panes with close & replay history preservation.
 struct TerminalSessionView: View {
     @Environment(AppModel.self) private var model
     let session: ManagedSession
 
-    var body: some View {
-        let panes = model.panes[session.id] ?? [AgentPane(pane: "0", profileId: session.profileId,
-                                                          name: model.profile(session.profileId)?.name ?? "agent",
-                                                          status: session.isActive ? "working" : "done", exitCode: nil)]
-        let focused = model.focusedPane[session.id] ?? "0"
-        VStack(spacing: 0) {
-            AgentStrip(session: session, panes: panes, focused: focused)
-            HLine()
-            PaneGrid(count: panes.count) { index in
-                let pane = panes[index]
-                PaneView(session: session, pane: pane, focused: pane.pane == focused, solo: panes.count == 1)
+    private var allPanes: [AgentPane] {
+        if let live = model.panes[session.id], !live.isEmpty {
+            return live
+        }
+        if let memory = model.sessionMemories[session.id], !memory.stageHistory.isEmpty {
+            return memory.stageHistory.map { stage in
+                AgentPane(
+                    pane: stage.paneId ?? String(stage.index),
+                    profileId: nil,
+                    name: stage.profileName,
+                    status: stage.status == "completed" ? "done" : stage.status,
+                    exitCode: stage.exitCode,
+                    harnessSessionId: stage.harnessSessionId,
+                    stageIndex: stage.index,
+                    closed: true,
+                    merkleRoot: stage.rootAfter
+                )
             }
-            .padding(panes.count == 1 ? 0 : 6)
-            .background(panes.count == 1 ? Theme.background : Theme.sidebar)
-            .animation(Motion.snappy, value: panes.map(\.pane))
+        }
+        return [
+            AgentPane(
+                pane: "0",
+                profileId: session.profileId,
+                name: model.profile(session.profileId)?.name ?? "agent",
+                status: session.isActive ? "working" : "done",
+                exitCode: nil
+            )
+        ]
+    }
+
+    private var visiblePanes: [AgentPane] {
+        let closedSet = model.closedTerminalPanes[session.id] ?? []
+        if let replay = model.replayingPane[session.id],
+           let found = allPanes.first(where: { $0.pane == replay }) {
+            return [found]
+        }
+        return allPanes.filter { pane in
+            if closedSet.contains(pane.pane) { return false }
+            if session.isActive {
+                return pane.closed != true && pane.status != "queued"
+            }
+            return true
+        }
+    }
+
+    var body: some View {
+        let panes = allPanes
+        let visible = visiblePanes
+        let focused = model.focusedPane[session.id] ?? visible.first?.pane ?? "0"
+        VStack(spacing: 0) {
+            AgentStrip(session: session, panes: panes, visiblePanes: visible, focused: focused)
+            HLine()
+            if visible.isEmpty {
+                SessionClosedHistoryView(
+                    session: session,
+                    panes: panes,
+                    memory: model.sessionMemories[session.id]
+                )
+            } else {
+                PaneGrid(count: visible.count) { index in
+                    let pane = visible[index]
+                    PaneView(
+                        session: session,
+                        pane: pane,
+                        focused: pane.pane == focused,
+                        solo: visible.count == 1
+                    )
+                }
+                .padding(visible.count == 1 ? 4 : 8)
+                .background(Theme.sidebar)
+                .animation(Motion.snappy, value: visible.map(\.pane))
+            }
         }
     }
 }
 
-/// Tiles 1 → full, 2 → side by side, 3–4 → 2×2, 5–6 → 3×2.
+/// Dynamic responsive Herdr grid: 1 full, 2 split, 3 -> [2, 1] full-width bottom, 4 -> 2×2, 5–6 -> 3×2.
 struct PaneGrid<Cell: View>: View {
     let count: Int
     @ViewBuilder let cell: (Int) -> Cell
 
     var body: some View {
-        let columns = count <= 1 ? 1 : count <= 4 ? 2 : 3
-        let rows = Int((Double(count) / Double(columns)).rounded(.up))
-        VStack(spacing: 6) {
-            ForEach(0..<rows, id: \.self) { row in
-                HStack(spacing: 6) {
-                    ForEach(0..<columns, id: \.self) { column in
-                        let index = row * columns + column
-                        if index < count {
-                            cell(index)
-                                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        GeometryReader { geo in
+            let aspect = Double(geo.size.width / max(geo.size.height, 1))
+            let dim = PaneGridDimensions.calculate(count: count, aspectRatio: aspect)
+            let rows = PaneGridDimensions.rowCounts(total: count, dim: dim)
+            VStack(spacing: 8) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, rowCount in
+                    let start = rows.prefix(rowIndex).reduce(0, +)
+                    HStack(spacing: 8) {
+                        ForEach(0..<rowCount, id: \.self) { col in
+                            let index = start + col
+                            if index < count {
+                                cell(index)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(Motion.snappy, value: count)
         }
     }
 }
@@ -230,43 +307,95 @@ struct PaneView: View {
     let focused: Bool
     let solo: Bool
     @State private var hovering = false
+    @State private var copiedId = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if !solo {
-                HStack(spacing: 8) {
-                    PaneStatusDot(status: pane.status)
-                    Text(pane.name).font(Theme.small.weight(.semibold))
-                    Text(statusTitle).font(Theme.caption).foregroundStyle(Theme.muted)
-                    Spacer()
-                    if !pane.isMain, pane.status != "done" {
-                        Button { Task { await model.closeAgent(sessionId: session.id, pane: pane.pane) } } label: {
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.subtle)
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(hovering || focused ? 1 : 0)
-                        .help("Stop this agent")
-                    }
+            HStack(spacing: 8) {
+                PaneStatusDot(status: pane.status)
+                Text(pane.name)
+                    .font(Theme.small.weight(.semibold))
+                if let stageIdx = pane.stageIndex {
+                    Text("Stage \(stageIdx + 1)")
+                        .font(Theme.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.pill, in: Capsule())
                 }
-                .padding(.horizontal, 10).frame(height: 28)
-                .background(focused ? Theme.selected : Theme.surface.opacity(0.4))
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } }
+                if let fullSid = pane.harnessSessionId, let shortSid = pane.shortHarnessSessionId {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(fullSid, forType: .string)
+                        copiedId = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedId = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedId ? "checkmark" : "number")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(copiedId ? "Copied" : shortSid)
+                                .font(Theme.monoSmall)
+                        }
+                        .foregroundStyle(copiedId ? .green : Theme.subtle)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.pill.opacity(0.7), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy harness session ID: \(fullSid)")
+                }
+                Text(statusTitle)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+                if model.replayingPane[session.id] == pane.pane {
+                    Text("Replay")
+                        .font(Theme.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                }
+                Button {
+                    Task { await model.closeTerminalPane(sessionId: session.id, pane: pane.pane) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(hovering || focused ? Theme.foreground : Theme.subtle)
+                        .frame(width: 20, height: 20)
+                        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .help("Close terminal (preserves harness session ID & history)")
             }
-            TerminalPane(sessionId: session.id, pane: pane.pane,
-                         live: session.isActive && pane.status != "done", focused: focused)
-                .id("\(session.id)-\(pane.pane)")
-                .padding(.leading, 10).padding(.top, 6)
-                .background(Theme.background)
-                .simultaneousGesture(TapGesture().onEnded { model.focusedPane[session.id] = pane.pane })
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(focused ? Theme.selected.opacity(0.85) : Theme.surface.opacity(0.55))
+            .overlay(alignment: .bottom) { HLine() }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } }
+
+            TerminalPane(
+                sessionId: session.id,
+                pane: pane.pane,
+                live: session.isActive && pane.status != "done" && pane.closed != true,
+                focused: focused
+            )
+            .id("\(session.id)-\(pane.pane)")
+            .padding(.leading, 10)
+            .padding(.top, 6)
+            .background(Theme.background)
+            .simultaneousGesture(TapGesture().onEnded { model.focusedPane[session.id] = pane.pane })
         }
-        .clipShape(RoundedRectangle(cornerRadius: solo ? 0 : 8))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
-            if !solo {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(focused ? Theme.foreground.opacity(0.35) : Theme.border, lineWidth: focused ? 1.5 : 1)
-            }
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(focused && !solo ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: focused && !solo ? 1.5 : 1)
         }
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         .onHover { over in withAnimation(Motion.fade) { hovering = over } }
     }
 
@@ -287,31 +416,75 @@ struct PaneStatusDot: View {
         switch status {
         case "working": StatusDot(color: .blue, pulsing: true)
         case "idle": StatusDot(color: .orange)
+        case "queued": StatusDot(color: .gray.opacity(0.6))
         default: StatusDot(color: Theme.subtle)
         }
     }
 }
 
-/// Session header: agents in the session, add another, and the honest label.
+/// Session stage history & active harness bar; closed stages remain clickable to replay.
 struct AgentStrip: View {
     @Environment(AppModel.self) private var model
     let session: ManagedSession
     let panes: [AgentPane]
+    let visiblePanes: [AgentPane]
     let focused: String
 
     var body: some View {
+        let visibleIds = Set(visiblePanes.map(\.pane))
+        let merkleRoot = model.sessionMemories[session.id]?.merkleRoot
+            ?? panes.compactMap(\.merkleRoot).last
+            ?? model.evidence[session.id]?.merkleRoot
+
         HStack(spacing: 6) {
-            ForEach(panes) { pane in
-                Button { withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane } } label: {
-                    HStack(spacing: 6) {
-                        PaneStatusDot(status: pane.status)
-                        Text(pane.name).font(Theme.small.weight(pane.pane == focused ? .semibold : .regular))
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(panes) { pane in
+                        let isVisible = visibleIds.contains(pane.pane)
+                        let isSelected = pane.pane == focused && isVisible
+                        let isReplaying = model.replayingPane[session.id] == pane.pane
+                        Button {
+                            if isVisible && !isReplaying {
+                                withAnimation(Motion.fade) { model.focusedPane[session.id] = pane.pane }
+                            } else {
+                                model.openReplayPane(sessionId: session.id, pane: pane.pane)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                PaneStatusDot(status: pane.status)
+                                Text(pane.name)
+                                    .font(Theme.small.weight(isSelected || isReplaying ? .semibold : .regular))
+                                if let shortSid = pane.shortHarnessSessionId {
+                                    Text("#\(shortSid)")
+                                        .font(Theme.monoSmall)
+                                        .foregroundStyle(Theme.subtle)
+                                }
+                                if !isVisible && pane.status != "queued" {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.muted)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(
+                                Capsule().fill(
+                                    isSelected || isReplaying
+                                        ? Theme.selected
+                                        : isVisible ? Theme.surface.opacity(0.7) : .clear
+                                )
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(isReplaying ? Theme.accent.opacity(0.5) : Theme.pillBorder.opacity(isVisible ? 0.8 : 0.4))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(chipHelp(pane: pane, isVisible: isVisible))
                     }
-                    .padding(.horizontal, 10).frame(height: 26)
-                    .background(Capsule().fill(pane.pane == focused ? Theme.selected : .clear))
                 }
-                .buttonStyle(.plain)
             }
+            .scrollIndicators(.never)
+
             if session.isActive {
                 Menu {
                     Section("Add an agent to this session") {
@@ -322,19 +495,218 @@ struct AgentStrip: View {
                         }
                     }
                 } label: {
-                    Label("Agent", systemImage: "plus").font(Theme.small.weight(.medium))
-                        .padding(.horizontal, 10).frame(height: 26)
+                    Label("Agent", systemImage: "plus")
+                        .font(Theme.small.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
                         .background(Capsule().strokeBorder(Theme.pillBorder))
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Add another agent working in the same copy (⌘T)")
                 .disabled(panes.count >= 6 || model.inFlight.contains("add-agent"))
             }
-            Spacer()
-            Text(session.isActive ? "Shared working copy · keystrokes go to the focused agent" : "Replay of the recorded terminals")
-                .font(Theme.caption).foregroundStyle(Theme.subtle)
+
+            Spacer(minLength: 6)
+
+            if let root = merkleRoot, !root.isEmpty {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(root, forType: .string)
+                    model.notify(.info, "Copied Merkle Root", detail: String(root.prefix(16)))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(String(root.prefix(8)))
+                            .font(Theme.monoSmall)
+                    }
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Theme.pill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Unified Merkle root: \(root)")
+            }
+
             IsolationBadge(mode: session.isolationMode)
         }
-        .padding(.horizontal, 12).frame(height: 40)
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+    }
+
+    private func chipHelp(pane: AgentPane, isVisible: Bool) -> String {
+        let sid = pane.harnessSessionId ?? "none"
+        if !isVisible && pane.status != "queued" {
+            return "Closed terminal · Harness Session ID: \(sid) · Click to replay transcript"
+        }
+        return "\(pane.name) (\(pane.status)) · Harness Session ID: \(sid)"
+    }
+}
+
+/// Preserved conversation & stage history shown when all interactive terminals are closed.
+struct SessionClosedHistoryView: View {
+    @Environment(AppModel.self) private var model
+    let session: ManagedSession
+    let panes: [AgentPane]
+    let memory: SessionMemoryDocument?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Image(systemName: "clock.arrow.2.circlepath")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                            Text("Session Conversation & Harness History")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                            if let root = memory?.merkleRoot, !root.isEmpty {
+                                Text("Merkle \(String(root.prefix(10)))")
+                                    .font(Theme.monoSmall)
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Theme.pill, in: Capsule())
+                            }
+                        }
+                        if let objective = memory?.objective ?? model.launchedPrompts[session.id], !objective.isEmpty {
+                            Text(objective)
+                                .font(Theme.body)
+                                .foregroundStyle(Theme.muted)
+                                .textSelection(.enabled)
+                        } else {
+                            Text("All terminals closed cleanly. Select any stage below to replay its transcript and harness session ID.")
+                                .font(Theme.small)
+                                .foregroundStyle(Theme.subtle)
+                        }
+                    }
+                    .padding(14)
+                    .card(radius: 12)
+
+                    if let provenance = memory?.errorProvenance, provenance.hasError {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.octagon.fill")
+                                    .foregroundStyle(.red)
+                                Text("Error Provenance · Stage \((provenance.failedStage ?? 0) + 1) (exit \(provenance.exitCode))")
+                                    .font(Theme.small.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                            if !provenance.culpritPaths.isEmpty {
+                                Text("Culprit files: \(provenance.culpritPaths.joined(separator: ", "))")
+                                    .font(Theme.monoSmall)
+                                    .textSelection(.enabled)
+                            }
+                            if !provenance.errorExcerpt.isEmpty {
+                                Text(provenance.errorExcerpt)
+                                    .font(Theme.monoSmall)
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(5)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(12)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.22)))
+                    }
+
+                    if let memory, !memory.stageHistory.isEmpty {
+                        ForEach(memory.stageHistory) { stage in
+                            stageCard(
+                                paneId: stage.paneId ?? String(stage.index),
+                                title: stage.profileName,
+                                stageNumber: stage.index + 1,
+                                harnessSessionId: stage.harnessSessionId,
+                                status: stage.status,
+                                exitCode: stage.exitCode,
+                                modifiedCount: stage.modifiedPaths.count,
+                                rootAfter: stage.rootAfter
+                            )
+                        }
+                    } else {
+                        ForEach(panes) { pane in
+                            stageCard(
+                                paneId: pane.pane,
+                                title: pane.name,
+                                stageNumber: (pane.stageIndex ?? Int(pane.pane) ?? 0) + 1,
+                                harnessSessionId: pane.harnessSessionId,
+                                status: pane.status,
+                                exitCode: pane.exitCode,
+                                modifiedCount: nil,
+                                rootAfter: pane.merkleRoot
+                            )
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 820)
+                .frame(maxWidth: .infinity)
+            }
+            Composer(session: session)
+        }
+        .background(Theme.background)
+    }
+
+    private func stageCard(
+        paneId: String,
+        title: String,
+        stageNumber: Int,
+        harnessSessionId: String?,
+        status: String,
+        exitCode: Int?,
+        modifiedCount: Int?,
+        rootAfter: String?
+    ) -> some View {
+        HStack(spacing: 12) {
+            PaneStatusDot(status: status == "completed" ? "done" : status)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("Stage \(stageNumber) · \(title)")
+                        .font(Theme.body.weight(.semibold))
+                    if let exitCode {
+                        Text(exitCode == 0 ? "exit 0" : "exit \(exitCode)")
+                            .font(Theme.monoSmall)
+                            .foregroundStyle(exitCode == 0 ? .green : .red)
+                    }
+                    if let modifiedCount, modifiedCount > 0 {
+                        Text("\(modifiedCount) files")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                HStack(spacing: 10) {
+                    if let sid = harnessSessionId {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(sid, forType: .string)
+                            model.notify(.info, "Copied Harness Session ID", detail: sid)
+                        } label: {
+                            Label("ID: \(sid)", systemImage: "doc.on.doc")
+                                .font(Theme.monoSmall)
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let rootAfter, !rootAfter.isEmpty {
+                        Text("Root: \(String(rootAfter.prefix(10)))")
+                            .font(Theme.monoSmall)
+                            .foregroundStyle(Theme.subtle)
+                    }
+                }
+            }
+            Spacer()
+            Button {
+                model.openReplayPane(sessionId: session.id, pane: paneId)
+            } label: {
+                Label("Replay", systemImage: "play.circle")
+                    .font(Theme.small.weight(.medium))
+            }
+            .buttonStyle(.secondaryAction)
+        }
+        .padding(12)
+        .card(radius: 10)
     }
 }
