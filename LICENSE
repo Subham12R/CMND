@@ -1,0 +1,41 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 Subham Karmakar. All rights reserved.
+
+This software repository, including all source code, scripts, native macOS
+applications, terminal interfaces, documentation, architectural specifications,
+configuration templates, and associated files (collectively, the "Software"),
+is proprietary and confidential to Subham Karmakar ("Licensor").
+
+THIS SOFTWARE IS NOT OPEN-SOURCE SOFTWARE.
+
+1. No License Grant
+No license, ownership right, or permission—express, implied, by estoppel, or
+otherwise—is granted to any party to use, execute, view for commercial evaluation,
+copy, reproduce, modify, merge, publish, distribute, transmit, sublicense,
+reverse engineer, decompile, disassemble, create derivative works from, or sell
+any portion of the Software, in source or compiled binary form, without prior
+explicit written permission signed by the Licensor.
+
+2. Restricted Internal Access
+Access to the source repository does not constitute publication or permission
+for external use. Any authorized collaborator who receives written permission
+must preserve this copyright and license notice on all copies and portions of
+the Software.
+
+3. Third-Party Components
+The Software interacts with or declares third-party open-source dependencies
+specified in `pyproject.toml`, `apps/macos/Package.swift`,
+`apps/tui/package.json`, `runtimes/apple-vm/Package.swift`,
+`runtimes/egress-proxy/go.mod`, and `runtimes/guest-agent/go.mod`. All such
+third-party libraries remain licensed solely under their respective owners'
+terms and are not converted into proprietary code by this notice.
+
+4. Disclaimer of Warranty & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, OR SECURITY ISOLATION.
+IN NO EVENT SHALL THE LICENSOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+WITHOUT LIMITATION, LOSS OF DATA, SYSTEM COMPROMISE, OR BUSINESS INTERRUPTION)
+ARISING IN ANY WAY OUT OF THE USE OF OR INABILITY TO USE THE SOFTWARE.

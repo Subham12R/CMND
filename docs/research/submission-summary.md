@@ -1,8 +1,8 @@
 # Odessus — Research Report Submission
 
 **Project:** Odessus — a local supervision and execution plane for user-owned coding-agent CLIs
-**Report:** [Odessus: A Unified Supervision Harness for User-Owned Coding-Agent CLIs](Odessus-Unified-Multi-CLI-Supervision-Research-Report.md)
-**Repository:** [README](../README.md)
+**Report:** [Odessus: A Unified Supervision Harness for User-Owned Coding-Agent CLIs](multi-cli-supervision-report.md)
+**Repository:** [README](../../README.md)
 **Event / track:** _<fill in event name, track, and submission ID>_
 **Team:** _<fill in names, roles, and contact>_
 **Date:** _<fill in>_
@@ -15,16 +15,16 @@ Odessus is a local control plane that registers already installed and authentica
 
 | Deliverable | What it is | Where |
 | --- | --- | --- |
-| Research report | Problem statement, design, competitor analysis, honest implementation status, limitations, and future work | [Report](Odessus-Unified-Multi-CLI-Supervision-Research-Report.md) |
-| Supervisor control plane | Profiles, sessions, deterministic policy, disposable workspaces, cancellation, approvals, evidence | [`server/odessus/`](../server/odessus) |
-| Agent integration contract | Two stable commands (`schema task`, `run`), one JSON response, documented exit codes, secret handling | [Agent contract](agents.md) |
-| Execution backends | Wasmtime, Docker (OrbStack-first), Docker Sandboxes (`sbx`), Apple Virtualization.framework; Firecracker retained but unrouted | [`*_executor.py`](../server/odessus) |
-| Unified evidence | `decision.json`, `events.jsonl` (hash-chained), `result.json`, `git_context.json`, `changes.json`; artifact SHA-256 pinning and `evidence verify` | [`evidence.py`](../server/odessus/evidence.py) |
-| Merkle change index | Domain-separated SHA-256 tree, subtree-only diffing, simhash seeding, content-addressed chunking, possession filtering; records paths and hashes, never contents | [`merkle.py`](../server/odessus/merkle.py) |
-| Git / PR context | Read-only base, merge-base, dirty state, and PR-stack resolution; no remote URLs recorded | [`git_context.py`](../server/odessus/git_context.py) |
-| Operator surfaces | OpenTUI terminal app and a native SwiftUI macOS app over the same versioned stdio adapter | [`tui/`](../tui), [`odessus-app/`](../odessus-app) |
-| Design and research trail | Specs, plans, roadmap, competitor research, and the sandbox/merkle/PR/herdr design record | [`docs/superpowers/`](superpowers), [`docs/research/`](research) |
-| Tests | Fast deterministic unit tests plus environment-gated real-runtime integration proofs | [`tests/`](../tests) |
+| Research report | Problem statement, design, competitor analysis, honest implementation status, limitations, and future work | [Report](multi-cli-supervision-report.md) |
+| Supervisor control plane | Profiles, sessions, deterministic policy, disposable workspaces, cancellation, approvals, evidence | [`server/odessus/`](../../server/odessus) |
+| Agent integration contract | Two stable commands (`schema task`, `run`), one JSON response, documented exit codes, secret handling | [Agent contract](../guides/agent-contract.md) |
+| Execution backends | Wasmtime, Docker (OrbStack-first), Docker Sandboxes (`sbx`), Apple Virtualization.framework; Firecracker retained but unrouted | [`*_executor.py`](../../server/odessus) |
+| Unified evidence | `decision.json`, `events.jsonl` (hash-chained), `result.json`, `git_context.json`, `changes.json`; artifact SHA-256 pinning and `evidence verify` | [`evidence.py`](../../server/odessus/evidence.py) |
+| Merkle change index | Domain-separated SHA-256 tree, subtree-only diffing, simhash seeding, content-addressed chunking, possession filtering; records paths and hashes, never contents | [`merkle.py`](../../server/odessus/merkle.py) |
+| Git / PR context | Read-only base, merge-base, dirty state, and PR-stack resolution; no remote URLs recorded | [`git_context.py`](../../server/odessus/git_context.py) |
+| Operator surfaces | OpenTUI terminal app and a native SwiftUI macOS app over the same versioned stdio adapter | [`apps/tui/`](../../apps/tui), [`apps/macos/`](../../apps/macos) |
+| Design and research trail | Specs, plans, roadmap, competitor research, and the sandbox/merkle/PR/herdr design record | [`docs/superpowers/`](../superpowers), [`docs/research/`](.) |
+| Tests | Fast deterministic unit tests plus environment-gated real-runtime integration proofs | [`tests/`](../../tests) |
 
 ## What we followed (prior art and how we used it)
 
@@ -43,7 +43,7 @@ We read primary sources and open repositories, then implemented the ideas we cou
 | Apple Virtualization.framework | <https://developer.apple.com/documentation/virtualization> | Local ARM64 Linux VM boundary via a signed Swift helper and a Go guest agent | — |
 | PostgreSQL + pgvector | <https://github.com/pgvector/pgvector> | Durable local control store; vectors reserved for later retrieval, never authorization | — |
 
-The full source-by-source record, including what was read in full versus only inspected, is in [the sandboxes/indexing/PR/herdr design](superpowers/specs/2026-11-13-sandboxes-indexing-pr-aware-supervision-design.md) and [the competitor research note](research/2026-09-19-multi-cli-supervision-competitor-research.md).
+The full source-by-source record, including what was read in full versus only inspected, is in [the sandboxes/indexing/PR/herdr design](../superpowers/specs/2026-11-13-sandboxes-indexing-pr-aware-supervision-design.md) and [the competitor research note](2026-09-19-multi-cli-supervision-competitor-research.md).
 
 ## How the ideas map to our implementation
 
@@ -95,12 +95,12 @@ Proposed or deferred: the model-assisted multi-CLI router, brokered capabilities
 
 ## References
 
-1. [Odessus README](../README.md)
-2. [Odessus Agent Integration Contract](agents.md)
-3. [Research report](Odessus-Unified-Multi-CLI-Supervision-Research-Report.md)
-4. [Sandboxes, Merkle indexing, PR-aware sessions, herdr interop](superpowers/specs/2026-11-13-sandboxes-indexing-pr-aware-supervision-design.md)
-5. [Multi-CLI supervision competitor research](research/2026-09-19-multi-cli-supervision-competitor-research.md)
-6. [Local-only sandbox backends research](research/2026-09-02-local-sandbox-backends.md)
+1. [Odessus README](../../README.md)
+2. [Odessus Agent Integration Contract](../guides/agent-contract.md)
+3. [Research report](multi-cli-supervision-report.md)
+4. [Sandboxes, Merkle indexing, PR-aware sessions, herdr interop](../superpowers/specs/2026-11-13-sandboxes-indexing-pr-aware-supervision-design.md)
+5. [Multi-CLI supervision competitor research](2026-09-19-multi-cli-supervision-competitor-research.md)
+6. [Local-only sandbox backends research](2026-09-02-local-sandbox-backends.md)
 7. [Cursor — Securely indexing large codebases](https://cursor.com/blog/secure-codebase-indexing)
 8. [herdr](https://herdr.dev/) and [herdr socket API](https://herdr.dev/tui/docs/socket-api/)
 9. [T3 Code](https://github.com/pingdotgg/t3code)

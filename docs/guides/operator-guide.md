@@ -12,9 +12,9 @@ Use the repository's supported runtimes:
 
 ```bash
 uv sync
-cd tui
+cd apps/tui
 bun install --frozen-lockfile
-cd ..
+cd ../..
 ```
 
 The TUI expects the owner-controlled PostgreSQL 17 + pgvector store on the
@@ -116,7 +116,7 @@ ODESSUS_APPLE_VIRTUALIZATION_INTEGRATION=1 \
 The helper uses AF_VSOCK and virtio-fs without a guest network device. Missing
 assets, an unsigned helper, or a missing guest agent are unavailable states;
 there is no Docker, trusted-host, SSH, or cloud VM fallback when Apple VM
-isolation is selected. See [the asset contract](apple-virtualization-assets.md).
+isolation is selected. See [the asset contract](apple-vm-assets.md).
 
 ## Connect a local agent CLI
 
@@ -252,7 +252,7 @@ assets exist.
 
 ```bash
 PYTHONPATH=server uv run --no-project --with pytest python -m pytest tests -q
-cd tui
+cd apps/tui
 bun run typecheck
 bun test
 ```
@@ -260,6 +260,6 @@ bun test
 The automated suite uses deterministic fakes and harmless fixtures. It does
 not use a real provider account.
 
-See the [Phase 1 specification](superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md)
-and the [pickup record](superpowers/PICKUP.md) for the implementation contract
+See the [Phase 1 specification](../superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md)
+and the [pickup record](../superpowers/PICKUP.md) for the implementation contract
 and remaining work.

@@ -182,12 +182,12 @@ The current codebase already establishes the prerequisite control-plane foundati
 
 ## References
 
-1. [Odessus README](../README.md).
-2. [Odessus Agent Integration Contract](agents.md).
-3. [Trusted-Host TUI Control Plane MVP Specification](superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md).
-4. [Core Models](../server/odessus/models.py).
-5. [Deterministic Policy Engine](../server/odessus/policy.py).
-6. [Research: Local-Only Sandbox Backends](research/2026-09-02-local-sandbox-backends.md).
+1. [Odessus README](../../README.md).
+2. [Odessus Agent Integration Contract](../guides/agent-contract.md).
+3. [Trusted-Host TUI Control Plane MVP Specification](../superpowers/specs/2026-08-27-trusted-host-control-plane-mvp.md).
+4. [Core Models](../../server/odessus/models.py).
+5. [Deterministic Policy Engine](../../server/odessus/policy.py).
+6. [Research: Local-Only Sandbox Backends](2026-09-02-local-sandbox-backends.md).
 7. OpenAI, [Agent Approvals and Security for Codex](https://developers.openai.com/codex/agent-approvals-security) and [Codex Sandbox](https://developers.openai.com/codex/sandboxing).
 8. Anthropic, [Claude Code Permissions](https://code.claude.com/docs/en/permissions), [CLI Reference](https://code.claude.com/docs/en/cli-usage), and [Self-Hosted Environments](https://code.claude.com/docs/en/self-hosted-environments).
 9. OpenCode, [Introduction](https://opencode.ai/docs/), [Models](https://opencode.ai/docs/models), [Permissions](https://opencode.ai/docs/permissions), and [CLI](https://opencode.ai/docs/cli).
